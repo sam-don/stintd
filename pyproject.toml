@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stintd"
+description = "Watch your coding agents live, and send their usage to your own Tempo and Prometheus."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY.md"]
+authors = [{ name = "Sam Don" }]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+]
+# The daemon has no runtime dependencies. See docs/decisions/0002.
+dependencies = []
+dynamic = ["version"]
+
+[project.scripts]
+stintd = "stintd.cli:main"
+
+[tool.hatch.version]
+path = "src/stintd/__init__.py"

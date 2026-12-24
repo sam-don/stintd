@@ -1,0 +1,32 @@
+"""The live state of one agent session, the same shape for every agent."""
+
+from dataclasses import asdict, dataclass
+
+STATES = ("blocked", "working", "done", "idle", "error", "unknown")
+REASONS = ("permission", "question", "approval", "dialog", "background", "other")
+STATE_SOURCES = ("native", "log", "herdr", "hook", "inferred")
+
+
+@dataclass(frozen=True)
+class Session:
+    agent: str
+    session_id: str
+    state: str
+    state_source: str
+    reason: str | None = None
+    # Milliseconds since the Unix epoch, or None when the agent does not say.
+    since_ms: int | None = None
+    pid: int | None = None
+    cwd: str | None = None
+    parent_session: str | None = None
+
+    def __post_init__(self):
+        if self.state not in STATES:
+            raise ValueError(f"unknown state: {self.state!r}")
+        if self.reason is not None and self.reason not in REASONS:
+            raise ValueError(f"unknown reason: {self.reason!r}")
+        if self.state_source not in STATE_SOURCES:
+            raise ValueError(f"unknown state source: {self.state_source!r}")
+
+    def to_dict(self):
+        return asdict(self)
