@@ -1,0 +1,22 @@
+# Roadmap
+
+Each step is useful by itself.
+
+- [ ] **0. Set up.** Public repository, CI, and a baseline to compare against.
+- [ ] **1. One service.** Claude Code and OpenCode, saved state, reliable OTLP
+  delivery, and a systemd user unit. *Done when* stopping the service or the
+  backend loses and duplicates nothing.
+  - [x] `stintd status` for Claude Code
+- [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*
+  results are published, whichever language wins.
+- [ ] **2. More agents.** Antigravity, Grok, T3 Code, and herdr, marked
+  experimental.
+- [ ] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
+  on a clean machine.
+- [ ] **4. Omarchy bar plugin.** In its own repository, `omarchy-stintd`, because
+  Omarchy installs a plugin from the root of a repository.
+- [ ] **5. Settings app.** *Done when* a new user gets from install to first trace
+  without editing a file.
+- [ ] **6. First release.**
+
+Later: a tray icon for other desktops, macOS, and Codex.
