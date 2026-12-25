@@ -17,7 +17,7 @@ SCHEMA_VERSION = 1
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
 CREATE TABLE files (
-    path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, unfinished INTEGER
+    path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, due_ns INTEGER
 ) WITHOUT ROWID;
 CREATE TABLE seen (agent TEXT, type TEXT, id TEXT, PRIMARY KEY (agent, type, id)) WITHOUT ROWID;
 CREATE TABLE counters (
@@ -48,13 +48,13 @@ class Counter:
     sent: int
 
 
-def ready(event, now_ns):
-    """Whether an event is final enough to send."""
+def ready_at(event):
+    """When an event is final enough to send, or None if more must be written first."""
     if event.type == "turn":
-        return event.outcome is not None and event.end_ns <= now_ns - TURN_SETTLES_NS
+        return None if event.outcome is None else event.end_ns + TURN_SETTLES_NS
     if event.type == "model_call":
-        return event.complete or event.end_ns <= now_ns - CALL_GIVES_UP_NS
-    return event.end_ns is not None
+        return event.end_ns if event.complete else event.end_ns + CALL_GIVES_UP_NS
+    return event.end_ns
 
 
 def counts(event):
@@ -110,9 +110,23 @@ class Store:
     def dropped_spans(self):
         return self._meta("dropped_spans")
 
-    def needs_reading(self, path, stat):
-        row = self.db.execute("SELECT size, mtime_ns, unfinished FROM files WHERE path = ?", (str(path),)).fetchone()
-        return row is None or row[2] == 1 or row[:2] != (stat.st_size, stat.st_mtime_ns)
+    def needs_reading(self, path, stat, now_ns):
+        row = self.db.execute("SELECT size, mtime_ns, due_ns FROM files WHERE path = ?", (str(path),)).fetchone()
+        if row is None or row[:2] != (stat.st_size, stat.st_mtime_ns):
+            return True
+        return row[2] is not None and row[2] <= now_ns
+
+    def forget_file(self, path):
+        """The file is gone, so nothing more can come from it."""
+        self.db.execute("DELETE FROM files WHERE path = ?", (str(path),))
+
+    def postpone_file(self, path, due_ns):
+        """The file could not be read, so do not try again at once."""
+        self.db.execute("UPDATE files SET due_ns = ? WHERE path = ?", (due_ns, str(path)))
+
+    def due(self):
+        """Unchanged files that will have something ready, as {path: time}."""
+        return dict(self.db.execute("SELECT path, due_ns FROM files WHERE due_ns IS NOT NULL"))
 
     def record(self, files, now_ns):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
@@ -123,10 +137,13 @@ class Store:
         fresh = []
         with self._transaction():
             for path, stat, events in files:
-                unfinished = False
+                due = None
                 for event in events:
-                    if not ready(event, now_ns):
-                        unfinished = True
+                    when = ready_at(event)
+                    if when is None:
+                        continue
+                    if when > now_ns:
+                        due = min(when, due or when)
                         continue
                     added = self.db.execute(
                         "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
@@ -135,7 +152,7 @@ class Store:
                         fresh.append(event)
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
-                    (str(path), stat.st_size, stat.st_mtime_ns, unfinished),
+                    (str(path), stat.st_size, stat.st_mtime_ns, due),
                 )
             self._count(fresh, now_ns)
             self._queue(fresh)
@@ -185,6 +202,14 @@ class Store:
             "SELECT id, body, spans, attempts FROM outbox WHERE next_try_ns <= ? "
             "ORDER BY attempts, id LIMIT 1", (now_ns,)
         ).fetchone()
+
+    def next_trace_ns(self):
+        """When the next trace is due, or None."""
+        return self.db.execute("SELECT min(next_try_ns) FROM outbox").fetchone()[0]
+
+    def try_now(self):
+        """Forget earlier failures, because the settings changed."""
+        self.db.execute("UPDATE outbox SET attempts = 0, next_try_ns = 0")
 
     def waiting_spans(self):
         return self.db.execute("SELECT coalesce(sum(spans), 0) FROM outbox").fetchone()[0]

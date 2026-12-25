@@ -4,8 +4,8 @@ Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
 > **Pre-alpha.** Today stintd reads Claude Code sessions on Linux, shows them in the
-> terminal, and can send them to Tempo and Prometheus when you run it. The service,
-> dashboards, and apps described below are planned.
+> terminal, and sends them to Tempo and Prometheus. Other agents, the dashboards, and
+> the apps described below are planned.
 
 ```console
 $ stintd status
@@ -37,14 +37,21 @@ cd stintd
 PYTHONPATH=src python3 -m stintd status
 ```
 
-It reads files Claude Code writes on your machine. Only `sync` sends anything, and
-only to the addresses you give it:
+It reads files Claude Code writes on your machine, and sends nothing until you give it
+an address.
+
+## Send to your own backends
 
 ```bash
-PYTHONPATH=src python3 -m stintd sync \
-  --traces-url http://localhost:4318/v1/traces \
-  --metrics-url http://localhost:9090/api/v1/otlp/v1/metrics
+uv tool install .
+stintd config set traces-url http://localhost:4318/v1/traces
+stintd config set metrics-url http://localhost:9090/api/v1/otlp/v1/metrics
+stintd service install
 ```
+
+The service starts at every login and sleeps until something happens. `stintd sync`
+sends once instead, and `stintd run` stays in the foreground. If a backend needs a token
+or a password, use `stintd config login traces`, with `--user NAME` for a password.
 
 It sends models, tokens, prices, times, and tool names, never prompts, replies, or tool
 data. The first run sends past sessions as traces. Metrics count from then on. Prometheus

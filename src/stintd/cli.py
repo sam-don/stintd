@@ -1,6 +1,7 @@
 """The stintd command."""
 
 import argparse
+import getpass
 import json
 import os
 import sqlite3
@@ -12,9 +13,11 @@ from pathlib import PurePath
 from stintd import __version__, claude_transcript
 from stintd.claude_state import config_dir, read_sessions
 from stintd.events import Tokens, to_json, without_content
+from stintd import service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
-from stintd.sync import sync
+from stintd.settings import SIGNALS, Settings, basic
+from stintd.sync import state_dir, sync
 
 
 def printable(text):
@@ -122,18 +125,71 @@ def web_address(text):
 
 
 def run_sync(args):
-    if not (args.traces_url or args.metrics_url):
-        print("stintd: give --traces-url, --metrics-url, or both", file=sys.stderr)
+    settings = Settings()
+    traces = settings.backend("traces", args.traces_url)
+    metrics = settings.backend("metrics", args.metrics_url)
+    if not (traces or metrics):
+        print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
-    try:
-        new, waiting, problems = sync(config_dir(), args.traces_url, args.metrics_url)
-    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
-        print(f"stintd: {error}", file=sys.stderr)
-        return 1
+    new, waiting, problems = sync(config_dir(), traces, metrics)
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
     return 1 if problems else 0
+
+
+def run_service(args):
+    service.run(config_dir(), Settings(), state_dir())
+    return 0
+
+
+def show_config(args):
+    settings = Settings()
+    for signal in SIGNALS:
+        backend = settings.backend(signal)
+        password = "  (with a password)" if backend and backend.authorization else ""
+        print(f"{signal}-url  {backend.url if backend else 'not set'}{password}")
+    return 0
+
+
+def set_config(args):
+    settings, signal = Settings(), args.name.removesuffix("-url")
+    before = settings.backend(signal)
+    settings.set_url(signal, args.url)
+    after = settings.backend(signal)
+    if before and before.authorization and not (after and after.authorization):
+        print(f"The saved password is for another server. Run `stintd config login {signal}`.", file=sys.stderr)
+    return 0
+
+
+def login(args):
+    settings = Settings()
+    backend = settings.backend(args.signal)
+    if backend is None:
+        raise ValueError(f"run `stintd config set {args.signal}-url ADDRESS` first")
+    secret = getpass.getpass("Password: " if args.user else "Token: ") if sys.stdin.isatty() else sys.stdin.readline()
+    secret = secret.strip()
+    if not secret:
+        raise ValueError("nothing was entered")
+    settings.set_authorization(args.signal, basic(args.user, secret) if args.user else f"Bearer {secret}")
+    if backend.url.startswith("http://"):
+        print("This address is not encrypted, so others on the network could read the password.", file=sys.stderr)
+    return 0
+
+
+def logout(args):
+    Settings().set_authorization(args.signal, None)
+    return 0
+
+
+def install_service(args):
+    print(systemd.install())
+    return 0
+
+
+def remove_service(args):
+    print(systemd.remove())
+    return 0
 
 
 def main(argv=None):
@@ -154,6 +210,31 @@ def main(argv=None):
     once.add_argument("--traces-url", type=web_address, help="for example http://localhost:4318/v1/traces")
     once.add_argument("--metrics-url", type=web_address, help="for example http://localhost:9090/api/v1/otlp/v1/metrics")
     once.set_defaults(run=run_sync)
+
+    config = commands.add_parser("config", help="show or change where activity is sent")
+    config.set_defaults(run=show_config)
+    changes = config.add_subparsers(dest="change")
+    names = [f"{signal}-url" for signal in SIGNALS]
+    change = changes.add_parser("set", help="save an address")
+    change.add_argument("name", choices=names)
+    change.add_argument("url", type=web_address)
+    change.set_defaults(run=set_config)
+    change = changes.add_parser("unset", help="stop sending to an address")
+    change.add_argument("name", choices=names)
+    change.set_defaults(run=set_config, url=None)
+    change = changes.add_parser("login", help="save a token, or a password with --user. It asks, or reads stdin")
+    change.add_argument("signal", choices=SIGNALS)
+    change.add_argument("--user", help="use a user name and password")
+    change.set_defaults(run=login)
+    change = changes.add_parser("logout", help="forget a password")
+    change.add_argument("signal", choices=SIGNALS)
+    change.set_defaults(run=logout)
+
+    commands.add_parser("run", help="run in the foreground until stopped").set_defaults(run=run_service)
+    unit = commands.add_parser("service", help="run in the background with systemd")
+    actions = unit.add_subparsers(dest="action", required=True)
+    actions.add_parser("install", help="start now and at every login").set_defaults(run=install_service)
+    actions.add_parser("remove", help="stop and remove").set_defaults(run=remove_service)
     args = parser.parse_args(argv)
     try:
         code = args.run(args)
@@ -163,3 +244,6 @@ def main(argv=None):
         # The reader stopped early, as `stintd events ... | head` does.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        print(f"stintd: {printable(str(error))}", file=sys.stderr)
+        return 1

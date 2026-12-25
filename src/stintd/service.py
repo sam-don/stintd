@@ -1,0 +1,166 @@
+"""The long-running service. It sleeps until a file changes or something is due."""
+
+import os
+import select
+import signal
+import sys
+import time
+from pathlib import Path
+
+from stintd import sender
+from stintd.settings import CREDENTIALS, SETTINGS, SIGNALS
+from stintd.store import SECOND
+from stintd.sync import Collector, only_one, open_store
+from stintd.watcher import Watcher
+
+# Wait this long after a change, because replies arrive as many small writes.
+GATHER_NS = 1 * SECOND
+METRICS_EVERY_NS = 60 * SECOND
+# Changes normally arrive as events. This finds anything they missed.
+LOOK_EVERY_NS = 300 * SECOND
+# Used instead when Linux will not watch every folder.
+POLL_EVERY_NS = 10 * SECOND
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+class Problems:
+    """Logs a problem when it starts and ends, not every time it repeats."""
+
+    def __init__(self, log):
+        self.log = log
+        self.current = {}
+
+    def update(self, area, messages):
+        messages = list(dict.fromkeys(messages))
+        if messages == self.current.get(area, []):
+            return
+        for message in messages:
+            self.log(message)
+        if not messages:
+            self.log(f"{area}: working again")
+        self.current[area] = messages
+
+
+class Service:
+    def __init__(self, config, settings, store, watcher, clock=time.time_ns, log=log):
+        self.config, self.settings, self.store = config, settings, store
+        self.watcher, self.clock = watcher, clock
+        self.problems = Problems(log)
+        self.collector = Collector(store, config)
+        self.backends = dict.fromkeys(SIGNALS)
+        self.changed = set()
+        self.gather_until = None
+        self.look_at = 0
+        self.metrics_at = 0
+        self.watch_settings()
+        self.load_settings()
+
+    def watch_settings(self):
+        self.settings.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.watcher.add(self.settings.directory)
+
+    def load_settings(self):
+        try:
+            self.backends = {signal: self.settings.backend(signal) for signal in SIGNALS}
+        except (OSError, ValueError) as error:
+            # Keep using the last good settings.
+            self.problems.update("settings", [f"settings: {error}"])
+            return
+        self.problems.update("settings", [])
+        self.store.try_now()
+        self.metrics_at = 0
+
+    def next_ns(self):
+        """When there is something to do, unless a file changes first."""
+        times = [self.look_at, *self.store.due().values()]
+        if self.gather_until is not None:
+            times.append(self.gather_until)
+        if self.backends["metrics"]:
+            times.append(self.metrics_at)
+        if self.backends["traces"] and (when := self.store.next_trace_ns()) is not None:
+            times.append(when)
+        return min(times)
+
+    def file_events(self):
+        changed, look_again = self.watcher.read()
+        if changed & {self.settings.directory / SETTINGS, self.settings.directory / CREDENTIALS}:
+            self.load_settings()
+        files = {p for p in changed if p.suffix == ".jsonl" and p.is_relative_to(self.config / "projects")}
+        self.changed |= files
+        if (files or look_again) and self.gather_until is None:
+            self.gather_until = self.clock() + GATHER_NS
+        if look_again:
+            self.look_at = min(self.look_at, self.gather_until)
+
+    def work(self):
+        now = self.clock()
+        due = {Path(path) for path, when in self.store.due().items() if when <= now}
+        gathered = self.gather_until is not None and self.gather_until <= now
+        if self.look_at <= now:
+            projects = self.config / "projects"
+            watched = self.watcher.add_tree(projects)
+            unwatched = projects.is_dir() and not watched
+            self.problems.update("watching", ["cannot watch every folder, so checking often"] if unwatched else [])
+            self.problems.update("reading", self.collector.collect(now)[1])
+            self.look_at = now + (LOOK_EVERY_NS if watched else POLL_EVERY_NS)
+            self.changed.clear()
+            self.gather_until = None
+        elif gathered or due:
+            changed = self.changed if gathered else set()
+            # Files that share a session are read together, so copies are noticed.
+            self.problems.update("reading", self.collector.collect(now, changed | due)[1])
+            if gathered:
+                self.changed.clear()
+                self.gather_until = None
+        self.send(now)
+
+    def send(self, now):
+        """Send traces that are due, and the totals once a minute.
+
+        Totals are sent even when unchanged, or Prometheus treats them as gone.
+        """
+        traces, metrics = self.backends["traces"], self.backends["metrics"]
+        if traces and self.store.next_trace(now):
+            self.problems.update("traces", sender.send_traces(self.store, traces, self.clock))
+        if metrics and self.metrics_at <= now:
+            self.problems.update("metrics", sender.send_metrics(self.store, metrics, self.clock))
+            self.metrics_at = now + METRICS_EVERY_NS
+
+    def finish(self):
+        """Save and send what is already known before stopping."""
+        self.gather_until = None
+        self.look_at = self.metrics_at = 0
+        self.work()
+
+
+def run(config, settings, directory):
+    """Run until told to stop by SIGTERM or SIGINT."""
+    # A signal writes to this pipe, which wakes select() without a race.
+    wake, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    stopping = []
+    signal.set_wakeup_fd(waker)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stopping.append(True))
+    with only_one(directory):
+        store = open_store(directory, time.time_ns())
+        watcher = Watcher()
+        try:
+            service = Service(config, settings, store, watcher)
+            log(f"watching {config}")
+            for name, backend in service.backends.items():
+                log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
+            while not stopping:
+                service.work()
+                wait = max(0, service.next_ns() - time.time_ns()) / SECOND
+                if stopping:
+                    break
+                ready, _, _ = select.select([watcher, wake], [], [], wait)
+                if watcher in ready:
+                    service.file_events()
+            service.finish()
+        finally:
+            watcher.close()
+            store.close()

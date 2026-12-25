@@ -6,6 +6,7 @@ module does not understand are skipped, not guessed at.
 """
 
 import json
+import os
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -156,8 +157,12 @@ def _tokens(usage):
 
 
 class _Parser:
-    def __init__(self, session_id, subagent):
+    """Takes rows one at a time. snapshot() can be called at any point."""
+
+    def __init__(self, session_id, subagent, keep_content=True):
         self.out = Transcript(session_id, subagent)
+        self.keep_content = keep_content
+        self.number = 0
         self.turns = []
         self.calls = {}
         self.results = {}
@@ -170,6 +175,19 @@ class _Parser:
         """An id for a row without one, unique across transcripts."""
         helper = self.out.subagent.id if self.out.subagent else ""
         return f"{self.out.session_id}/{helper}/{number}"
+
+    def line(self, line):
+        self.number += 1
+        if not line.strip():
+            return
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            row = None
+        if isinstance(row, dict):
+            self.row(row, self.number)
+        else:
+            self.out.bad_lines += 1
 
     def row(self, row, number):
         kind = row.get("type")
@@ -203,7 +221,7 @@ class _Parser:
                 self.results[tool_id] = (
                     self.now,
                     block.get("is_error") is True,
-                    _joined_text(block.get("content")),
+                    _joined_text(block.get("content")) if self.keep_content else None,
                 )
         self.request_ns = self.now
         prompt = "\n".join(
@@ -221,7 +239,9 @@ class _Parser:
             origin = "unknown" if origin is None else ORIGINS.get(str(origin), "system")
             if self.turns:
                 self.turns[-1].finished = True
-            self.turns.append(_Turn(self.turn_id, origin, self.now, self.now, prompt))
+            self.turns.append(
+                _Turn(self.turn_id, origin, self.now, self.now, prompt if self.keep_content else "")
+            )
 
     def starts_turn(self, row, prompt):
         if _text(row.get("turnOrigin")):
@@ -263,16 +283,27 @@ class _Parser:
         _read_usage(call, _dict(message.get("usage")))
         for block in _blocks(message.get("content")):
             if block.get("type") == "text" and _text(block.get("text")):
-                if block["text"] not in call.texts:
+                if self.keep_content and block["text"] not in call.texts:
                     call.texts.append(block["text"])
             elif block.get("type") == "tool_use" and _text(block.get("id")):
-                call.tools.setdefault(block["id"], (block, self.now))
+                arguments = None
+                if self.keep_content:
+                    arguments = json.dumps(
+                        block.get("input"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                    )
+                call.tools.setdefault(block["id"], (_text(block.get("name")) or "unknown", arguments, self.now))
 
-    def finish(self):
-        out, helper = self.out, self.out.subagent
+    def snapshot(self):
+        out = replace(self.out, turns=[], model_calls=[], tool_calls=[])
+        helper = out.subagent
         calls = list(self.calls.values())
+        turn_ends = {}
         for call in calls:
+            ends = [call.end_ns, *(self.results[t][0] for t in call.tools if t in self.results)]
+            turn_ends[call.turn_id] = max(turn_ends.get(call.turn_id, 0), *ends)
             waiting = any(tool_id not in self.results for tool_id in call.tools)
+            # The line with the tool call itself can come after this.
+            waiting = waiting or (call.stop_reason == "tool_use" and not call.tools)
             ended = call.stop_reason is not None or call.error or call.aborted
             tokens = _tokens(call.usage)
             out.model_calls.append(
@@ -301,7 +332,7 @@ class _Parser:
                     output="\n\n".join(call.texts) or None,
                 )
             )
-            for tool_id, (block, started) in call.tools.items():
+            for tool_id, (name, arguments, started) in call.tools.items():
                 end_ns, error, output = self.results.get(tool_id, (None, False, None))
                 out.tool_calls.append(
                     ToolCall(
@@ -310,21 +341,32 @@ class _Parser:
                         turn_id=call.turn_id,
                         id=tool_id,
                         model_call_id=call.id,
-                        name=_text(block.get("name")) or "unknown",
+                        name=name,
                         start_ns=started,
                         end_ns=None if end_ns is None else max(started, end_ns),
                         error=error,
-                        input=json.dumps(
-                            block.get("input"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-                        ),
+                        input=arguments,
                         output=output,
                     )
                 )
         for turn in self.turns:
-            out.turns.append(self.turn(turn))
+            out.turns.append(self.turn(turn, turn_ends.get(turn.id, 0)))
         return out
 
-    def turn(self, turn):
+    def forget(self, turn_ids, call_ids):
+        """Drop saved turns and calls that later lines cannot change."""
+        turns = {turn.id: turn for turn in self.turns}
+        for call in list(self.calls.values())[:-1]:
+            if call.id not in call_ids or any(t not in self.results for t in call.tools):
+                continue
+            ends = [call.end_ns, *(self.results.pop(t)[0] for t in call.tools)]
+            if call.turn_id in turns:
+                turn = turns[call.turn_id]
+                turn.end_ns = max(turn.end_ns, *ends)
+            del self.calls[call.id]
+        self.turns = [t for t in self.turns[:-1] if t.id not in turn_ids] + self.turns[-1:]
+
+    def turn(self, turn, last_ns):
         last, outcome = turn.last_call, None
         if turn.interrupted or (last and last.aborted):
             outcome = "interrupted"
@@ -332,18 +374,13 @@ class _Parser:
             outcome = "error"
         elif turn.finished or (last and last.stop_reason in FINAL_STOPS):
             outcome = "completed"
-        times = [turn.end_ns]
-        for call in self.calls.values():
-            if call.turn_id == turn.id:
-                times.append(call.end_ns)
-                times.extend(self.results[t][0] for t in call.tools if t in self.results)
         return Turn(
             agent=AGENT,
             session_id=self.out.session_id,
             id=turn.id,
             origin=turn.origin,
             start_ns=turn.start_ns,
-            end_ns=max(times),
+            end_ns=max(turn.end_ns, last_ns),
             outcome=outcome,
             prompt=turn.prompt or None,
         )
@@ -352,18 +389,9 @@ class _Parser:
 def parse(lines, session_id, subagent=None):
     """Parse transcript lines, given as text or bytes."""
     parser = _Parser(session_id, subagent)
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            row = None
-        if isinstance(row, dict):
-            parser.row(row, number)
-        else:
-            parser.out.bad_lines += 1
-    return parser.finish()
+    for line in lines:
+        parser.line(line)
+    return parser.snapshot()
 
 
 def _subagent(path):
@@ -379,15 +407,71 @@ def _subagent(path):
     )
 
 
-def read(path):
-    """Parse one transcript file. A subagent takes its parent's session id."""
-    path = Path(path)
-    session_id, subagent = path.stem, None
+def _identity(path):
+    """The session id and subagent. A subagent takes its parent's session id."""
     if "subagents" in path.parts and path.name.startswith("agent-"):
         last = len(path.parts) - 1 - path.parts[::-1].index("subagents")
-        session_id, subagent = path.parts[last - 1], _subagent(path)
+        return path.parts[last - 1], _subagent(path)
+    return path.stem, None
+
+
+def read(path):
+    """Parse one whole transcript file."""
+    path = Path(path)
     with path.open("rb") as handle:
-        return parse(handle, session_id, subagent)
+        return parse(handle, *_identity(path))
+
+
+class Follower:
+    """Reads a transcript as it grows, without its prompts, replies, or tool data."""
+
+    CHECK_BYTES = 256
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self._restart()
+
+    def _restart(self):
+        self.parser = _Parser(*_identity(self.path), keep_content=False)
+        self.offset = 0
+        self.inode = None
+        self.before_offset = b""
+
+    def update(self):
+        """Read complete new lines and return the transcript so far."""
+        with self.path.open("rb") as handle:
+            if not self._same_file(handle):
+                self._restart()
+                self.inode = os.fstat(handle.fileno()).st_ino
+            handle.seek(self.offset)
+            for line in handle:
+                if not line.endswith(b"\n"):
+                    # Still being written. Read it again next time.
+                    break
+                self.parser.line(line)
+                self.offset += len(line)
+            start = max(0, self.offset - self.CHECK_BYTES)
+            handle.seek(start)
+            self.before_offset = handle.read(self.offset - start)
+        helper = self.parser.out.subagent
+        if helper and helper.parent_tool_id is None:
+            # The file that describes a subagent can appear after its transcript.
+            self.parser.out.subagent = _subagent(self.path)
+        return self.parser.snapshot()
+
+    def forget(self, events):
+        """These events are saved, so stop keeping them in memory."""
+        self.parser.forget(
+            {e.id for e in events if e.type == "turn"}, {e.id for e in events if e.type == "model_call"}
+        )
+
+    def _same_file(self, handle):
+        """Whether the part already read is still there, not replaced or rewritten."""
+        stat = os.fstat(handle.fileno())
+        if stat.st_ino != self.inode or stat.st_size < self.offset:
+            return False
+        handle.seek(self.offset - len(self.before_offset))
+        return handle.read(len(self.before_offset)) == self.before_offset
 
 
 def find(config):
