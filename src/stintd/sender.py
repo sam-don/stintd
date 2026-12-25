@@ -38,17 +38,21 @@ def check_url(url):
         parts = urlsplit(url)
         valid = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
     except ValueError:
-        valid = False
-    if not valid:
+        valid, parts = False, None
+    if parts and "@" in parts.netloc:
+        # Not repeated in the message, because it probably holds a password.
+        raise ValueError("leave the password out of the address, and use `stintd config login`")
+    if not valid or any(c.isspace() or not c.isprintable() for c in url):
         raise ValueError(f"not an http or https address: {url!r}")
     return url
 
 
-def post(url, body):
+def post(backend, body):
     """Send one request. Return a warning from the backend, or None."""
-    request = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json", "User-Agent": f"stintd/{__version__}"}
-    )
+    headers = {"Content-Type": "application/json", "User-Agent": f"stintd/{__version__}"}
+    if backend.authorization:
+        headers["Authorization"] = backend.authorization
+    request = urllib.request.Request(backend.url, data=body, headers=headers)
     try:
         with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             answer = response.read(65536)
@@ -76,13 +80,13 @@ def wait_ns(attempts):
     return int(seconds * random.uniform(0.5, 1) * 1_000_000_000)
 
 
-def send_traces(store, url, clock=time.time_ns):
+def send_traces(store, backend, clock=time.time_ns):
     """Send everything that is due. Return a list of problems."""
     problems = []
     while waiting := store.next_trace(clock()):
         row_id, body, spans, attempts = waiting
         try:
-            warning = post(url, body)
+            warning = post(backend, body)
         except Refused as error:
             store.trace_refused(row_id, spans)
             problems.append(f"traces: dropped {spans} spans: {error}")
@@ -98,13 +102,13 @@ def send_traces(store, url, clock=time.time_ns):
     return problems
 
 
-def send_metrics(store, url, clock=time.time_ns):
+def send_metrics(store, backend, clock=time.time_ns):
     """Send the running totals. A failure needs no queue: the next total covers it."""
     counters = store.counters()
     if not counters:
         return []
     try:
-        warning = post(url, otlp.metrics(counters, store.host, clock()))
+        warning = post(backend, otlp.metrics(counters, store.host, clock()))
     except (Refused, Unavailable) as error:
         return [f"metrics: will retry: {error}"]
     store.counters_sent(counters)

@@ -1,7 +1,7 @@
 # Design
 
-Claude Code's session state, its [events](events.md), and one-time delivery with
-`stintd sync` exist so far. The rest is the plan.
+Claude Code's session state, its [events](events.md), and the service that
+sends them exist so far. The rest is the plan.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -29,6 +29,16 @@ With no backend configured, the live view still works.
   usage is never counted twice.
 - Messages are deduplicated by id across files, because a forked session can copy
   its history into a new file.
+
+## Reading files
+
+- Linux reports changes through inotify, so an idle service sleeps. It looks at every
+  file once every five minutes in case something was missed, or every ten seconds if
+  Linux will not watch all the folders.
+- Only new, complete lines of a file are read. A file that was replaced or rewritten is
+  read again from the start.
+- The service never keeps prompts, replies, or tool data in memory, and it forgets an
+  event once it is saved.
 
 ## Events and tokens
 
@@ -100,4 +110,6 @@ notice a gap and ask again.
 - Secrets are masked in every mode, but masking is never perfect.
 - Project paths can be sent in full, as the last folder name, or not at all.
 - No product telemetry. Incoming telemetry is accepted from this machine only.
-- Credentials are kept in their own file and never logged.
+- Passwords and tokens are kept in their own file that only the user can read. They are
+  never logged or accepted as a command argument, and are sent only to the server they
+  were saved for. Redirects are not followed.

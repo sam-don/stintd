@@ -10,9 +10,9 @@ Each step is useful by itself.
   - [x] [Event format](events.md) and Claude Code transcript parser
   - [x] Saved state and outgoing queue in SQLite
   - [x] OTLP traces and metrics, sent once with `stintd sync`
-  - [ ] Reading only the new part of a file
-  - [ ] Watching files, the service itself, and its settings
-  - [ ] Passwords for backends that need one
+  - [x] Reading only the new part of a file, and watching for changes
+  - [x] The service, its settings, and passwords
+  - [ ] `stintd doctor`, to show whether sending works
   - [ ] Claude Desktop and Cowork folders
   - [ ] OpenCode
 - [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*

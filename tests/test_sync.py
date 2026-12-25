@@ -12,6 +12,7 @@ from unittest import mock
 
 from stintd import cli, sender, store
 from stintd.claude_transcript import parse_time
+from stintd.settings import Backend as Address
 from stintd.sync import only_one, sync
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude"
@@ -91,8 +92,8 @@ class SyncCase(unittest.TestCase):
     def sync(self, traces=True, metrics=True):
         return sync(
             self.config,
-            f"{self.backend.url}/v1/traces" if traces else None,
-            f"{self.backend.url}/v1/metrics" if metrics else None,
+            Address(f"{self.backend.url}/v1/traces") if traces else None,
+            Address(f"{self.backend.url}/v1/metrics") if metrics else None,
             self.state,
             lambda: self.now,
         )
@@ -202,11 +203,11 @@ class Delivery(SyncCase):
         real_post = sender.post
         bad = []
 
-        def post(url, body):
+        def post(address, body):
             bad.append(body) if not bad and b"u-2026" in body else None
             if body in bad:
                 raise sender.Unavailable("HTTP 500")
-            return real_post(url, body)
+            return real_post(address, body)
 
         with mock.patch.object(sender, "post", post):
             for _ in range(3):
@@ -298,12 +299,12 @@ class Safety(SyncCase):
     def test_addresses(self):
         for good in ("http://localhost:4318/v1/traces", "https://example.com/x"):
             self.assertEqual(sender.check_url(good), good)
-        for bad in ("", "localhost:4318", "file:///etc/passwd", "http://", "http://host:port/"):
+        for bad in ("", "localhost:4318", "http://a b/", "http://user:hunter2@host/", "file:///etc/passwd", "http://", "http://host:port/"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 sender.check_url(bad)
 
     def test_an_address_is_required(self):
-        with mock.patch("sys.stderr"):
+        with mock.patch("sys.stderr"), mock.patch.dict("os.environ", XDG_CONFIG_HOME=str(self.state)):
             self.assertEqual(cli.main(["sync"]), 2)
 
 

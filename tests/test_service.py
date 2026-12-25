@@ -1,0 +1,326 @@
+import contextlib
+import io
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import test_sync
+from stintd import claude_transcript, cli, service, store, systemd
+from stintd.claude_transcript import Follower, find, parse, read
+from stintd.events import without_content
+from stintd.settings import Settings
+from stintd.sync import Collector, open_store
+from stintd.watcher import Watcher
+from test_sync import AFTER, HOUR, SyncCase, attributes
+
+SECOND = 1_000_000_000
+
+
+def reply(message_id, when="2026-01-02T12:00:00Z"):
+    return json.dumps({
+        "type": "assistant", "timestamp": when,
+        "message": {"id": message_id, "model": "claude-opus-5-6", "stop_reason": "end_turn", "content": [],
+                    "usage": {"output_tokens": 1}},
+    }) + "\n"
+
+
+class Following(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.config / "projects" / "demo" / "session-main.jsonl"
+
+    def test_any_split_gives_the_same_events(self):
+        for path in find(self.config):
+            whole = path.read_bytes()
+            expected = [without_content(e) for e in read(path).events()]
+            for size in (1, 97, 1000):
+                with self.subTest(path=path.name, size=size):
+                    path.write_bytes(b"")
+                    follower = Follower(path)
+                    with path.open("ab") as handle:
+                        for i in range(0, len(whole), size):
+                            handle.write(whole[i : i + size])
+                            handle.flush()
+                            if size > 1 or i % 50 == 0:
+                                follower.update()
+                    self.assertEqual(follower.update().events(), expected)
+
+    def test_only_new_lines_are_parsed(self):
+        follower = Follower(self.path)
+        self.path.write_bytes(self.path.read_bytes().rpartition(b"\n")[0] + b"\n")
+        follower.update()
+        with self.path.open("a") as handle:
+            handle.write(reply("new"))
+        with mock.patch.object(claude_transcript.json, "loads", wraps=json.loads) as loads:
+            transcript = follower.update()
+        self.assertEqual(loads.call_count, 1)
+        self.assertIn("new", [c.id for c in transcript.model_calls])
+
+    def test_forgetting_saved_events_changes_nothing(self):
+        """Feed every fixture a line at a time, saving as it goes."""
+        self.install()
+        whole = {p: p.read_bytes().splitlines(keepends=True) for p in find(self.config)}
+        for path in whole:
+            path.write_bytes(b"")
+        saved = open_store(self.state, self.now)
+        self.addCleanup(saved.close)
+        collector = Collector(saved, self.config)
+        for path, lines in sorted(whole.items(), key=lambda item: "a-fork" in item[0].name):
+            for line in lines:
+                with path.open("ab") as handle:
+                    handle.write(line)
+                written = re.search(rb'"timestamp": "([^"]+)"', line)
+                now = test_sync.parse_time(written[1].decode()) if written else now
+                collector.collect(now, {path})
+        for _ in range(2):
+            collector.collect(self.now)
+        in_steps = sorted(saved.db.execute("SELECT * FROM seen")), saved.counters()
+        other = open_store(self.state / "other", test_sync.BEFORE)
+        other.close()
+        other = open_store(self.state / "other", self.now)
+        self.addCleanup(other.close)
+        Collector(other, self.config).collect(self.now)
+        self.assertEqual(in_steps[0], sorted(other.db.execute("SELECT * FROM seen")))
+        totals = [{(c.name, *c.labels.values()): c.value for c in counters} for counters in (in_steps[1], other.counters())]
+        self.assertEqual(*totals)
+        main = collector.followers[self.path][0].parser
+        self.assertLessEqual(len(main.calls), 2)
+
+    def test_a_replaced_or_rewritten_file_is_read_again(self):
+        def replace(text):
+            new = self.path.with_suffix(".new")
+            new.write_text(text)
+            os.replace(new, self.path)
+
+        same_size = reply("aaaa") + reply("bbbb")
+        for name, change in (
+            ("replaced", lambda: replace(same_size + reply("cccc"))),
+            ("shorter", lambda: self.path.write_text(reply("dddd"))),
+            ("same size", lambda: self.path.write_text(reply("eeee") + reply("ffff"))),
+        ):
+            with self.subTest(name):
+                self.path.write_text(same_size)
+                follower = Follower(self.path)
+                follower.update()
+                change()
+                self.assertEqual(follower.update().events(), [without_content(e) for e in read(self.path).events()])
+
+    def test_a_reply_is_not_finished_before_its_tool_call_appears(self):
+        row = json.loads(reply("m"))
+        row["message"]["stop_reason"] = "tool_use"
+        self.assertFalse(parse([json.dumps(row)], "s").model_calls[0].complete)
+
+    def test_a_late_description_of_a_subagent(self):
+        path = self.config / "projects/demo/session-main/subagents/agent-left.jsonl"
+        meta = path.with_suffix(".meta.json")
+        text = meta.read_text()
+        meta.unlink()
+        follower = Follower(path)
+        self.assertIsNone(follower.update().model_calls[0].parent_tool_id)
+        meta.write_text(text)
+        self.assertEqual(follower.update().model_calls[0].parent_tool_id, "t2")
+
+
+class Watching(SyncCase):
+    def test_changes_and_new_folders(self):
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        self.assertTrue(watcher.add_tree(self.config))
+        self.assertEqual(watcher.read(), (set(), False))
+        path = self.config / "projects" / "demo" / "session-main.jsonl"
+        with path.open("a") as handle:
+            handle.write("\n")
+        self.assertEqual(watcher.read(), ({path}, False))
+        folder = self.config / "projects" / "demo" / "s" / "subagents"
+        folder.mkdir(parents=True)
+        self.assertTrue(watcher.read()[1])
+        (folder / "agent-x.jsonl").write_text("")
+        self.assertIn(folder / "agent-x.jsonl", watcher.read()[0])
+        shutil.rmtree(folder)
+        watcher.read()
+        self.assertNotIn(folder, watcher.folders.values())
+
+
+class Loop(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.install()
+        self.settings = Settings(self.state / "settings")
+        self.settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        self.settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
+        self.logged = []
+        self.store = open_store(self.state, AFTER)
+        self.addCleanup(self.store.close)
+        self.watcher = Watcher()
+        self.addCleanup(self.watcher.close)
+        self.service = service.Service(
+            self.config, self.settings, self.store, self.watcher, lambda: self.now, self.logged.append
+        )
+        self.path = self.config / "projects" / "demo" / "session-main.jsonl"
+
+    def step(self):
+        """Do what is due now, then deliver any file events."""
+        self.service.work()
+        if select.select([self.watcher], [], [], 0)[0]:
+            self.service.file_events()
+
+    def run_until(self, end):
+        """Move the clock like select() would, and count the wakeups."""
+        steps = 0
+        while (when := self.service.next_ns()) <= end:
+            self.now = max(self.now, when)
+            self.step()
+            steps += 1
+            self.assertLess(steps, 2000, "the service is spinning")
+        self.now = end
+        return steps
+
+    def ids(self):
+        return [attributes(s).get("gen_ai.response.id") for s in self.backend.spans()]
+
+    def test_a_change_is_sent_soon(self):
+        self.step()
+        with self.path.open("a") as handle:
+            handle.write("\n" + reply("fresh"))
+        self.step()
+        self.run_until(self.now + 2 * SECOND)
+        self.assertEqual(self.ids().count("fresh"), 1)
+
+    def test_idle_means_asleep(self):
+        self.step()
+        self.run_until(self.now + 60 * SECOND)
+        # Once a minute for metrics, and a full look every five minutes.
+        self.assertLessEqual(self.run_until(self.now + HOUR), 60 + 12)
+
+    def test_a_new_project_is_found(self):
+        self.step()
+        folder = self.config / "projects" / "other"
+        folder.mkdir()
+        (folder / "session-new.jsonl").write_text(reply("elsewhere"))
+        self.step()
+        self.run_until(self.now + 2 * SECOND)
+        self.assertIn("elsewhere", self.ids())
+
+    def test_files_that_vanish_or_cannot_be_read_do_not_make_it_spin(self):
+        self.now = test_sync.parse_time("2026-01-02T03:03:22Z")
+        self.step()
+        self.assertTrue(self.store.due())
+        self.path.unlink()
+        with mock.patch.object(Follower, "update", side_effect=PermissionError(13, "Permission denied")):
+            self.run_until(self.now + HOUR)
+        self.assertIn("Permission denied", "".join(self.logged))
+
+    def test_new_settings_are_used_at_once(self):
+        self.settings.set_url("traces", "http://127.0.0.1:1/")
+        self.service.file_events()
+        self.step()
+        self.assertEqual(self.backend.traces, [])
+        self.settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        self.service.file_events()
+        self.step()
+        self.assertIn("m1", self.ids())
+        self.assertIn("traces: working again", self.logged)
+
+    def test_broken_settings_keep_the_old_ones(self):
+        (self.settings.directory / "config.json").write_text("{")
+        os.replace(self.settings.directory / "config.json", self.settings.directory / "x")
+        os.replace(self.settings.directory / "x", self.settings.directory / "config.json")
+        self.service.file_events()
+        self.step()
+        self.assertIn("m1", self.ids())
+        self.assertIn("not valid JSON", self.logged[0])
+
+    def test_a_repeated_problem_is_logged_once(self):
+        self.backend.answers = [401] * 20
+        self.step()
+        self.run_until(self.now + 300 * SECOND)
+        self.assertEqual(len([m for m in self.logged if m.startswith("metrics: will")]), 1)
+
+
+class SettingsFiles(SyncCase):
+    def cli(self, *args, stdin=""):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.state)), mock.patch("sys.stdin", io.StringIO(stdin)):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                return cli.main(["config", *args]), out.getvalue() + err.getvalue()
+
+    def test_a_password_is_private_and_stays_with_its_server(self):
+        self.cli("set", "traces-url", "https://one.example/v1/traces")
+        self.assertEqual(self.cli("login", "traces", "--user", "me", stdin="hunter2\n")[0], 0)
+        settings = Settings(self.state / "stintd")
+        self.assertEqual((settings.directory / "credentials.json").stat().st_mode & 0o777, 0o600)
+        backend = settings.backend("traces")
+        self.assertEqual(backend.authorization, "Basic bWU6aHVudGVyMg==")
+        self.assertNotIn(backend.authorization, repr(backend))
+        shown = self.cli()[1]
+        self.assertIn("with a password", shown)
+        self.assertNotIn("bWU6", shown)
+        self.assertEqual(settings.backend("traces", "https://one.example/other").authorization, backend.authorization)
+        for other in ("https://two.example/", "http://one.example/", "https://one.example:8443/"):
+            self.assertIsNone(settings.backend("traces", other).authorization)
+        self.assertIn("another server", self.cli("set", "traces-url", "https://two.example/")[1])
+        self.assertIsNone(settings.backend("traces").authorization)
+
+    def test_the_password_is_sent(self):
+        seen = []
+        settings = Settings(self.state / "stintd")
+        settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
+        self.assertIn("not encrypted", self.cli("login", "metrics", stdin="secret\n")[1])
+        handler = self.backend.server.RequestHandlerClass
+        original = handler.do_POST
+        with mock.patch.object(handler, "do_POST", lambda h: (seen.append(h.headers["Authorization"]), original(h))):
+            self.install()
+            test_sync.sync(self.config, None, settings.backend("metrics"), self.state, lambda: self.now)
+        self.assertEqual(seen, ["Bearer secret"])
+
+    def test_mistakes(self):
+        self.assertEqual(self.cli("login", "traces", stdin="x\n")[0], 1)
+        self.cli("set", "traces-url", "https://one.example/")
+        self.assertEqual(self.cli("login", "traces", stdin="\n")[0], 1)
+        self.assertEqual(self.cli("login", "traces", stdin="a\x1bb\n")[0], 1)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.main(["config", "set", "traces-url", "https://me:hunter2@one.example/"])
+        self.assertNotIn("hunter2", err.getvalue())
+
+
+class Process(SyncCase):
+    def test_it_starts_sends_and_stops(self):
+        settings = Settings(self.state / "config" / "stintd")
+        settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        env = os.environ | {"CLAUDE_CONFIG_DIR": str(self.config), "XDG_CONFIG_HOME": str(self.state / "config"),
+                            "XDG_STATE_HOME": str(self.state / "state")}
+        process = subprocess.Popen([sys.executable, "-m", "stintd", "run"], env=env, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 10
+        while not self.backend.traces and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(self.backend.traces)
+        # Written just before stopping, so it is not lost.
+        with (self.config / "projects/demo/session-old.jsonl").open("a") as handle:
+            handle.write(reply("last"))
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(10), 0)
+        self.assertIn("last", [attributes(s).get("gen_ai.response.id") for s in self.backend.spans()])
+
+
+class Systemd(unittest.TestCase):
+    def test_unusual_paths(self):
+        text = systemd.unit_text('/a b/$x/50%/stintd', {"CLAUDE_CONFIG_DIR": '/c "d"\\e'})
+        self.assertIn('ExecStart="/a b/$$x/50%%/stintd" run\n', text)
+        self.assertIn('Environment="CLAUDE_CONFIG_DIR=/c \\"d\\"\\\\e"\n', text)
+        with self.assertRaises(ValueError):
+            systemd.unit_text("/a\nExecStart=/evil", {})
+
+
+if __name__ == "__main__":
+    unittest.main()
