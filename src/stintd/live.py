@@ -327,6 +327,18 @@ READERS = {"claude": claude_state.read_sessions, "antigravity": antigravity, "an
            "grok": grok, "grok app": grok_build, "opencode": opencode}
 
 
+def folders():
+    """The folders whose files change when the answer of read_all() may change."""
+    grok_root = Grok().root
+    found = [claude_state.config_dir() / "sessions", grok_root, grok_root.parent / "session-writers",
+             grok_app.GrokApp().root, OpenCode().root]
+    # Grok keeps each session in a folder of its own.
+    found += [grok_root / lock.stem for lock in (grok_root.parent / "session-writers").glob("*.lock")]
+    for source in (Antigravity(), AntigravityApp()):
+        found += [source.root.parent / "conversations", source.root.parent / "presence"]
+    return [folder for folder in found if folder.is_dir()]
+
+
 def read_all(readers=None):
     """Return (sessions, problems). An agent that cannot be read does not hide the others."""
     sessions, problems = [], []
