@@ -11,6 +11,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 - **Never include real agent data** in a test, issue, or pull request. Transcripts
   hold prompts, file contents, paths, and sometimes passwords. Write a made-up
   example with the same shape.
+- To change a parser, change `tests/make_fixtures.py` too, run it, and check how
+  `expected.jsonl` changed.
 - The daemon uses only Python's standard library.
 - An unknown value from an agent is shown as unknown, never guessed.
 - If you copy code, add its source and licence to `THIRD_PARTY.md`.

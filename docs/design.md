@@ -1,7 +1,7 @@
 # Design
 
-Only the Claude Code session state described under [Live state](#live-state)
-exists so far. The rest is the plan.
+Claude Code's session state and its [events](events.md) exist so far. The rest is the
+plan.
 
 ```text
  agent files, databases          agent telemetry (OTLP)

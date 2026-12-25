@@ -1,0 +1,99 @@
+"""What happened, in one shape for every agent. docs/events.md is the contract.
+
+Times are whole nanoseconds and costs are whole nano-dollars, so every
+implementation gets exactly the same numbers.
+"""
+
+import json
+from dataclasses import asdict, dataclass, field, replace
+
+ORIGINS = ("human", "agent", "system", "unknown")
+OUTCOMES = ("completed", "error", "interrupted")
+
+
+@dataclass(frozen=True)
+class Tokens:
+    """Buckets that never overlap, except reasoning, which is part of output."""
+
+    input: int = 0
+    cache_read: int = 0
+    cache_write_5m: int = 0
+    cache_write_1h: int = 0
+    output: int = 0
+    reasoning: int = 0
+
+    @property
+    def prompt(self):
+        return self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h
+
+    @property
+    def total(self):
+        return self.prompt + self.output
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One request to the agent and everything it did in response."""
+
+    agent: str
+    session_id: str
+    id: str
+    origin: str
+    start_ns: int
+    end_ns: int
+    # None while the turn may still be running.
+    outcome: str | None = None
+    prompt: str | None = field(default=None, metadata={"content": True})
+    type: str = "turn"
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    agent: str
+    session_id: str
+    turn_id: str | None
+    id: str
+    model: str | None
+    start_ns: int
+    end_ns: int
+    # False while more output or tool results may still arrive.
+    complete: bool
+    error: bool
+    stop_reason: str | None
+    tokens: Tokens
+    # None when the model has no known price. Never zero by default.
+    cost_nano_usd: int | None = None
+    subagent_id: str | None = None
+    subagent_name: str | None = None
+    # The tool call that launched this subagent.
+    parent_tool_id: str | None = None
+    output: str | None = field(default=None, metadata={"content": True})
+    type: str = "model_call"
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    agent: str
+    session_id: str
+    turn_id: str | None
+    id: str
+    model_call_id: str
+    name: str
+    start_ns: int
+    # None while there is no result.
+    end_ns: int | None
+    error: bool
+    input: str | None = field(default=None, metadata={"content": True})
+    output: str | None = field(default=None, metadata={"content": True})
+    type: str = "tool_call"
+
+
+def without_content(event):
+    """Remove prompts, replies, and tool data."""
+    names = [f for f, spec in event.__dataclass_fields__.items() if spec.metadata.get("content")]
+    return replace(event, **dict.fromkeys(names))
+
+
+def to_json(event):
+    """One canonical line: sorted keys, no spaces, UTF-8 left as it is."""
+    return json.dumps(asdict(event), sort_keys=True, separators=(",", ":"), ensure_ascii=False)

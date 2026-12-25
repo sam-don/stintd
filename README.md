@@ -3,8 +3,8 @@
 Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
-> **Pre-alpha.** Today stintd does one thing: `stintd status` shows running
-> Claude Code sessions on Linux. Everything else on this page is planned.
+> **Pre-alpha.** Today stintd reads Claude Code sessions on Linux and shows them in
+> the terminal. The service, export, and apps described below are planned.
 
 ```console
 $ stintd status
@@ -13,7 +13,18 @@ claude  blocked (permission)  2m   website
 claude  working               14s  api
 ```
 
-`stintd status --json` prints the same for scripts.
+```console
+$ stintd usage
+MODEL                      CALLS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  API PRICE
+claude-haiku-4-5-20251001      2      7           0          400       4      $0.00
+claude-haiku-5-5               3  2,500     100,000            0     250      $0.03
+claude-opus-5-6                6    130       7,300          500     155      $0.01
+made-up-model                  1      7           0            0       3    unknown
+```
+
+The price is what the same tokens would cost on the public API, not what you pay on
+a subscription. `stintd events FILE` prints what happened in a transcript, without
+prompts or tool data unless you add `--content`. `status` and `usage` take `--json`.
 
 ## Try it
 
@@ -37,7 +48,7 @@ It reads files Claude Code writes on your machine. It sends nothing anywhere.
 - **Private by default.** Prompts, replies, and tool content stay on your machine
   unless you turn them on.
 
-See the [design](docs/design.md), the [roadmap](docs/roadmap.md), and the
+See the [design](docs/design.md), the [event format](docs/events.md), the [roadmap](docs/roadmap.md), and the
 [decisions](docs/decisions/) behind them.
 
 ## The Blood experiment
