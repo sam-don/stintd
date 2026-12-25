@@ -133,11 +133,15 @@ def traces(events, host):
     })
 
 
-def metrics(counters, host, now_ns):
-    """An OTLP metrics request with the running total of every counter."""
+def metrics(counters, host, now_ns, sent_ns=0, zeros=True):
+    """An OTLP metrics request with the running total of every counter.
+
+    `sent_ns` is when metrics were last sent. Prometheus refuses a whole request if any
+    of it is older than that.
+    """
     by_name = {}
     for counter in counters:
-        start = str(counter.start_ns)
+        start, zero = str(counter.start_ns), max(counter.start_ns, sent_ns + 1_000_000)
         attributes = _attributes({**counter.labels, "host": host})
         points = by_name.setdefault(counter.name, [])
 
@@ -145,9 +149,9 @@ def metrics(counters, host, now_ns):
             number = {"asDouble": value / 1e9} if counter.name == "stintd.cost.usd" else {"asInt": str(value)}
             points.append({"attributes": attributes, "startTimeUnixNano": start, "timeUnixNano": when, **number})
 
-        if not counter.sent:
+        if zeros and not counter.sent and zero < now_ns:
             # Without a zero first, Prometheus cannot see the first increase.
-            point(start, 0)
+            point(str(zero), 0)
         point(str(now_ns), counter.value)
     return _encode({
         "resourceMetrics": [{

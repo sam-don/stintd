@@ -26,6 +26,7 @@ class Backend:
 
     def __init__(self):
         self.answers, self.traces, self.metrics, self.paths = [], [], [], []
+        self.reason = b"{}"
         backend = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -38,9 +39,10 @@ class Backend:
                 self.send_response(status)
                 if status == 302:
                     self.send_header("Location", "/elsewhere")
-                self.send_header("Content-Length", "2")
+                answer = b"{}" if status == 200 else backend.reason
+                self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(answer)
 
             def do_GET(self):
                 backend.paths.append("GET " + self.path)
@@ -306,6 +308,55 @@ class Safety(SyncCase):
     def test_an_address_is_required(self):
         with mock.patch("sys.stderr"), mock.patch.dict("os.environ", XDG_CONFIG_HOME=str(self.state)):
             self.assertEqual(cli.main(["sync"]), 2)
+
+
+class NewCounters(unittest.TestCase):
+    """Prometheus refuses a whole request when one sample is older than the last one."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = store.Store(Path(temp.name) / "state.db", "host", BEFORE)
+        self.addCleanup(self.store.close)
+        self.backend = Backend()
+        self.addCleanup(self.backend.close)
+        self.now = AFTER
+
+    def count(self, model):
+        self.store.db.execute(
+            "INSERT INTO counters (name, labels, start_ns, value) VALUES ('stintd.tokens', ?, ?, 5)",
+            (json.dumps({"model": model}), self.now - store.SECOND))
+
+    def send(self):
+        """Send, and return the problems and the last request as {model: [(time, value)]}."""
+        problems = sender.send_metrics(self.store, Address(f"{self.backend.url}/v1/metrics"), lambda: self.now)
+        points = {}
+        for request in self.backend.metrics[-1:]:
+            for point in request["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"]:
+                model = next(a["value"]["stringValue"] for a in point["attributes"] if a["key"] == "model")
+                points.setdefault(model, []).append((int(point["timeUnixNano"]) - AFTER, int(point["asInt"])))
+        return problems, points
+
+    def test_the_zero_is_never_older_than_the_last_send(self):
+        self.count("a")
+        self.assertEqual(self.send(), ([], {"a": [(-store.SECOND, 0), (0, 5)]}))
+        self.now += store.SECOND // 2
+        self.count("b")
+        half = store.SECOND // 2
+        self.assertEqual(self.send(), ([], {"a": [(half, 5)], "b": [(1_000_000, 0), (half, 5)]}))
+
+    def test_a_lost_answer_does_not_block_metrics_for_ever(self):
+        self.count("a")
+        self.backend.answers = [400]
+        self.assertEqual(self.send(), ([], {"a": [(0, 5)]}))
+        self.assertEqual(self.send(), ([], {"a": [(0, 5)]}))
+
+    def test_the_reason_is_shown(self):
+        self.count("a")
+        for reason, shown in ((b"out of order sample\n", ": out of order sample"), (b"<html>", ""), (b"a\x1bb", ": a b"),
+                              (b"x" * 999, ": " + "x" * 200)):
+            self.backend.answers, self.backend.reason = [400, 400], reason
+            self.assertEqual(self.send()[0], [f"metrics: will retry: HTTP 400 Bad Request{shown}"])
 
 
 if __name__ == "__main__":

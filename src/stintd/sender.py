@@ -52,6 +52,17 @@ def check_url(url):
     return url
 
 
+def _reason(error):
+    """What the server says is wrong, if that is short enough to show."""
+    try:
+        text = error.read(200).decode("utf-8", "replace").strip()
+    except (OSError, http.client.HTTPException):
+        return ""
+    if text[:1] in ("", "<") or text == "{}":
+        return ""
+    return ": " + "".join(c if c.isprintable() else " " for c in text)
+
+
 def post(backend, body):
     """Send one request. Return a warning from the backend, or None."""
     headers = {"Content-Type": "application/json", "User-Agent": f"stintd/{__version__}"}
@@ -62,8 +73,8 @@ def post(backend, body):
         with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             answer = response.read(65536)
     except urllib.error.HTTPError as error:
-        error.close()
-        message = f"HTTP {error.code} {error.reason}"
+        with error:
+            message = f"HTTP {error.code} {error.reason}{_reason(error)}"
         # These say the data itself is bad. Anything else, such as a wrong
         # address or password, can be fixed, so the data is kept.
         if error.code in (400, 413, 422):
@@ -116,7 +127,14 @@ def send_metrics(store, backend, clock=time.time_ns):
     if not counters:
         return []
     try:
-        warning = post(backend, otlp.metrics(counters, store.host, clock()))
+        try:
+            warning = post(backend, otlp.metrics(counters, store.host, clock(), store.metrics_sent_ns()))
+        except Refused:
+            if all(c.sent for c in counters):
+                raise
+            # An earlier request may have arrived although its answer was lost. The zeros
+            # of new counters are then too old, and would be refused for ever.
+            warning = post(backend, otlp.metrics(counters, store.host, clock(), zeros=False))
     except (Refused, Unavailable) as error:
         return [f"metrics: will retry: {error}"]
     store.counters_sent(counters, clock())

@@ -219,6 +219,10 @@ class Store:
         """Remember when a backend last accepted something, for `stintd doctor`."""
         self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"{signal}_sent_ns", now_ns))
 
+    def metrics_sent_ns(self):
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'metrics_sent_ns'").fetchone()
+        return row[0] if row else 0
+
     def trace_sent(self, row_id, now_ns):
         with self._transaction():
             self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
