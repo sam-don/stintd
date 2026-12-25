@@ -24,3 +24,25 @@ of the page. They were made with Grafana 13.1, Tempo 3.1 and Prometheus 3.17.
 - Costs are what the tokens would cost at public API prices, not what you pay.
 
 The files are made by `build.py`. Change that, and run `python3 grafana/build.py`.
+
+## Screenshots
+
+### Overview
+
+![stintd Overview dashboard in Grafana](../docs/overview.png)
+
+### Models and cost
+
+![stintd Models and cost dashboard in Grafana](../docs/models.png)
+
+### Tools and speed
+
+![stintd Tools and speed dashboard in Grafana](../docs/tools.png)
+
+### Session
+
+![stintd Session dashboard in Grafana](../docs/session.png)
+
+### Timeline
+
+![stintd Timeline dashboard in Grafana](../docs/timeline.png)
