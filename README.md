@@ -4,8 +4,9 @@ Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
 > **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenCode 2, and the
-> CLI and desktop app of both Antigravity and Grok Build. It reads sessions on Linux and
-> sends them to Tempo and Prometheus, with [dashboards](https://github.com/sam-don/stintd/tree/main/grafana) for Grafana. The apps
+> CLI and desktop app of both Antigravity and Grok Build. The Grok CLI must be version 2:
+> xAI's public installer still gives version 1, which stintd cannot read. stintd
+> reads sessions on Linux and sends them to Tempo and Prometheus, with [dashboards](https://github.com/sam-don/stintd/tree/main/grafana) for Grafana. The apps
 > described below are planned.
 
 ![stintd Overview dashboard in Grafana](https://raw.githubusercontent.com/sam-don/stintd/main/docs/overview.png)
