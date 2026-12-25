@@ -59,11 +59,12 @@ def ready_at(event):
 
 def counts(event):
     """The counter increases an event causes, as (name, labels, amount)."""
+    client = {"client": event.client} if event.type != "tool_call" and event.client else {}
     if event.type == "turn":
-        return [("stintd.turns", {"agent": event.agent, "origin": event.origin, "outcome": event.outcome}, 1)]
+        return [("stintd.turns", {"agent": event.agent, **client, "origin": event.origin, "outcome": event.outcome}, 1)]
     if event.type != "model_call":
         return []
-    labels = {"agent": event.agent, "model": event.model or "unknown"}
+    labels = {"agent": event.agent, **client, "model": event.model or "unknown"}
     tokens = event.tokens
     increases = [
         ("stintd.tokens", {**labels, "type": bucket}, getattr(tokens, bucket))

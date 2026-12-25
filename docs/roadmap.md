@@ -13,8 +13,8 @@ Each step is useful by itself.
   - [x] Reading only the new part of a file, and watching for changes
   - [x] The service, its settings, and passwords
   - [ ] `stintd doctor`, to show whether sending works
-  - [ ] Claude Desktop and Cowork folders
-  - [ ] OpenCode
+  - [x] Claude Desktop and Cowork folders
+  - [x] OpenCode 2
 - [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*
   results are published, whichever language wins.
 - [ ] **2. More agents.** Marked experimental, because their formats are undocumented.

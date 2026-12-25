@@ -26,6 +26,7 @@ One request and everything done in response.
 | `origin` | `human`, `agent`, `system`, or `unknown` |
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
+| `client` | The program it ran in, such as `cli`, `claude-desktop`, or `cowork`, or `null` |
 | `prompt` | *Content* |
 
 Task notices, conversation summaries, and reminders added by the program are not
@@ -44,6 +45,8 @@ turns.
 | `calls` | How many requests this covers. More than 1 when the agent records only a sum |
 | `cost_nano_usd` | Estimate at the public API price, or `null` when the price is not known |
 | `subagent_id`, `subagent_name`, `parent_tool_id` | The subagent and the tool call that launched it |
+| `provider` | Who served the model, when the agent can use several, or `null` |
+| `client` | As for a turn |
 | `output` | *Content* |
 
 Token buckets never overlap: `input`, `cache_read`, `cache_write_5m`,
@@ -62,13 +65,13 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code | Antigravity CLI | Grok Build CLI 2 |
-|---|---|---|---|
-| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database |
-| Model calls | Each one | Each one | One sum per turn and model |
-| `reasoning` | Yes | `null` | Yes |
-| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` |
-| Subagents | Yes | Yes | Not recognised yet |
+| | Claude Code and Desktop | Antigravity CLI | Grok Build CLI 2 | OpenCode 2 |
+|---|---|---|---|---|
+| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database |
+| Model calls | Each one | Each one | One sum per turn and model | Each one |
+| `reasoning` | Yes | `null` | Yes | Yes |
+| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
+| Subagents | Yes | Yes | Not recognised yet | Yes |
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
@@ -78,10 +81,19 @@ agent does not say.
 - A Grok turn that was undone still counts, because its tokens were used. Its `origin`
   is `unknown`.
 
+- Claude Desktop's Code tab shares Claude Code's folder. `client` tells them apart.
+  Cowork sessions have folders of their own. Newer ones run in Anthropic's cloud and
+  leave nothing to read.
+- OpenCode makes titles with extra model calls. It adds them to the session's total only,
+  so they are missing here.
+- When a model has no known price, OpenCode's own figure is used if it has one.
+- An OpenCode session from before version 2 does not mark where turns end. There, a turn
+  ends when the model stops.
+
 ## Known limits
 
 - If two forks of the same session both contain a turn that the original does not,
   it is counted once but may be credited to either fork.
-- Claude Desktop and Cowork folders are not read yet, nor are the Antigravity app and
-  Grok sessions from before version 2.
+- The Antigravity app, Grok sessions from before version 2, and OpenCode before version 2
+  are not read.
 - Time to first token is not in the transcripts, so it is not reported.

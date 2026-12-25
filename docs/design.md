@@ -1,6 +1,6 @@
 # Design
 
-Claude Code's session state, the [events](events.md) of three agents, and the service
+Claude Code's session state, the [events](events.md) of four agents, and the service
 that sends them exist so far. The rest is the plan.
 
 ```text
@@ -74,11 +74,12 @@ and live in one module.
 ## Metrics
 
 ```text
-stintd_tokens_total{agent, host, model, type}
-stintd_cost_usd_total{agent, host, model}
-stintd_turns_total{agent, host, origin, outcome}
+stintd_tokens_total{agent, client, host, model, type}
+stintd_cost_usd_total{agent, client, host, model}
+stintd_turns_total{agent, client, host, origin, outcome}
 ```
 
+`client` is left out when the agent does not say.
 A model with no known price has no cost series, rather than a zero one. The session id
 is not a label, because it would grow without limit. Cost is worked
 out once, from one price file that users can override.

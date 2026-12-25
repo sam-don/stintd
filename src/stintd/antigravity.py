@@ -98,6 +98,8 @@ def _time(data):
 class Follower:
     """Reads a conversation as it grows, without its prompts, replies, or tool data."""
 
+    keep = False
+
     def __init__(self, path):
         self.path = Path(path)
         self.conversation = self.path.parts[-4]
@@ -265,6 +267,7 @@ class Follower:
 
 class Antigravity:
     agent = AGENT
+    name = "antigravity"
 
     def __init__(self, home=None):
         self.root = Path(home or Path.home() / ".gemini" / "antigravity-cli") / "brain"

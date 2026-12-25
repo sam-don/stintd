@@ -3,8 +3,8 @@
 Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
-> **Pre-alpha.** Today stintd reads Claude Code, Antigravity CLI, and Grok Build CLI 2
-> sessions on Linux and sends them to Tempo and Prometheus. `stintd status` covers
+> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, Antigravity CLI, Grok
+> Build CLI 2, and OpenCode 2 sessions on Linux and sends them to Tempo and Prometheus. `stintd status` covers
 > Claude Code only. Other agents, the dashboards, and the apps described below are
 > planned.
 
@@ -62,7 +62,7 @@ needs `--web.enable-otlp-receiver`.
 ## Where it is going
 
 - **One small service** that reads several coding agents' local files, starting
-  with Claude Code, Antigravity, and Grok. OpenCode is next.
+  with Claude, Antigravity, Grok, and OpenCode.
 - **Traces and metrics** over OTLP to backends you run, with Grafana dashboards.
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.

@@ -49,6 +49,8 @@ def _tokens(usage):
 class Follower:
     """Reads a session again after each change, but each stored message only once."""
 
+    keep = False
+
     def __init__(self, path):
         self.path = Path(path)
         self.turns = {}
@@ -201,6 +203,7 @@ class Follower:
 
 class Grok:
     agent = AGENT
+    name = "grok"
 
     def __init__(self, home=None):
         self.root = Path(home or os.environ.get("GROK_HOME") or Path.home() / ".grok") / "agent-host" / "sessions"

@@ -53,6 +53,7 @@ def span(event):
             "gen_ai.agent.name": agent,
             **common,
             "stintd.turn.id": event.id,
+            "stintd.client": event.client,
             "stintd.turn.origin": event.origin,
             "stintd.turn.outcome": event.outcome,
         }
@@ -64,6 +65,8 @@ def span(event):
         attributes = {
             "gen_ai.operation.name": "chat",
             **common,
+            "gen_ai.provider.name": event.provider or PROVIDERS.get(agent),
+            "stintd.client": event.client,
             "gen_ai.request.model": event.model,
             "gen_ai.response.id": event.id,
             "gen_ai.response.finish_reasons": [event.stop_reason] if event.stop_reason else None,

@@ -153,7 +153,7 @@ def run(sources, settings, directory):
         try:
             service = Service(sources, settings, store, watcher)
             for source in sources:
-                log(f"{source.agent}: {source.root if source.root.is_dir() else 'not found'}")
+                log(f"{source.name}: {source.root if source.root.is_dir() else 'not found'}")
             for name, backend in service.backends.items():
                 log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
             while not stopping:
