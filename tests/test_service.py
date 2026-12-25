@@ -6,6 +6,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -297,7 +298,7 @@ class Process(SyncCase):
         settings = Settings(self.state / "config" / "stintd")
         settings.set_url("traces", f"{self.backend.url}/v1/traces")
         env = os.environ | {"CLAUDE_CONFIG_DIR": str(self.config), "XDG_CONFIG_HOME": str(self.state / "config"),
-                            "XDG_STATE_HOME": str(self.state / "state")}
+                            "XDG_STATE_HOME": str(self.state / "state"), "XDG_RUNTIME_DIR": str(self.state)}
         process = subprocess.Popen([sys.executable, "-m", "stintd", "run"], env=env, stderr=subprocess.PIPE, text=True)
         self.addCleanup(process.stderr.close)
         self.addCleanup(process.kill)
@@ -305,11 +306,17 @@ class Process(SyncCase):
         while not self.backend.traces and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue(self.backend.traces)
+        with socket.socket(socket.AF_UNIX) as bar:
+            bar.settimeout(5)
+            bar.connect(str(self.state / "stintd.sock"))
+            with bar.makefile() as lines:
+                self.assertEqual(json.loads(lines.readline())["protocol"], 1)
         # Written just before stopping, so it is not lost.
         with (self.config / "projects/demo/session-old.jsonl").open("a") as handle:
             handle.write(reply("last"))
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(10), 0)
+        self.assertFalse((self.state / "stintd.sock").exists())
         self.assertIn("last", [attributes(s).get("gen_ai.response.id") for s in self.backend.spans()])
 
 

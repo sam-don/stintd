@@ -31,8 +31,11 @@ def only_one(directory):
         yield
 
 
+STATE = "state.db"
+
+
 def open_store(directory, now_ns):
-    return Store(directory / "state.db", socket.gethostname(), now_ns)
+    return Store(directory / STATE, socket.gethostname(), now_ns)
 
 
 class Collector:

@@ -117,10 +117,26 @@ documented and it may change, so an unrecognised status is `unknown`.
 - To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
   own command. It only sends them to this computer, and only reads.
 
-Clients will connect to a unix socket in `$XDG_RUNTIME_DIR`, readable only by the
-user, that speaks one JSON message per line. A client gets a snapshot, then
-changes. Messages carry a protocol version and a sequence number, so a client can
-notice a gap and ask again.
+### The socket
+
+The service listens on `$XDG_RUNTIME_DIR/stintd.sock`, which only the user can open. A
+client connects and reads. Each message is one line of JSON:
+
+| Field | Meaning |
+|---|---|
+| `protocol` | `1`. A client should ignore messages with a number it does not know |
+| `number` | Goes up by one with every message |
+| `sessions` | The same objects as `stintd status --json` |
+| `today` | `day`, and for each of the `agents` its `turns`, `tokens` and `cost_usd`, or `null` |
+| `problems` | Agents that could not be read, in words |
+
+- A message holds everything there is to show, so a client needs no history. A slow client
+  gets the newest message next, not each one it missed.
+- `cost_usd` leaves out calls whose price is not known.
+- While no one is connected nothing is read. Otherwise the agents are looked at when their
+  files change, when one of their processes ends, and every ten seconds in case something
+  was missed. That is at most twice a second.
+- The view has a thread of its own. If it fails, collecting goes on.
 
 ## Privacy
 

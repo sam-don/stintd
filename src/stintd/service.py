@@ -3,14 +3,15 @@
 import os
 import select
 import signal
+import sqlite3
 import sys
 import time
 from pathlib import Path
 
-from stintd import sender
+from stintd import feed, sender
 from stintd.settings import CREDENTIALS, SETTINGS, SIGNALS
-from stintd.store import SECOND
-from stintd.sync import Collector, only_one, open_store
+from stintd.store import SECOND, day_usage, local_day
+from stintd.sync import STATE, Collector, only_one, open_store
 from stintd.watcher import Watcher
 
 # Wait this long after a change, because replies arrive as many small writes.
@@ -45,9 +46,11 @@ class Problems:
 
 
 class Service:
-    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log):
+    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log, saved=lambda: None):
         self.sources, self.settings, self.store = sources, settings, store
         self.watcher, self.clock = watcher, clock
+        # Called when there is new usage to show.
+        self.saved = saved
         self.problems = Problems(log)
         self.collector = Collector(store, sources)
         self.backends = dict.fromkeys(SIGNALS)
@@ -107,18 +110,24 @@ class Service:
         if self.look_at <= now:
             watched = all([self.watch(source) for source in self.sources])
             self.problems.update("watching", [] if watched else ["cannot watch every folder, so checking often"])
-            self.problems.update("reading", self.collector.collect(now)[1])
+            self.collect(now)
             self.look_at = now + (LOOK_EVERY_NS if watched else POLL_EVERY_NS)
             self.changed.clear()
             self.gather_until = None
         elif gathered or due:
             changed = self.changed if gathered else set()
             # Files that share a session are read together, so copies are noticed.
-            self.problems.update("reading", self.collector.collect(now, changed | due)[1])
+            self.collect(now, changed | due)
             if gathered:
                 self.changed.clear()
                 self.gather_until = None
         self.send(now)
+
+    def collect(self, now, paths=None):
+        new, problems = self.collector.collect(now, paths)
+        self.problems.update("reading", problems)
+        if new:
+            self.saved()
 
     def send(self, now):
         """Send traces that are due, and the totals once a minute.
@@ -139,6 +148,30 @@ class Service:
         self.work()
 
 
+def start_feed(directory):
+    """Start the live view, or return None if this computer cannot have one."""
+    path = feed.socket_path()
+    if path is None:
+        log("live view: off, because XDG_RUNTIME_DIR is not set")
+        return None
+
+    def usage():
+        now = time.time_ns()
+        try:
+            return {"day": local_day(now), "agents": day_usage(directory / STATE, local_day(now))}
+        except sqlite3.Error:
+            return None
+
+    try:
+        started = feed.Feed(path, usage, log)
+    except OSError as error:
+        log(f"live view: off: {error}")
+        return None
+    started.start()
+    log(f"live view: {path}")
+    return started
+
+
 def run(sources, settings, directory):
     """Run until told to stop by SIGTERM or SIGINT."""
     # A signal writes to this pipe, which wakes select() without a race.
@@ -150,8 +183,9 @@ def run(sources, settings, directory):
     with only_one(directory):
         store = open_store(directory, time.time_ns())
         watcher = Watcher()
+        view = start_feed(directory)
         try:
-            service = Service(sources, settings, store, watcher)
+            service = Service(sources, settings, store, watcher, saved=view.nudge if view else lambda: None)
             for source in sources:
                 log(f"{source.name}: {source.root if source.root.is_dir() else 'not found'}")
             for name, backend in service.backends.items():
@@ -166,5 +200,7 @@ def run(sources, settings, directory):
                     service.file_events()
             service.finish()
         finally:
+            if view:
+                view.stop()
             watcher.close()
             store.close()

@@ -8,12 +8,20 @@ either all of it or none of it.
 import json
 import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from stintd import otlp
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+DAYS = """
+CREATE TABLE days (
+    day TEXT, agent TEXT, turns INTEGER DEFAULT 0, tokens INTEGER DEFAULT 0, cost_nano_usd INTEGER DEFAULT 0,
+    PRIMARY KEY (day, agent)
+) WITHOUT ROWID;
+"""
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
 CREATE TABLE files (
@@ -28,7 +36,7 @@ CREATE TABLE outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT, body BLOB, spans INTEGER,
     attempts INTEGER DEFAULT 0, next_try_ns INTEGER DEFAULT 0
 );
-"""
+""" + DAYS
 SPANS_PER_REQUEST = 200
 MAX_OUTBOX_BYTES = 64 * 1024 * 1024
 SECOND = 1_000_000_000
@@ -74,6 +82,20 @@ def counts(event):
     return [i for i in increases if i[2]]
 
 
+def local_day(at_ns):
+    return time.strftime("%Y-%m-%d", time.localtime(at_ns // SECOND))
+
+
+def day_usage(path, day):
+    """What each agent used on a day, as {agent: {...}}. Safe while the service runs."""
+    db = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=1)
+    try:
+        rows = db.execute("SELECT agent, turns, tokens, cost_nano_usd FROM days WHERE day = ? ORDER BY agent", (day,))
+        return {agent: {"turns": turns, "tokens": tokens, "cost_usd": cost / 1e9} for agent, turns, tokens, cost in rows}
+    finally:
+        db.close()
+
+
 class Store:
     def __init__(self, path, host, now_ns):
         path = Path(path)
@@ -91,7 +113,11 @@ class Store:
                 self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 self.db.execute("INSERT INTO meta VALUES ('installed_ns', ?)", (now_ns,))
                 self.db.execute("INSERT INTO meta VALUES ('dropped_spans', 0)")
-        if version not in (0, SCHEMA_VERSION):
+            elif version == 1:
+                # Usage from before this is missing from its days.
+                self.db.execute(DAYS)
+                self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        if version not in (0, 1, SCHEMA_VERSION):
             self.close()
             raise ValueError(f"{path} was written by a different version of stintd")
         self.installed_ns = self._meta("installed_ns")
@@ -156,6 +182,7 @@ class Store:
                     (str(path), *stat, due),
                 )
             self._count(fresh, now_ns)
+            self._count_days(fresh)
             self._queue(fresh)
         return len(fresh)
 
@@ -170,6 +197,21 @@ class Store:
                     "ON CONFLICT DO UPDATE SET value = value + excluded.value",
                     (name, json.dumps(labels, sort_keys=True), now_ns - SECOND, amount),
                 )
+
+    def _count_days(self, events):
+        """Add to the days on which things happened, however long ago."""
+        for event in events:
+            if event.type == "turn":
+                amounts = 1, 0, 0
+            elif event.type == "model_call" and event.tokens:
+                amounts = 0, event.tokens.total, event.cost_nano_usd or 0
+            else:
+                continue
+            self.db.execute(
+                "INSERT INTO days VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET turns = turns + excluded.turns, "
+                "tokens = tokens + excluded.tokens, cost_nano_usd = cost_nano_usd + excluded.cost_nano_usd",
+                (local_day(event.end_ns), event.agent, *amounts),
+            )
 
     def _queue(self, events):
         by_agent = {}
