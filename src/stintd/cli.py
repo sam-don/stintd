@@ -13,7 +13,7 @@ from pathlib import PurePath
 from stintd import __version__
 from stintd.claude_state import read_sessions
 from stintd.events import Tokens, to_json, without_content
-from stintd import service, systemd
+from stintd import doctor, service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import all_sources, source_for
@@ -158,6 +158,12 @@ def run_service(args):
     return 0
 
 
+def run_doctor(args):
+    checks = doctor.examine(all_sources(), Settings(), state_dir(), systemd.unit_path().exists(), time.time_ns())
+    print(doctor.to_json(checks) if args.json else "\n".join(map(printable, doctor.to_text(checks).split("\n"))))
+    return 0 if doctor.healthy(checks) else 1
+
+
 def show_config(args):
     settings = Settings()
     for signal in SIGNALS:
@@ -225,6 +231,10 @@ def main(argv=None):
     once.add_argument("--traces-url", type=web_address, help="for example http://localhost:4318/v1/traces")
     once.add_argument("--metrics-url", type=web_address, help="for example http://localhost:9090/api/v1/otlp/v1/metrics")
     once.set_defaults(run=run_sync)
+
+    check = commands.add_parser("doctor", help="check that agents can be read and that sending works")
+    check.add_argument("--json", action="store_true", help="print JSON")
+    check.set_defaults(run=run_doctor)
 
     config = commands.add_parser("config", help="show or change where activity is sent")
     config.set_defaults(run=show_config)

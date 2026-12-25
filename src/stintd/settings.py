@@ -33,6 +33,14 @@ def server(url):
     return f"{parts.scheme}://{parts.hostname}:{port}"
 
 
+def check_signal(signal, url):
+    """Refuse the other signal's address. Its server would say yes and keep nothing."""
+    for other in SIGNALS:
+        if other != signal and urlsplit(url).path.rstrip("/").endswith(f"/v1/{other}"):
+            raise ValueError(f"the {signal} address is one for {other}")
+    return url
+
+
 def basic(user, password):
     return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
@@ -81,7 +89,7 @@ class Settings:
         data = _load(self.directory / SETTINGS)
         data.pop(f"{signal}_url", None)
         if url is not None:
-            data[f"{signal}_url"] = check_url(url)
+            data[f"{signal}_url"] = check_signal(signal, check_url(url))
         _save(self.directory / SETTINGS, data)
 
     def set_authorization(self, signal, authorization):
@@ -102,6 +110,7 @@ class Settings:
         url = url or self.url(signal)
         if url is None:
             return None
+        check_signal(signal, url)
         saved = _load(self.directory / CREDENTIALS).get(signal)
         # Never give one server's password to another.
         if isinstance(saved, dict) and saved.get("server") == server(url):

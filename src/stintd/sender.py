@@ -18,6 +18,11 @@ LONGEST_WAIT_SECONDS = 300
 class Unavailable(Exception):
     """The backend may accept the same data later."""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        # The HTTP status, or None when there was no answer.
+        self.status = status
+
 
 class Refused(Exception):
     """The backend will never accept this data."""
@@ -63,9 +68,12 @@ def post(backend, body):
         # address or password, can be fixed, so the data is kept.
         if error.code in (400, 413, 422):
             raise Refused(message) from None
-        raise Unavailable(message) from None
+        raise Unavailable(message, error.code) from None
     except (OSError, http.client.HTTPException) as error:
         raise Unavailable(str(getattr(error, "reason", error)) or type(error).__name__) from None
+    if answer.lstrip()[:1] == b"<":
+        # Something else lives at this address, and it did not keep the data.
+        raise Unavailable("answered with a web page", 404)
     try:
         partial = json.loads(answer or b"{}").get("partialSuccess") or {}
         rejected = int(partial.get("rejectedSpans") or partial.get("rejectedDataPoints") or 0)
@@ -96,7 +104,7 @@ def send_traces(store, backend, clock=time.time_ns):
             # The rest would fail in the same way.
             break
         else:
-            store.trace_sent(row_id)
+            store.trace_sent(row_id, clock())
             if warning:
                 problems.append(f"traces: {warning}")
     return problems
@@ -111,5 +119,5 @@ def send_metrics(store, backend, clock=time.time_ns):
         warning = post(backend, otlp.metrics(counters, store.host, clock()))
     except (Refused, Unavailable) as error:
         return [f"metrics: will retry: {error}"]
-    store.counters_sent(counters)
+    store.counters_sent(counters, clock())
     return [f"metrics: {warning}"] if warning else []

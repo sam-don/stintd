@@ -55,6 +55,27 @@ The service starts at every login and sleeps until something happens. `stintd sy
 sends once instead, and `stintd run` stays in the foreground. If a backend needs a token
 or a password, use `stintd config login traces`, with `--user NAME` for a password.
 
+If something does not arrive, `stintd doctor` checks each step and says what to fix:
+
+```console
+$ stintd doctor
+Agents
+  ok    claude         last change 2m ago
+  off   claude cowork  not found
+  ok    antigravity    last change 1d ago
+  off   grok           not found
+  off   opencode       not found
+
+Service
+  ok    service        running
+  ok    saved          1,204 events, 0 spans waiting
+
+Sending
+  ok    traces         http://localhost:4318/v1/traces works, last sent 2m ago
+  fail  metrics        http://localhost:9090/v1/metrics: HTTP 404 Not Found
+                       The server is there, but not at this path. For Prometheus the path is /api/v1/otlp/v1/metrics, and it needs --web.enable-otlp-receiver.
+```
+
 It sends models, tokens, prices, times, and tool names, never prompts, replies, or tool
 data. The first run sends past sessions as traces. Metrics count from then on. Prometheus
 needs `--web.enable-otlp-receiver`.

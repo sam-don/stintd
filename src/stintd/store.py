@@ -215,8 +215,14 @@ class Store:
     def waiting_spans(self):
         return self.db.execute("SELECT coalesce(sum(spans), 0) FROM outbox").fetchone()[0]
 
-    def trace_sent(self, row_id):
-        self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+    def _sent(self, signal, now_ns):
+        """Remember when a backend last accepted something, for `stintd doctor`."""
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"{signal}_sent_ns", now_ns))
+
+    def trace_sent(self, row_id, now_ns):
+        with self._transaction():
+            self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+            self._sent("traces", now_ns)
 
     def trace_refused(self, row_id, spans):
         with self._transaction():
@@ -236,8 +242,9 @@ class Store:
             )
         ]
 
-    def counters_sent(self, counters):
+    def counters_sent(self, counters, now_ns):
         with self._transaction():
+            self._sent("metrics", now_ns)
             self.db.executemany(
                 "UPDATE counters SET sent = ? WHERE name = ? AND labels = ?",
                 [(c.value, c.name, json.dumps(c.labels, sort_keys=True)) for c in counters],

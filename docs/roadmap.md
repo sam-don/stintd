@@ -3,7 +3,7 @@
 Each step is useful by itself.
 
 - [ ] **0. Set up.** Public repository, CI, and a baseline to compare against.
-- [ ] **1. One service.** Claude Code and OpenCode, saved state, reliable OTLP
+- [x] **1. One service.** Claude Code and OpenCode, saved state, reliable OTLP
   delivery, and a systemd user unit. *Done when* stopping the service or the
   backend loses and duplicates nothing.
   - [x] `stintd status` for Claude Code
@@ -12,7 +12,7 @@ Each step is useful by itself.
   - [x] OTLP traces and metrics, sent once with `stintd sync`
   - [x] Reading only the new part of a file, and watching for changes
   - [x] The service, its settings, and passwords
-  - [ ] `stintd doctor`, to show whether sending works
+  - [x] `stintd doctor`, to show whether sending works
   - [x] Claude Desktop and Cowork folders
   - [x] OpenCode 2
 - [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*
