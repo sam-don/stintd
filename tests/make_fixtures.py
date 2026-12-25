@@ -147,7 +147,7 @@ def main_():
         path = project / MAIN / "subagents" / f"agent-{name}.jsonl"
         write(path, rows)
         path.with_suffix(".meta.json").write_text(json.dumps({"agentType": "explorer", "toolUseId": tool_id}) + "\n")
-    events = [e for t in remove_copies([read(p) for p in find(ROOT)]) for e in t.events()]
+    events = [e for _, t in remove_copies([read(p) for p in find(ROOT)]) for e in t.events()]
     (ROOT / "expected.jsonl").write_text("".join(to_json(e) + "\n" for e in events), encoding="utf-8")
 
 

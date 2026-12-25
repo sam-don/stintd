@@ -1,0 +1,111 @@
+"""Send waiting traces and metrics to OTLP/HTTP backends."""
+
+import http.client
+import json
+import random
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+from stintd import __version__, otlp
+
+TIMEOUT_SECONDS = 10
+FIRST_WAIT_SECONDS = 5
+LONGEST_WAIT_SECONDS = 300
+
+
+class Unavailable(Exception):
+    """The backend may accept the same data later."""
+
+
+class Refused(Exception):
+    """The backend will never accept this data."""
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    # Following one would turn the POST into a GET, and its 200 would look like
+    # success although nothing was stored.
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
+
+
+def check_url(url):
+    try:
+        parts = urlsplit(url)
+        valid = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(f"not an http or https address: {url!r}")
+    return url
+
+
+def post(url, body):
+    """Send one request. Return a warning from the backend, or None."""
+    request = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json", "User-Agent": f"stintd/{__version__}"}
+    )
+    try:
+        with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            answer = response.read(65536)
+    except urllib.error.HTTPError as error:
+        error.close()
+        message = f"HTTP {error.code} {error.reason}"
+        # These say the data itself is bad. Anything else, such as a wrong
+        # address or password, can be fixed, so the data is kept.
+        if error.code in (400, 413, 422):
+            raise Refused(message) from None
+        raise Unavailable(message) from None
+    except (OSError, http.client.HTTPException) as error:
+        raise Unavailable(str(getattr(error, "reason", error)) or type(error).__name__) from None
+    try:
+        partial = json.loads(answer or b"{}").get("partialSuccess") or {}
+        rejected = int(partial.get("rejectedSpans") or partial.get("rejectedDataPoints") or 0)
+        return f"{rejected} rejected: {partial.get('errorMessage', '')}" if rejected else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def wait_ns(attempts):
+    """How long to wait after a failure: longer each time, and never in step."""
+    seconds = min(LONGEST_WAIT_SECONDS, FIRST_WAIT_SECONDS * 2 ** min(attempts, 10))
+    return int(seconds * random.uniform(0.5, 1) * 1_000_000_000)
+
+
+def send_traces(store, url, clock=time.time_ns):
+    """Send everything that is due. Return a list of problems."""
+    problems = []
+    while waiting := store.next_trace(clock()):
+        row_id, body, spans, attempts = waiting
+        try:
+            warning = post(url, body)
+        except Refused as error:
+            store.trace_refused(row_id, spans)
+            problems.append(f"traces: dropped {spans} spans: {error}")
+        except Unavailable as error:
+            store.trace_failed(row_id, clock() + wait_ns(attempts))
+            problems.append(f"traces: will retry: {error}")
+            # The rest would fail in the same way.
+            break
+        else:
+            store.trace_sent(row_id)
+            if warning:
+                problems.append(f"traces: {warning}")
+    return problems
+
+
+def send_metrics(store, url, clock=time.time_ns):
+    """Send the running totals. A failure needs no queue: the next total covers it."""
+    counters = store.counters()
+    if not counters:
+        return []
+    try:
+        warning = post(url, otlp.metrics(counters, store.host, clock()))
+    except (Refused, Unavailable) as error:
+        return [f"metrics: will retry: {error}"]
+    store.counters_sent(counters)
+    return [f"metrics: {warning}"] if warning else []

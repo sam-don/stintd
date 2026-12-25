@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import time
 from dataclasses import asdict, astuple
@@ -11,7 +12,9 @@ from pathlib import PurePath
 from stintd import __version__, claude_transcript
 from stintd.claude_state import config_dir, read_sessions
 from stintd.events import Tokens, to_json, without_content
+from stintd.sender import check_url
 from stintd.session import STATES
+from stintd.sync import sync
 
 
 def printable(text):
@@ -66,7 +69,7 @@ def read_transcripts(paths):
         except OSError as error:
             print(f"stintd: cannot read {printable(str(path))}: {error.strerror}", file=sys.stderr)
             all_read = False
-    return claude_transcript.remove_copies(transcripts), all_read
+    return [kept for _, kept in claude_transcript.remove_copies(transcripts)], all_read
 
 
 def show_events(args):
@@ -111,6 +114,28 @@ def show_usage(args):
     return 0 if all_read else 1
 
 
+def web_address(text):
+    try:
+        return check_url(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def run_sync(args):
+    if not (args.traces_url or args.metrics_url):
+        print("stintd: give --traces-url, --metrics-url, or both", file=sys.stderr)
+        return 2
+    try:
+        new, waiting, problems = sync(config_dir(), args.traces_url, args.metrics_url)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        print(f"stintd: {error}", file=sys.stderr)
+        return 1
+    for problem in problems:
+        print(f"stintd: {printable(problem)}", file=sys.stderr)
+    print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
+    return 1 if problems else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="stintd", description="Watch your coding agents.")
     parser.add_argument("--version", action="version", version=f"stintd {__version__}")
@@ -125,6 +150,10 @@ def main(argv=None):
     events.add_argument("files", nargs="+", help="transcript files (.jsonl)")
     events.add_argument("--content", action="store_true", help="include prompts, replies, and tool data")
     events.set_defaults(run=show_events)
+    once = commands.add_parser("sync", help="send new activity, without prompts or tool data, then exit")
+    once.add_argument("--traces-url", type=web_address, help="for example http://localhost:4318/v1/traces")
+    once.add_argument("--metrics-url", type=web_address, help="for example http://localhost:9090/api/v1/otlp/v1/metrics")
+    once.set_defaults(run=run_sync)
     args = parser.parse_args(argv)
     try:
         code = args.run(args)

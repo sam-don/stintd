@@ -8,9 +8,11 @@ Each step is useful by itself.
   backend loses and duplicates nothing.
   - [x] `stintd status` for Claude Code
   - [x] [Event format](events.md) and Claude Code transcript parser
-  - [ ] Saved state and outgoing queue in SQLite
-  - [ ] OTLP traces and metrics
-  - [ ] Watching files, and the service itself
+  - [x] Saved state and outgoing queue in SQLite
+  - [x] OTLP traces and metrics, sent once with `stintd sync`
+  - [ ] Reading only the new part of a file
+  - [ ] Watching files, the service itself, and its settings
+  - [ ] Passwords for backends that need one
   - [ ] Claude Desktop and Cowork folders
   - [ ] OpenCode
 - [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*

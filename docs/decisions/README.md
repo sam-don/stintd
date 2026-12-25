@@ -8,3 +8,4 @@ old one. Add a new one that replaces it.
 3. [Content stays on the machine by default](0003-content-off-by-default.md)
 4. [One trace per turn](0004-one-trace-per-turn.md)
 5. [Omarchy first](0005-omarchy-first.md)
+6. [Metrics are running totals](0006-metrics-are-running-totals.md)

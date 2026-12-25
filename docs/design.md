@@ -1,7 +1,7 @@
 # Design
 
-Claude Code's session state and its [events](events.md) exist so far. The rest is the
-plan.
+Claude Code's session state, its [events](events.md), and one-time delivery with
+`stintd sync` exist so far. The rest is the plan.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -41,8 +41,15 @@ to these buckets, so nothing later needs to know which agent it came from.
 
 ## Delivery
 
-- Events, read positions, and outgoing data are saved in one SQLite transaction.
-- Traces and metrics are retried separately, with a size limit.
+- What was read, the running totals, and the traces to send are saved in one SQLite
+  transaction, so a crash cannot lose or repeat part of it.
+- Traces wait in a queue of up to 64 MB. When it is full, the oldest are dropped and
+  counted.
+- Metrics need no queue. They are running totals, so the next one that arrives covers
+  any that failed.
+- After a failure everything waits, longer each time up to five minutes. A batch that
+  fails goes behind the others. Only data the backend calls invalid is dropped. A wrong
+  address or password keeps it.
 - Span ids are derived from the source data, so a retry cannot create duplicates.
 - The first run sends old sessions as traces only. Metrics start at installation,
   or old usage would appear as today's.
@@ -56,13 +63,13 @@ and live in one module.
 ## Metrics
 
 ```text
-stintd_tokens_total{agent, client, host, model, type}
-stintd_cost_usd_total{agent, client, host, model}
-stintd_turns_total{agent, client, host, model, outcome}
-stintd_turn_ttft_seconds (histogram)
+stintd_tokens_total{agent, host, model, type}
+stintd_cost_usd_total{agent, host, model}
+stintd_turns_total{agent, host, origin, outcome}
 ```
 
-The session id is not a label, because it would grow without limit. Cost is worked
+A model with no known price has no cost series, rather than a zero one. The session id
+is not a label, because it would grow without limit. Cost is worked
 out once, from one price file that users can override.
 
 ## Live state
