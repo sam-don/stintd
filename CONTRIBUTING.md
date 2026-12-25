@@ -15,5 +15,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   `expected.jsonl` changed.
 - The daemon uses only Python's standard library.
 - An unknown value from an agent is shown as unknown, never guessed.
+- Write commit messages as [Conventional Commits](https://www.conventionalcommits.org), for
+  example `fix: keep metrics flowing after a restart`.
 - If you copy code, add its source and licence to `THIRD_PARTY.md`.
 - Record a choice that would be hard to reverse in `docs/decisions/`.
