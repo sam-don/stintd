@@ -1,0 +1,8 @@
+{"type": "user", "timestamp": "2026-01-02T03:00:00.000Z", "promptId": "", "uuid": "u-2026-01-02T03:00:00.000Z", "message": {"role": "user", "content": "<local-command-stdout>ok</local-command-stdout>"}}
+{"type": "user", "timestamp": "2026-01-02T03:00:01.000Z", "promptId": "", "uuid": "u-2026-01-02T03:00:01.000Z", "message": {"role": "user", "content": "Hello"}}
+{"type": "assistant", "timestamp": "2026-01-02T03:00:02.000Z", "uuid": "a-2026-01-02T03:00:02.000Z-o1", "message": {"id": "o1", "model": "claude-haiku-4-5-20251001", "role": "assistant", "content": [{"type": "text", "text": "Hi."}], "stop_reason": "end_turn", "usage": {"input_tokens": 3, "cache_creation_input_tokens": 400, "output_tokens": 2}}}
+{"type": "user", "timestamp": "2026-01-02T03:00:03.000Z", "promptId": "", "uuid": "u-2026-01-02T03:00:03.000Z", "message": {"role": "user", "content": "Reminder"}, "isMeta": true}
+{"type": "user", "timestamp": "2026-01-02T03:00:04.000Z", "promptId": "", "uuid": "u-2026-01-02T03:00:04.000Z", "message": {"role": "user", "content": "Bye"}}
+{"type": "assistant", "timestamp": "2026-01-02T03:00:05.000Z", "uuid": "a-2026-01-02T03:00:05.000Z-o2", "message": {"id": "o2", "model": "claude-haiku-4-5-20251001", "role": "assistant", "content": [{"type": "text", "text": "Bye."}], "stop_reason": "end_turn", "usage": {"input_tokens": 4, "output_tokens": 2}}}
+[]
+{"type":"assistant","message":null}

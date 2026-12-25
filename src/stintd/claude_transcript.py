@@ -1,0 +1,418 @@
+"""Turn Claude Code transcripts into events.
+
+Claude Code writes one JSON object per line, and one model reply can span several
+lines that share a message id. The format is undocumented. Lines and fields this
+module does not understand are skipped, not guessed at.
+"""
+
+import json
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from stintd.events import ModelCall, Tokens, ToolCall, Turn
+from stintd.pricing import cost_nano_usd
+
+AGENT = "claude"
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+INTERRUPTED = "[Request interrupted by user"
+# Text the program itself adds as a user message, before versions that say so.
+NOT_A_PROMPT = ("<task-notification>", "<local-command-", "<bash-stdout>", "<bash-stderr>", INTERRUPTED)
+ORIGINS = {"human": "human", "peer": "agent"}
+FINAL_STOPS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
+
+
+@dataclass(frozen=True)
+class Subagent:
+    id: str
+    name: str | None = None
+    parent_tool_id: str | None = None
+
+
+@dataclass
+class Transcript:
+    session_id: str
+    subagent: Subagent | None = None
+    # True when this file starts with a copy of another session.
+    fork: bool = False
+    # Lines that were not a JSON object, such as one still being written.
+    bad_lines: int = 0
+    turns: list = field(default_factory=list)
+    model_calls: list = field(default_factory=list)
+    tool_calls: list = field(default_factory=list)
+
+    def events(self):
+        kinds = {"turn": 0, "model_call": 1, "tool_call": 2}
+        return sorted(
+            [*self.turns, *self.model_calls, *self.tool_calls],
+            key=lambda e: (e.start_ns, kinds[e.type], e.id),
+        )
+
+
+@dataclass
+class _Turn:
+    id: str
+    origin: str
+    start_ns: int
+    end_ns: int
+    prompt: str
+    finished: bool = False
+    interrupted: bool = False
+    last_call: "_Call | None" = None
+
+
+@dataclass
+class _Call:
+    id: str
+    turn_id: str | None
+    start_ns: int
+    end_ns: int
+    model: str | None = None
+    stop_reason: str | None = None
+    error: bool = False
+    aborted: bool = False
+    fast: bool = False
+    us_only: bool = False
+    usage: dict = field(default_factory=dict)
+    texts: list = field(default_factory=list)
+    tools: dict = field(default_factory=dict)
+
+
+def parse_time(value):
+    """Return whole nanoseconds since 1970, or 0 when there is no usable time."""
+    if not isinstance(value, str):
+        return 0
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return 0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    gap = moment - EPOCH
+    # Whole numbers only: a float loses the last digits.
+    return max(0, ((gap.days * 86_400 + gap.seconds) * 1_000_000 + gap.microseconds) * 1000)
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value):
+    return value if isinstance(value, str) and value else None
+
+
+def _count(value):
+    return value if type(value) is int and value > 0 else 0
+
+
+def _blocks(content):
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _joined_text(content):
+    parts = []
+    for block in _blocks(content):
+        if block.get("type") == "text" and _text(block.get("text")):
+            parts.append(block["text"])
+        elif block.get("type") == "image":
+            parts.append("[image]")
+    return "\n".join(parts)
+
+
+def _read_usage(call, usage):
+    """Keep the largest count seen, because each line repeats a growing total."""
+    split = _dict(usage.get("cache_creation"))
+    details = _dict(usage.get("output_tokens_details"))
+    server = _dict(usage.get("server_tool_use"))
+    for name, value in (
+        ("input", usage.get("input_tokens")),
+        ("cache_read", usage.get("cache_read_input_tokens")),
+        ("cache_write", usage.get("cache_creation_input_tokens")),
+        ("cache_write_5m", split.get("ephemeral_5m_input_tokens")),
+        ("cache_write_1h", split.get("ephemeral_1h_input_tokens")),
+        ("output", usage.get("output_tokens")),
+        ("reasoning", details.get("thinking_tokens")),
+        ("web_searches", server.get("web_search_requests")),
+    ):
+        call.usage[name] = max(call.usage.get(name, 0), _count(value))
+    call.fast = call.fast or usage.get("speed") == "fast"
+    call.us_only = call.us_only or usage.get("inference_geo") == "us"
+
+
+def _tokens(usage):
+    long_lived = usage.get("cache_write_1h", 0)
+    # Older versions give only the total. Those writes lasted five minutes.
+    short_lived = max(usage.get("cache_write_5m", 0), usage.get("cache_write", 0) - long_lived)
+    return Tokens(
+        input=usage.get("input", 0),
+        cache_read=usage.get("cache_read", 0),
+        cache_write_5m=short_lived,
+        cache_write_1h=long_lived,
+        output=usage.get("output", 0),
+        reasoning=min(usage.get("reasoning", 0), usage.get("output", 0)),
+    )
+
+
+class _Parser:
+    def __init__(self, session_id, subagent):
+        self.out = Transcript(session_id, subagent)
+        self.turns = []
+        self.calls = {}
+        self.results = {}
+        self.turn_id = None
+        self.says_turns = False
+        self.now = 0
+        self.request_ns = 0
+
+    def row(self, row, number):
+        kind = row.get("type")
+        if kind == "derived-from":
+            sessions = row.get("sessions")
+            if isinstance(sessions, list) and any(_dict(s).get("via") == "fork" for s in sessions):
+                self.out.fork = True
+            return
+        if row.get("forkedFrom") or row.get("sessionKind") == "bg":
+            self.out.fork = True
+        if self.out.subagent:
+            # A subagent can start with rows copied from whoever launched it.
+            if row.get("agentId") not in (None, self.out.subagent.id):
+                return
+        elif row.get("isSidechain") is True:
+            return
+        self.now = parse_time(row.get("timestamp")) or self.now
+        if kind == "user":
+            self.user(row, number)
+        elif kind == "assistant":
+            self.assistant(row, number)
+        elif kind == "system" and row.get("subtype") == "turn_duration" and self.turns:
+            self.turns[-1].finished = True
+            self.turns[-1].end_ns = max(self.turns[-1].end_ns, self.now)
+
+    def user(self, row, number):
+        content = _dict(row.get("message")).get("content")
+        for block in _blocks(content):
+            tool_id = _text(block.get("tool_use_id"))
+            if block.get("type") == "tool_result" and tool_id:
+                self.results[tool_id] = (
+                    self.now,
+                    block.get("is_error") is True,
+                    _joined_text(block.get("content")),
+                )
+        self.request_ns = self.now
+        prompt = "\n".join(
+            b["text"] for b in _blocks(content) if b.get("type") == "text" and _text(b.get("text"))
+        )
+        if self.turns and (_text(row.get("interruptedMessageId")) or prompt.startswith(INTERRUPTED)):
+            self.turns[-1].interrupted = True
+        if self.out.subagent:
+            # A subagent belongs to the turn that launched it, which is the first
+            # one it names. Later rows name whatever turn the user has reached.
+            self.turn_id = self.turn_id or _text(row.get("promptId"))
+        elif self.starts_turn(row, prompt):
+            self.turn_id = _text(row.get("promptId")) or _text(row.get("uuid")) or f"line-{number}"
+            origin = row.get("turnOrigin")
+            origin = "unknown" if origin is None else ORIGINS.get(str(origin), "system")
+            if self.turns:
+                self.turns[-1].finished = True
+            self.turns.append(_Turn(self.turn_id, origin, self.now, self.now, prompt))
+
+    def starts_turn(self, row, prompt):
+        if _text(row.get("turnOrigin")):
+            self.says_turns = True
+            return True
+        if self.says_turns or not prompt.strip():
+            return False
+        return not (
+            row.get("isMeta") is True
+            or row.get("isCompactSummary") is True
+            or prompt.lstrip().startswith(NOT_A_PROMPT)
+        )
+
+    def assistant(self, row, number):
+        message = _dict(row.get("message"))
+        if not message:
+            return
+        model = _text(message.get("model"))
+        failed = row.get("isApiErrorMessage") is True
+        if model == "<synthetic>":
+            # Written by the program, not a model. Only a failed request matters.
+            if not failed:
+                return
+            model = None
+        call_id = _text(message.get("id")) or _text(row.get("uuid")) or f"line-{number}"
+        call = self.calls.get(call_id)
+        if call is None:
+            # The line is written when output arrives. The request was sent after
+            # the prompt or tool result before it.
+            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now)
+            self.calls[call_id] = call
+            if self.turns:
+                self.turns[-1].last_call = call
+        call.end_ns = max(call.end_ns, self.now)
+        call.model = call.model or model
+        call.stop_reason = _text(message.get("stop_reason")) or call.stop_reason
+        call.error = call.error or failed
+        call.aborted = call.aborted or row.get("isAbortedMidStream") is True
+        _read_usage(call, _dict(message.get("usage")))
+        for block in _blocks(message.get("content")):
+            if block.get("type") == "text" and _text(block.get("text")):
+                if block["text"] not in call.texts:
+                    call.texts.append(block["text"])
+            elif block.get("type") == "tool_use" and _text(block.get("id")):
+                call.tools.setdefault(block["id"], (block, self.now))
+
+    def finish(self):
+        out, helper = self.out, self.out.subagent
+        calls = list(self.calls.values())
+        for call in calls:
+            waiting = any(tool_id not in self.results for tool_id in call.tools)
+            ended = call.stop_reason is not None or call.error or call.aborted
+            tokens = _tokens(call.usage)
+            out.model_calls.append(
+                ModelCall(
+                    agent=AGENT,
+                    session_id=out.session_id,
+                    turn_id=call.turn_id,
+                    id=call.id,
+                    model=call.model,
+                    start_ns=min(call.start_ns, call.end_ns),
+                    end_ns=call.end_ns,
+                    complete=call is not calls[-1] or (ended and not waiting),
+                    error=call.error,
+                    stop_reason=call.stop_reason,
+                    tokens=tokens,
+                    cost_nano_usd=cost_nano_usd(
+                        call.model,
+                        tokens,
+                        fast=call.fast,
+                        us_only=call.us_only,
+                        web_searches=call.usage.get("web_searches", 0),
+                    ),
+                    subagent_id=helper.id if helper else None,
+                    subagent_name=helper.name if helper else None,
+                    parent_tool_id=helper.parent_tool_id if helper else None,
+                    output="\n\n".join(call.texts) or None,
+                )
+            )
+            for tool_id, (block, started) in call.tools.items():
+                end_ns, error, output = self.results.get(tool_id, (None, False, None))
+                out.tool_calls.append(
+                    ToolCall(
+                        agent=AGENT,
+                        session_id=out.session_id,
+                        turn_id=call.turn_id,
+                        id=tool_id,
+                        model_call_id=call.id,
+                        name=_text(block.get("name")) or "unknown",
+                        start_ns=started,
+                        end_ns=None if end_ns is None else max(started, end_ns),
+                        error=error,
+                        input=json.dumps(
+                            block.get("input"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                        ),
+                        output=output,
+                    )
+                )
+        for turn in self.turns:
+            out.turns.append(self.turn(turn))
+        return out
+
+    def turn(self, turn):
+        last, outcome = turn.last_call, None
+        if turn.interrupted or (last and last.aborted):
+            outcome = "interrupted"
+        elif last and last.error:
+            outcome = "error"
+        elif turn.finished or (last and last.stop_reason in FINAL_STOPS):
+            outcome = "completed"
+        times = [turn.end_ns]
+        for call in self.calls.values():
+            if call.turn_id == turn.id:
+                times.append(call.end_ns)
+                times.extend(self.results[t][0] for t in call.tools if t in self.results)
+        return Turn(
+            agent=AGENT,
+            session_id=self.out.session_id,
+            id=turn.id,
+            origin=turn.origin,
+            start_ns=turn.start_ns,
+            end_ns=max(times),
+            outcome=outcome,
+            prompt=turn.prompt or None,
+        )
+
+
+def parse(lines, session_id, subagent=None):
+    """Parse transcript lines, given as text or bytes."""
+    parser = _Parser(session_id, subagent)
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            row = None
+        if isinstance(row, dict):
+            parser.row(row, number)
+        else:
+            parser.out.bad_lines += 1
+    return parser.finish()
+
+
+def _subagent(path):
+    """Describe a subagent from its file name and the small file beside it."""
+    try:
+        meta = _dict(json.loads(path.with_suffix(".meta.json").read_bytes()))
+    except (OSError, ValueError, RecursionError):
+        meta = {}
+    return Subagent(
+        id=path.stem.removeprefix("agent-"),
+        name=_text(meta.get("agentType")),
+        parent_tool_id=_text(meta.get("toolUseId")),
+    )
+
+
+def read(path):
+    """Parse one transcript file. A subagent takes its parent's session id."""
+    path = Path(path)
+    session_id, subagent = path.stem, None
+    if "subagents" in path.parts and path.name.startswith("agent-"):
+        last = len(path.parts) - 1 - path.parts[::-1].index("subagents")
+        session_id, subagent = path.parts[last - 1], _subagent(path)
+    with path.open("rb") as handle:
+        return parse(handle, session_id, subagent)
+
+
+def find(config):
+    """Every session and subagent transcript under one Claude config folder."""
+    projects = Path(config) / "projects"
+    return sorted([*projects.glob("*/*.jsonl"), *projects.glob("*/*/subagents/**/agent-*.jsonl")])
+
+
+def remove_copies(transcripts):
+    """Keep each turn and model call once across files, and return the transcripts.
+
+    A forked or backgrounded session, and some subagents, begin with a copy of
+    another transcript, usage included. The original keeps the shared part.
+    """
+    ordered = sorted(
+        transcripts, key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else "")
+    )
+    turns, calls, kept = set(), set(), []
+    for transcript in ordered:
+        own_turns = [t for t in transcript.turns if t.id not in turns]
+        own_calls = [c for c in transcript.model_calls if c.id not in calls]
+        own_ids = {c.id for c in own_calls}
+        turns.update(t.id for t in own_turns)
+        calls.update(own_ids)
+        kept.append(
+            replace(
+                transcript,
+                turns=own_turns,
+                model_calls=own_calls,
+                tool_calls=[t for t in transcript.tool_calls if t.model_call_id in own_ids],
+            )
+        )
+    return kept

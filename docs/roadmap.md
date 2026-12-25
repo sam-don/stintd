@@ -7,6 +7,12 @@ Each step is useful by itself.
   delivery, and a systemd user unit. *Done when* stopping the service or the
   backend loses and duplicates nothing.
   - [x] `stintd status` for Claude Code
+  - [x] [Event format](events.md) and Claude Code transcript parser
+  - [ ] Saved state and outgoing queue in SQLite
+  - [ ] OTLP traces and metrics
+  - [ ] Watching files, and the service itself
+  - [ ] Claude Desktop and Cowork folders
+  - [ ] OpenCode
 - [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*
   results are published, whichever language wins.
 - [ ] **2. More agents.** Antigravity, Grok, T3 Code, and herdr, marked
