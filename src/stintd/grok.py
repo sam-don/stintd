@@ -171,7 +171,7 @@ class Follower:
                     **common, turn_id=turn_id, id=f"{turn_id}/{model}", model=model,
                     start_ns=min(turn.start_ns or ended, turn.end_ns), end_ns=turn.end_ns, complete=True, error=False,
                     stop_reason=None, tokens=tokens, calls=calls,
-                    cost_nano_usd=cost_nano_usd(model, tokens, calls=calls, at_ns=turn.end_ns),
+                    cost_nano_usd=cost_nano_usd(model, tokens, calls=calls, at_ns=turn.end_ns), client="cli",
                 ))
         for turn in turns.values():
             outcome = "completed" if turn.id in usage else None
@@ -180,7 +180,7 @@ class Follower:
                 outcome = "interrupted"
             origin = "human" if turn.id in order else "unknown"
             out.turns.append(Turn(**common, id=turn.id, origin=origin, start_ns=turn.start_ns,
-                                  end_ns=turn.end_ns, outcome=outcome))
+                                  end_ns=turn.end_ns, outcome=outcome, client="cli"))
             for tool_id, start, end in turn.tools:
                 name, error = self.tools.get(tool_id, (None, False))
                 out.tool_calls.append(ToolCall(

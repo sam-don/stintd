@@ -62,6 +62,13 @@ def span(event):
         parent = _id(16, agent, "tool_call", event.parent_tool_id) if event.parent_tool_id else turn_span
         name, kind, failed = f"chat {event.model}" if event.model else "chat", 3, event.error
         tokens = event.tokens
+        usage = {} if tokens is None else {
+            "gen_ai.usage.input_tokens": tokens.prompt,
+            "gen_ai.usage.output_tokens": tokens.output,
+            "gen_ai.usage.cache_read.input_tokens": tokens.cache_read,
+            "gen_ai.usage.cache_write.input_tokens": tokens.cache_write_5m + tokens.cache_write_1h,
+            "gen_ai.usage.reasoning.output_tokens": tokens.reasoning,
+        }
         attributes = {
             "gen_ai.operation.name": "chat",
             **common,
@@ -70,11 +77,7 @@ def span(event):
             "gen_ai.request.model": event.model,
             "gen_ai.response.id": event.id,
             "gen_ai.response.finish_reasons": [event.stop_reason] if event.stop_reason else None,
-            "gen_ai.usage.input_tokens": tokens.prompt,
-            "gen_ai.usage.output_tokens": tokens.output,
-            "gen_ai.usage.cache_read.input_tokens": tokens.cache_read,
-            "gen_ai.usage.cache_write.input_tokens": tokens.cache_write_5m + tokens.cache_write_1h,
-            "gen_ai.usage.reasoning.output_tokens": tokens.reasoning,
+            **usage,
             # No standard name exists for cost yet.
             "stintd.cost.usd": None if event.cost_nano_usd is None else event.cost_nano_usd / 1e9,
             "stintd.model_calls": event.calls,

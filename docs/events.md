@@ -65,13 +65,13 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code and Desktop | Antigravity CLI | Grok Build CLI 2 | OpenCode 2 |
-|---|---|---|---|---|
-| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database |
-| Model calls | Each one | Each one | One sum per turn and model | Each one |
-| `reasoning` | Yes | `null` | Yes | Yes |
-| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
-| Subagents | Yes | Yes | Not recognised yet | Yes |
+| | Claude Code and Desktop | Antigravity CLI and app | Grok Build CLI 2 | Grok Build app | OpenCode 2 |
+|---|---|---|---|---|---|
+| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its database |
+| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | Each one |
+| `reasoning` | Yes | `null` | Yes | Not recorded | Yes |
+| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` |
+| Subagents | Yes | Yes | Not recognised yet | Yes | Yes |
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
@@ -81,6 +81,9 @@ agent does not say.
 - A Grok turn that was undone still counts, because its tokens were used. Its `origin`
   is `unknown`.
 
+- The Grok Build app, once called Cursor, has a place for token counts but leaves them at
+  zero. So `tokens` is `null`, its turns have no cost, and `stintd usage` leaves them out.
+- `client` is `cli` or `app` for Antigravity and Grok.
 - Claude Desktop's Code tab shares Claude Code's folder. `client` tells them apart.
   Cowork sessions have folders of their own. Newer ones run in Anthropic's cloud and
   leave nothing to read.
@@ -94,6 +97,6 @@ agent does not say.
 
 - If two forks of the same session both contain a turn that the original does not,
   it is counted once but may be credited to either fork.
-- The Antigravity app, Grok sessions from before version 2, and OpenCode before version 2
+- Grok sessions from before version 2, and OpenCode before version 2
   are not read.
 - Time to first token is not in the transcripts, so it is not reported.

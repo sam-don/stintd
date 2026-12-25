@@ -1,6 +1,6 @@
 # Design
 
-Claude Code's session state, the [events](events.md) of four agents, and the service
+Claude Code's session state, the [events](events.md) of each agent, and the service
 that sends them exist so far. The rest is the plan.
 
 ```text
@@ -101,15 +101,18 @@ documented and it may change, so an unrecognised status is `unknown`.
 | Agent | A session is open when | It works when | It is blocked when |
 |---|---|---|---|
 | Claude Code | The process in `<config>/sessions/<pid>.json` runs | `status` there is `busy` | `status` there is `waiting` |
-| Antigravity CLI | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
+| Antigravity CLI and app | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
 | Grok Build CLI 2 | `session-writers/<id>.lock` is locked | `grok-started-run` exists | The unfinished tool is `AskQuestion` |
+| Grok Build app | It works | Its last turn has no end, and the app runs | A tool of that turn is `pending` |
 | OpenCode 2 | It works | `time_busy` is after `time_idle`, and OpenCode runs | Its server lists a permission request or a form |
 
 - The kernel lists held locks in `/proc/locks`, so a killed agent never looks alive.
-- A Grok tool that waits for permission looks the same as one that runs, so it shows as
+- While a turn runs in the Grok Build app, its status already says `aborted`, in case the
+  app crashes. A real cancel also sets a later time.
+- A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.
-- An OpenCode session is only listed during a turn, because OpenCode does not record
-  which ones are open. If it runs with a private server, a session that waits shows as
+- An OpenCode or Grok Build app session is only listed during a turn, because they do not
+  record which ones are open. If OpenCode runs with a private server, a session that waits shows as
   `working`.
 - To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
   own command. It only sends them to this computer, and only reads.

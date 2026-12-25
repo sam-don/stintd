@@ -19,6 +19,8 @@ class Session:
     pid: int | None = None
     cwd: str | None = None
     parent_session: str | None = None
+    # The program it runs in, such as cli or app, when the agent has several.
+    client: str | None = None
 
     def __post_init__(self):
         if self.state not in STATES:
