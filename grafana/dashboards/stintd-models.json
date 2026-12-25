@@ -1,0 +1,562 @@
+{
+  "uid": "stintd-models",
+  "title": "stintd: Models and cost",
+  "tags": [
+    "stintd"
+  ],
+  "schemaVersion": 41,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "graphTooltip": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "metrics",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1
+      },
+      {
+        "name": "traces",
+        "label": "Traces",
+        "type": "datasource",
+        "query": "tempo",
+        "refresh": 1
+      },
+      {
+        "name": "agent",
+        "label": "Agent",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(stintd_turns_total, agent)",
+          "refId": "A"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "client",
+        "label": "Client",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(stintd_turns_total, client)",
+          "refId": "A"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(stintd_turns_total, host)",
+          "refId": "A"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Overview",
+      "url": "/d/stintd-overview",
+      "keepTime": true,
+      "includeVars": true
+    },
+    {
+      "type": "link",
+      "title": "Tools and speed",
+      "url": "/d/stintd-tools",
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "By model",
+      "description": "A dash means that there is none, or that the price is not known.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 11
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, model) (clamp_min(max_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, model) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"input\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"input\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"input\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, model) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"cache_read\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"cache_read\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"cache_read\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, model) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"cache_write.*\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"cache_write.*\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"cache_write.*\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, model) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 70
+          },
+          "noValue": "\u2013"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "API price"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Input"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache read"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache write"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "API price",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "agent": "Agent",
+              "model": "Model",
+              "Value #A": "API price",
+              "Value #B": "Input",
+              "Value #C": "Cache read",
+              "Value #D": "Cache write",
+              "Value #E": "Output"
+            },
+            "indexByName": {
+              "agent": 0,
+              "model": 1,
+              "Value #A": 2,
+              "Value #B": 3,
+              "Value #C": 4,
+              "Value #D": 5,
+              "Value #E": 6
+            },
+            "includeByName": {
+              "agent": true,
+              "model": true,
+              "Value #A": true,
+              "Value #B": true,
+              "Value #C": true,
+              "Value #D": true,
+              "Value #E": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "By client",
+      "description": "The program each agent ran in. A dash means that it did not say.",
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, client) (clamp_min(max_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, client) (clamp_min(max_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent, client) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 70
+          },
+          "noValue": "\u2013"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "API price"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Turns"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "API price",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "agent": "Agent",
+              "client": "Client",
+              "Value #A": "API price",
+              "Value #B": "Turns",
+              "Value #C": "Output"
+            },
+            "indexByName": {
+              "agent": 0,
+              "client": 1,
+              "Value #A": 2,
+              "Value #B": 3,
+              "Value #C": 4
+            },
+            "includeByName": {
+              "agent": true,
+              "client": true,
+              "Value #A": true,
+              "Value #B": true,
+              "Value #C": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Models without a known price",
+      "description": "These are missing from every cost.",
+      "gridPos": {
+        "x": 12,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "(sum by (agent, model) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)) > 0) unless on (agent, model) (sum by (agent, model) (clamp_min(max_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 70
+          },
+          "noValue": "\u2013"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Tokens",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "agent": "Agent",
+              "model": "Model",
+              "Value": "Tokens"
+            },
+            "indexByName": {
+              "agent": 0,
+              "model": 1,
+              "Value": 2
+            },
+            "includeByName": {
+              "agent": true,
+              "model": true,
+              "Value": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

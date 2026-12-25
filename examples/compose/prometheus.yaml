@@ -1,0 +1,2 @@
+# Nothing to scrape: stintd sends its metrics.
+global: {scrape_interval: 1m}

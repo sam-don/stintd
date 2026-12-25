@@ -1,0 +1,13 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    # stintd sends its totals once a minute.
+    jsonData: {timeInterval: 60s, httpMethod: POST}
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    url: http://tempo:3200
