@@ -159,6 +159,9 @@ class _Parser:
                 return
         elif row.get("isSidechain") is True:
             return
+        if row.get("isCompactSummary") is True:
+            # It looks like a new prompt, but the same turn goes on, and its time is older.
+            return
         self.now = parse_time(row.get("timestamp")) or self.now
         client = _text(row.get("entrypoint"))
         if client and not self.fixed_client:
@@ -209,7 +212,6 @@ class _Parser:
             return False
         return not (
             row.get("isMeta") is True
-            or row.get("isCompactSummary") is True
             or prompt.lstrip().startswith(NOT_A_PROMPT)
         )
 

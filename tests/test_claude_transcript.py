@@ -72,6 +72,20 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(self.calls["m1"].session_id, "session-main")
         self.assertEqual(self.calls["m7"].session_id, "session-a-fork")
 
+    def test_a_summary_of_the_conversation_does_not_start_the_turn_again(self):
+        # Claude marks the summary as a prompt and gives it an older time.
+        rows = [
+            {"type": "user", "timestamp": "2026-01-02T03:10:00Z", "promptId": "p", "turnOrigin": "human",
+             "message": {"content": "hi"}},
+            {"type": "user", "timestamp": "2026-01-02T03:04:00Z", "promptId": "p", "turnOrigin": "human",
+             "isCompactSummary": True, "message": {"content": "A summary"}},
+            {"type": "assistant", "timestamp": "2026-01-02T03:10:05Z",
+             "message": {"id": "m", "stop_reason": "tool_use", "content": []}},
+        ]
+        found = parse([json.dumps(row) for row in rows], "s")
+        self.assertEqual([(t.start_ns, t.outcome) for t in found.turns], [(parse_time("2026-01-02T03:10:00Z"), None)])
+        self.assertEqual(found.model_calls[0].start_ns, parse_time("2026-01-02T03:10:00Z"))
+
     def test_unfinished_work(self):
         self.assertFalse(self.calls["m6"].complete)
         self.assertIsNone(self.tools["t4"].end_ns)
