@@ -3,9 +3,10 @@
 Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
-> **Pre-alpha.** Today stintd reads Claude Code sessions on Linux, shows them in the
-> terminal, and sends them to Tempo and Prometheus. Other agents, the dashboards, and
-> the apps described below are planned.
+> **Pre-alpha.** Today stintd reads Claude Code, Antigravity CLI, and Grok Build CLI 2
+> sessions on Linux and sends them to Tempo and Prometheus. `stintd status` covers
+> Claude Code only. Other agents, the dashboards, and the apps described below are
+> planned.
 
 ```console
 $ stintd status
@@ -16,15 +17,16 @@ claude  working               14s  api
 
 ```console
 $ stintd usage
-MODEL                      CALLS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  API PRICE
-claude-haiku-4-5-20251001      2      7           0          400       4      $0.00
-claude-haiku-5-5               3  2,500     100,000            0     250      $0.03
-claude-opus-5-6                6    130       7,300          500     155      $0.01
-made-up-model                  1      7           0            0       3    unknown
+AGENT   MODEL                      CALLS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  API PRICE
+claude  claude-haiku-4-5-20251001      2      7           0          400       4      $0.00
+claude  claude-haiku-5-5               3  2,500     100,000            0     250      $0.03
+claude  claude-opus-5-6                6    130       7,300          500     155      $0.01
+claude  made-up-model                  1      7           0            0       3    unknown
 ```
 
 The price is what the same tokens would cost on the public API, not what you pay on
-a subscription. `stintd events FILE` prints what happened in a transcript, without
+a subscription. For Grok it is a rougher guess, because Grok records tokens per turn.
+`stintd events FILE` prints what happened in a transcript, without
 prompts or tool data unless you add `--content`. `status` and `usage` take `--json`.
 
 ## Try it
@@ -37,7 +39,7 @@ cd stintd
 PYTHONPATH=src python3 -m stintd status
 ```
 
-It reads files Claude Code writes on your machine, and sends nothing until you give it
+It reads files the agents write on your machine, and sends nothing until you give it
 an address.
 
 ## Send to your own backends
@@ -60,7 +62,7 @@ needs `--web.enable-otlp-receiver`.
 ## Where it is going
 
 - **One small service** that reads several coding agents' local files, starting
-  with Claude Code and OpenCode.
+  with Claude Code, Antigravity, and Grok. OpenCode is next.
 - **Traces and metrics** over OTLP to backends you run, with Grafana dashboards.
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.

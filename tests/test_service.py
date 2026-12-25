@@ -15,7 +15,7 @@ from unittest import mock
 
 import test_sync
 from stintd import claude_transcript, cli, service, store, systemd
-from stintd.claude_transcript import Follower, find, parse, read
+from stintd.claude_transcript import Claude, Follower, find, parse, read
 from stintd.events import without_content
 from stintd.settings import Settings
 from stintd.sync import Collector, open_store
@@ -73,7 +73,7 @@ class Following(SyncCase):
             path.write_bytes(b"")
         saved = open_store(self.state, self.now)
         self.addCleanup(saved.close)
-        collector = Collector(saved, self.config)
+        collector = Collector(saved, [Claude(self.config)])
         for path, lines in sorted(whole.items(), key=lambda item: "a-fork" in item[0].name):
             for line in lines:
                 with path.open("ab") as handle:
@@ -88,7 +88,7 @@ class Following(SyncCase):
         other.close()
         other = open_store(self.state / "other", self.now)
         self.addCleanup(other.close)
-        Collector(other, self.config).collect(self.now)
+        Collector(other, [Claude(self.config)]).collect(self.now)
         self.assertEqual(in_steps[0], sorted(other.db.execute("SELECT * FROM seen")))
         totals = [{(c.name, *c.labels.values()): c.value for c in counters} for counters in (in_steps[1], other.counters())]
         self.assertEqual(*totals)
@@ -134,7 +134,7 @@ class Watching(SyncCase):
     def test_changes_and_new_folders(self):
         watcher = Watcher()
         self.addCleanup(watcher.close)
-        self.assertTrue(watcher.add_tree(self.config))
+        self.assertTrue(watcher.add_tree(self.config, lambda path: True))
         self.assertEqual(watcher.read(), (set(), False))
         path = self.config / "projects" / "demo" / "session-main.jsonl"
         with path.open("a") as handle:
@@ -147,7 +147,7 @@ class Watching(SyncCase):
         self.assertIn(folder / "agent-x.jsonl", watcher.read()[0])
         shutil.rmtree(folder)
         watcher.read()
-        self.assertNotIn(folder, watcher.folders.values())
+        self.assertNotIn(folder, [path for path, _ in watcher.folders.values()])
 
 
 class Loop(SyncCase):
@@ -163,7 +163,7 @@ class Loop(SyncCase):
         self.watcher = Watcher()
         self.addCleanup(self.watcher.close)
         self.service = service.Service(
-            self.config, self.settings, self.store, self.watcher, lambda: self.now, self.logged.append
+            [Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, self.logged.append
         )
         self.path = self.config / "projects" / "demo" / "session-main.jsonl"
 
@@ -279,7 +279,7 @@ class SettingsFiles(SyncCase):
         original = handler.do_POST
         with mock.patch.object(handler, "do_POST", lambda h: (seen.append(h.headers["Authorization"]), original(h))):
             self.install()
-            test_sync.sync(self.config, None, settings.backend("metrics"), self.state, lambda: self.now)
+            test_sync.sync([Claude(self.config)], None, settings.backend("metrics"), self.state, lambda: self.now)
         self.assertEqual(seen, ["Bearer secret"])
 
     def test_mistakes(self):

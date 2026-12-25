@@ -45,11 +45,11 @@ class Problems:
 
 
 class Service:
-    def __init__(self, config, settings, store, watcher, clock=time.time_ns, log=log):
-        self.config, self.settings, self.store = config, settings, store
+    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log):
+        self.sources, self.settings, self.store = sources, settings, store
         self.watcher, self.clock = watcher, clock
         self.problems = Problems(log)
-        self.collector = Collector(store, config)
+        self.collector = Collector(store, sources)
         self.backends = dict.fromkeys(SIGNALS)
         self.changed = set()
         self.gather_until = None
@@ -88,22 +88,25 @@ class Service:
         changed, look_again = self.watcher.read()
         if changed & {self.settings.directory / SETTINGS, self.settings.directory / CREDENTIALS}:
             self.load_settings()
-        files = {p for p in changed if p.suffix == ".jsonl" and p.is_relative_to(self.config / "projects")}
+        files = {found for p in changed for s in self.sources if (found := s.source_of(p))}
         self.changed |= files
         if (files or look_again) and self.gather_until is None:
             self.gather_until = self.clock() + GATHER_NS
         if look_again:
             self.look_at = min(self.look_at, self.gather_until)
 
+    def watch(self, source):
+        """Watch an agent's folders. One that is not installed is not a problem."""
+        root = source.root
+        return self.watcher.add_tree(root, lambda p: source.watches(p.relative_to(root).parts)) or not root.is_dir()
+
     def work(self):
         now = self.clock()
         due = {Path(path) for path, when in self.store.due().items() if when <= now}
         gathered = self.gather_until is not None and self.gather_until <= now
         if self.look_at <= now:
-            projects = self.config / "projects"
-            watched = self.watcher.add_tree(projects)
-            unwatched = projects.is_dir() and not watched
-            self.problems.update("watching", ["cannot watch every folder, so checking often"] if unwatched else [])
+            watched = all([self.watch(source) for source in self.sources])
+            self.problems.update("watching", [] if watched else ["cannot watch every folder, so checking often"])
             self.problems.update("reading", self.collector.collect(now)[1])
             self.look_at = now + (LOOK_EVERY_NS if watched else POLL_EVERY_NS)
             self.changed.clear()
@@ -136,7 +139,7 @@ class Service:
         self.work()
 
 
-def run(config, settings, directory):
+def run(sources, settings, directory):
     """Run until told to stop by SIGTERM or SIGINT."""
     # A signal writes to this pipe, which wakes select() without a race.
     wake, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
@@ -148,8 +151,9 @@ def run(config, settings, directory):
         store = open_store(directory, time.time_ns())
         watcher = Watcher()
         try:
-            service = Service(config, settings, store, watcher)
-            log(f"watching {config}")
+            service = Service(sources, settings, store, watcher)
+            for source in sources:
+                log(f"{source.agent}: {source.root if source.root.is_dir() else 'not found'}")
             for name, backend in service.backends.items():
                 log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
             while not stopping:

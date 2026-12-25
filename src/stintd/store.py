@@ -112,7 +112,7 @@ class Store:
 
     def needs_reading(self, path, stat, now_ns):
         row = self.db.execute("SELECT size, mtime_ns, due_ns FROM files WHERE path = ?", (str(path),)).fetchone()
-        if row is None or row[:2] != (stat.st_size, stat.st_mtime_ns):
+        if row is None or row[:2] != stat:
             return True
         return row[2] is not None and row[2] <= now_ns
 
@@ -131,7 +131,7 @@ class Store:
     def record(self, files, now_ns):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
 
-        `stat` must be from before the file was read, so that a later write is
+        `stat` is (size, time). It must be from before the file was read, so that a later write is
         noticed next time.
         """
         fresh = []
@@ -152,7 +152,7 @@ class Store:
                         fresh.append(event)
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
-                    (str(path), stat.st_size, stat.st_mtime_ns, due),
+                    (str(path), *stat, due),
                 )
             self._count(fresh, now_ns)
             self._queue(fresh)

@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from stintd import cli, sender, store
-from stintd.claude_transcript import parse_time
+from stintd.claude_transcript import Claude, parse_time
 from stintd.settings import Backend as Address
 from stintd.sync import only_one, sync
 
@@ -91,7 +91,7 @@ class SyncCase(unittest.TestCase):
 
     def sync(self, traces=True, metrics=True):
         return sync(
-            self.config,
+            [Claude(self.config)],
             Address(f"{self.backend.url}/v1/traces") if traces else None,
             Address(f"{self.backend.url}/v1/metrics") if metrics else None,
             self.state,

@@ -17,8 +17,11 @@ Each step is useful by itself.
   - [ ] OpenCode
 - [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*
   results are published, whichever language wins.
-- [ ] **2. More agents.** Antigravity, Grok, T3 Code, and herdr, marked
-  experimental.
+- [ ] **2. More agents.** Marked experimental, because their formats are undocumented.
+  - [x] Antigravity CLI
+  - [x] Grok Build CLI 2
+  - [ ] Their live state in `stintd status`
+  - [ ] T3 Code and herdr
 - [ ] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.
 - [ ] **4. Omarchy bar plugin.** In its own repository, `omarchy-stintd`, because

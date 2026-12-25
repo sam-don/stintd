@@ -19,6 +19,7 @@ class Watcher:
         self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "cannot watch files")
+        # The path of each watched folder, and which folders below it to watch.
         self.folders = {}
 
     def close(self):
@@ -27,18 +28,24 @@ class Watcher:
     def fileno(self):
         return self.fd
 
-    def add(self, folder):
+    def add(self, folder, wanted=None):
         """Watch one folder. Return False if that is not possible."""
         mask = MODIFY | MOVED_TO | CREATE | DELETE_SELF | ONLY_DIRECTORIES
         number = self.libc.inotify_add_watch(self.fd, os.fsencode(folder), mask)
         if number < 0:
             return False
-        self.folders[number] = Path(folder)
+        self.folders[number] = Path(folder), wanted
         return True
 
-    def add_tree(self, top):
-        """Watch a folder and everything under it. Return False if any part failed."""
-        results = [self.add(folder) for folder, _, _ in os.walk(top)]
+    def add_tree(self, top, wanted):
+        """Watch a folder and those under it that wanted(path) accepts.
+
+        Return False if any part failed.
+        """
+        results = []
+        for folder, below, _ in os.walk(top):
+            results.append(self.add(folder, wanted))
+            below[:] = [name for name in below if wanted(Path(folder, name))]
         return bool(results) and all(results)
 
     def read(self):
@@ -60,10 +67,12 @@ class Watcher:
                 elif mask & IGNORED:
                     self.folders.pop(number, None)
                 elif number in self.folders and name:
-                    path = self.folders[number] / name
+                    folder, wanted = self.folders[number]
+                    path = folder / name
                     if mask & IS_DIR:
                         # Files may have appeared inside before it was watched.
-                        self.add_tree(path)
-                        look_again = True
+                        if wanted and wanted(path):
+                            self.add_tree(path, wanted)
+                            look_again = True
                     else:
                         changed.add(path)

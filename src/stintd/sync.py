@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from stintd import claude_transcript, sender
+from stintd import sender
 from stintd.store import SECOND, Store, ready_at
 
 # A file quiet for this long is forgotten, and read from the start if it changes.
@@ -36,52 +36,62 @@ def open_store(directory, now_ns):
 
 
 class Collector:
-    """Saves new events from Claude Code, reading each file only once."""
+    """Saves new events from every agent, reading each session only as it changes."""
 
-    def __init__(self, store, config):
+    def __init__(self, store, sources):
         self.store = store
-        self.config = config
+        self.sources = sources
         self.followers = {}
 
     def collect(self, now_ns, paths=None):
-        """Look at some files, or all of them. Return (new events, problems)."""
-        read, problems = [], []
-        for path in claude_transcript.find(self.config) if paths is None else sorted(paths):
+        """Look at some sessions, or all of them. Return (new events, problems)."""
+        new, problems = 0, []
+        for source in self.sources:
+            mine = source.find() if paths is None else sorted(p for p in paths if p.is_relative_to(source.root))
+            new += self._collect(source, mine, now_ns, problems)
+        self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS}
+        return new, problems
+
+    def _collect(self, source, paths, now_ns, problems):
+        read = []
+        for path in paths:
             try:
-                stat = path.stat()
+                stat = source.stat(path)
                 if not self.store.needs_reading(path, stat, now_ns):
                     continue
-                follower, _ = self.followers.get(path) or (claude_transcript.Follower(path), None)
+                follower, _ = self.followers.get(path) or (source.follow(path), None)
                 read.append((path, stat, follower.update()))
                 self.followers[path] = follower, now_ns
             except FileNotFoundError:
                 self.followers.pop(path, None)
                 self.store.forget_file(path)
-            except OSError as error:
-                problems.append(f"cannot read {path}: {error.strerror}")
+            except (OSError, ValueError) as error:
+                # One unreadable session must not stop the others.
+                reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
+                problems.append(reason)
+                self.followers.pop(path, None)
                 self.store.postpone_file(path, now_ns + RETRY_READ_NS)
-        self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS}
         if not read:
-            return 0, problems
+            return 0
         by_transcript = {id(transcript): (path, stat) for path, stat, transcript in read}
         files = [
             (*by_transcript[id(original)], kept.events())
-            for original, kept in claude_transcript.remove_copies([t for _, _, t in read])
+            for original, kept in source.originals([t for _, _, t in read])
         ]
         new = self.store.record(files, now_ns)
         for path, _, transcript in read:
             saved = [e for e in transcript.events() if (ready_at(e) or now_ns + 1) <= now_ns]
             self.followers[path][0].forget(saved)
-        return new, problems
+        return new
 
 
-def sync(config, traces=None, metrics=None, directory=None, clock=time.time_ns):
+def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns):
     """Do one round. Return (new events, spans still waiting, problems)."""
     directory = directory or state_dir()
     with only_one(directory):
         store = open_store(directory, clock())
         try:
-            new, problems = Collector(store, config).collect(clock())
+            new, problems = Collector(store, sources).collect(clock())
             if traces:
                 problems += sender.send_traces(store, traces, clock)
             if metrics:

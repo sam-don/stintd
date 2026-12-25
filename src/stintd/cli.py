@@ -10,12 +10,13 @@ import time
 from dataclasses import asdict, astuple
 from pathlib import PurePath
 
-from stintd import __version__, claude_transcript
-from stintd.claude_state import config_dir, read_sessions
+from stintd import __version__
+from stintd.claude_state import read_sessions
 from stintd.events import Tokens, to_json, without_content
 from stintd import service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
+from stintd.sources import all_sources, source_for
 from stintd.settings import SIGNALS, Settings, basic
 from stintd.sync import state_dir, sync
 
@@ -63,32 +64,40 @@ def show_status(args):
     return 0
 
 
-def read_transcripts(paths):
-    """Return the transcripts, and whether every file could be read."""
+def read_transcripts(source, paths):
+    """Return the transcripts, and whether every one could be read."""
     transcripts, all_read = [], True
     for path in paths:
         try:
-            transcripts.append(claude_transcript.read(path))
-        except OSError as error:
-            print(f"stintd: cannot read {printable(str(path))}: {error.strerror}", file=sys.stderr)
+            transcripts.append(source.read(path))
+        except (OSError, ValueError) as error:
+            reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
+            print(f"stintd: {printable(reason)}", file=sys.stderr)
             all_read = False
-    return [kept for _, kept in claude_transcript.remove_copies(transcripts)], all_read
+    return [kept for _, kept in source.originals(transcripts)], all_read
 
 
 def show_events(args):
-    transcripts, all_read = read_transcripts(args.files)
-    for transcript in transcripts:
-        for event in transcript.events():
-            print(to_json(event if args.content else without_content(event)))
-    return 0 if all_read else 1
+    groups = {}
+    for name in args.files:
+        source, path = source_for(name)
+        groups.setdefault(source.agent, (source, []))[1].append(path)
+    complete = True
+    for source, paths in groups.values():
+        transcripts, all_read = read_transcripts(source, paths)
+        complete = complete and all_read
+        for transcript in transcripts:
+            for event in transcript.events():
+                print(to_json(event if args.content else without_content(event)))
+    return 0 if complete else 1
 
 
 def usage_by_model(transcripts):
     models = {}
     for call in (c for t in transcripts for c in t.model_calls if c.tokens.total):
         row = models.setdefault(call.model or "unknown", {"calls": 0, "tokens": Tokens(), "cost_nano_usd": 0})
-        row["calls"] += 1
-        row["tokens"] = Tokens(*(a + b for a, b in zip(astuple(row["tokens"]), astuple(call.tokens))))
+        row["calls"] += call.calls
+        row["tokens"] = Tokens(*(None if a is None or b is None else a + b for a, b in zip(astuple(row["tokens"]), astuple(call.tokens))))
         # One unknown price makes the whole sum unknown.
         if call.cost_nano_usd is None or row["cost_nano_usd"] is None:
             row["cost_nano_usd"] = None
@@ -98,23 +107,29 @@ def usage_by_model(transcripts):
 
 
 def show_usage(args):
-    transcripts, all_read = read_transcripts(claude_transcript.find(config_dir()))
-    models = usage_by_model(transcripts)
+    agents, complete = {}, True
+    for source in all_sources():
+        transcripts, all_read = read_transcripts(source, source.find())
+        complete = complete and all_read
+        if models := usage_by_model(transcripts):
+            agents[source.agent] = models
     if args.json:
-        print(json.dumps({"models": {m: r | {"tokens": asdict(r["tokens"])} for m, r in models.items()}}, indent=2))
-    elif not models:
-        print("No Claude Code usage found.")
+        plain = {a: {m: r | {"tokens": asdict(r["tokens"])} for m, r in models.items()} for a, models in agents.items()}
+        print(json.dumps({"agents": plain}, indent=2))
+    elif not agents:
+        print("No usage found.")
     else:
-        rows = [("MODEL", "CALLS", "INPUT", "CACHE READ", "CACHE WRITE", "OUTPUT", "API PRICE")]
-        for model, row in models.items():
+        rows = [("AGENT", "MODEL", "CALLS", "INPUT", "CACHE READ", "CACHE WRITE", "OUTPUT", "API PRICE")]
+        for agent, model, row in ((a, m, r) for a, models in agents.items() for m, r in models.items()):
             t, cost = row["tokens"], row["cost_nano_usd"]
             counts = (row["calls"], t.input, t.cache_read, t.cache_write_5m + t.cache_write_1h, t.output)
             price = "unknown" if cost is None else f"${cost / 1e9:,.2f}"
-            rows.append((printable(model)[:40], *(f"{n:,}" for n in counts), price))
+            rows.append((agent, printable(model)[:40], *(f"{n:,}" for n in counts), price))
         widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-        for name, *numbers in rows:
-            print("  ".join([name.ljust(widths[0]), *(n.rjust(w) for n, w in zip(numbers, widths[1:]))]))
-    return 0 if all_read else 1
+        for agent, name, *numbers in rows:
+            cells = agent.ljust(widths[0]), name.ljust(widths[1]), *(n.rjust(w) for n, w in zip(numbers, widths[2:]))
+            print("  ".join(cells))
+    return 0 if complete else 1
 
 
 def web_address(text):
@@ -131,7 +146,7 @@ def run_sync(args):
     if not (traces or metrics):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
-    new, waiting, problems = sync(config_dir(), traces, metrics)
+    new, waiting, problems = sync(all_sources(), traces, metrics)
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
@@ -139,7 +154,7 @@ def run_sync(args):
 
 
 def run_service(args):
-    service.run(config_dir(), Settings(), state_dir())
+    service.run(all_sources(), Settings(), state_dir())
     return 0
 
 
@@ -199,12 +214,12 @@ def main(argv=None):
     status = commands.add_parser("status", help="show running agent sessions")
     status.add_argument("--json", action="store_true", help="print JSON")
     status.set_defaults(run=show_status)
-    usage = commands.add_parser("usage", help="show tokens and API prices for all Claude Code sessions")
+    usage = commands.add_parser("usage", help="show tokens and API prices for every session")
     usage.add_argument("--json", action="store_true", help="print JSON")
     usage.set_defaults(run=show_usage)
-    events = commands.add_parser("events", help="print the events in Claude Code transcripts, one per line")
-    events.add_argument("files", nargs="+", help="transcript files (.jsonl)")
-    events.add_argument("--content", action="store_true", help="include prompts, replies, and tool data")
+    events = commands.add_parser("events", help="print the events in transcripts, one per line")
+    events.add_argument("files", nargs="+", help="transcript files, or Grok session folders")
+    events.add_argument("--content", action="store_true", help="include prompts, replies, and tool data (Claude Code only)")
     events.set_defaults(run=show_events)
     once = commands.add_parser("sync", help="send new activity, without prompts or tool data, then exit")
     once.add_argument("--traces-url", type=web_address, help="for example http://localhost:4318/v1/traces")
