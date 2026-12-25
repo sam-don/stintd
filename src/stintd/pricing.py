@@ -12,8 +12,8 @@ from stintd.transcript import parse_time
 
 BUCKETS = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
 # These are priced as the plain model: claude-haiku-4-5-20251001, claude-opus-5-6[1m],
-# gemini-4-neon-high, and grok-4.7-build.
-SUFFIX = re.compile(r"(\[[^\]]*\]|-\d{8}|-(minimal|low|medium|high|xhigh|max|build))+$")
+# gemini-4-neon-high, gemini-4-hydrogen-tiered-high, and grok-4.7-build.
+SUFFIX = re.compile(r"(\[[^\]]*\]|-\d{8}|-(minimal|low|medium|high|xhigh|max|tiered|build))+$")
 
 
 @cache

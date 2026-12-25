@@ -422,7 +422,9 @@ class Prices(unittest.TestCase):
         self.assertEqual(usd("gemini-3.8-flash-high", million, at_ns=parse_time("2027-01-01T00:00:00Z")), 1.5)
         self.assertEqual(usd("grok-4.7-build", million, calls=6), 2)
         self.assertEqual(usd("grok-4.7", million, calls=5), 4)
-        self.assertIsNone(cost_nano_usd("gemini-4-hydrogen-tiered-high", million))
+        # Antigravity itself shows this one as "Gemini 4 Hydrogen (High)".
+        self.assertEqual(usd("gemini-4-hydrogen-tiered-high", million), 1.5)
+        self.assertIsNone(cost_nano_usd("gemini-4-argon-high", million))
         # A kind of token without a price makes the whole price unknown.
         self.assertIsNone(cost_nano_usd("grok-4.7", Tokens(cache_write_5m=1)))
 

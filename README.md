@@ -3,9 +3,10 @@
 Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
-> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, Antigravity CLI, Grok
-> Build CLI 2, and OpenCode 2 sessions on Linux and sends them to Tempo and Prometheus. The dashboards and
-> the apps described below are planned.
+> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenCode 2, and the
+> CLI and desktop app of both Antigravity and Grok Build. It reads sessions on Linux and
+> sends them to Tempo and Prometheus. The dashboards and the apps described below are
+> planned.
 
 ```console
 $ stintd status
@@ -15,7 +16,7 @@ claude  working               14s  api
 ```
 
 `blocked` means the agent waits for you. Grok does not write down that it waits for a
-permission, so that shows as `working`.
+permission, so in its CLI that shows as `working`.
 
 ```console
 $ stintd usage

@@ -20,6 +20,7 @@ Each step is useful by itself.
 - [ ] **2. More agents.** Marked experimental, because their formats are undocumented.
   - [x] Antigravity CLI
   - [x] Grok Build CLI 2
+  - [x] The Antigravity and Grok Build desktop apps
   - [x] Their live state in `stintd status`
   - [ ] T3 Code and herdr
 - [ ] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works

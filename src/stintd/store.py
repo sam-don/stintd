@@ -62,7 +62,7 @@ def counts(event):
     client = {"client": event.client} if event.type != "tool_call" and event.client else {}
     if event.type == "turn":
         return [("stintd.turns", {"agent": event.agent, **client, "origin": event.origin, "outcome": event.outcome}, 1)]
-    if event.type != "model_call":
+    if event.type != "model_call" or event.tokens is None:
         return []
     labels = {"agent": event.agent, **client, "model": event.model or "unknown"}
     tokens = event.tokens

@@ -14,13 +14,13 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from stintd import claude_state
-from stintd.antigravity import Antigravity
+from stintd import claude_state, grok_app
+from stintd.antigravity import Antigravity, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
 from stintd.sender import _NoRedirects
 from stintd.session import Session
-from stintd.transcript import as_dict, as_text, read_only
+from stintd.transcript import as_count, as_dict, as_text, read_only
 from stintd.wire import fields, message, whole
 
 PROC = Path("/proc")
@@ -47,6 +47,36 @@ def _holder(path, locks):
     return next((pid for kind, pid, _ in held if kind == "FLOCK"), None)
 
 
+# The byte of the -shm file that SQLite keeps locked in every program that has the
+# database open.
+OPEN_BYTE = "128"
+
+
+def _command(pid, proc):
+    try:
+        return (proc / str(pid) / "comm").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _programs(path, proc, names):
+    """The processes with one of these names that have an SQLite database open."""
+    try:
+        locks = lock_holders(proc).get(os.stat(f"{path}-shm").st_ino, [])
+    except FileNotFoundError:
+        return set()
+    return {pid for _, pid, first in locks if first == OPEN_BYTE and _command(pid, proc).startswith(names)}
+
+
+def _root_of(session_id, parents):
+    """The session at the top of a chain of subagents."""
+    seen = set()
+    while parents.get(session_id) and session_id not in seen:
+        seen.add(session_id)
+        session_id = parents[session_id]
+    return session_id
+
+
 def _modified_ms(path):
     try:
         return os.stat(path).st_mtime_ns // MILLISECOND
@@ -54,7 +84,7 @@ def _modified_ms(path):
         return None
 
 
-# Antigravity. It locks presence/<id>.lock while a conversation is open, and keeps the
+# Antigravity, both the CLI and the app. It locks presence/<id>.lock while a conversation is open, and keeps the
 # status of each step in the conversation's database.
 
 ASKED, REPLIED = 14, 15
@@ -92,8 +122,8 @@ def _antigravity_state(steps, now_ms):
     return "working", None, (began[-1] if began else 0) or None
 
 
-def antigravity(home=None, proc=PROC, now_ms=None):
-    source = Antigravity(home)
+def antigravity(home=None, proc=PROC, now_ms=None, kind=Antigravity):
+    source = kind(home)
     folder = source.root.parent
     now_ms = time.time_ns() // MILLISECOND if now_ms is None else now_ms
     locks, sessions = lock_holders(proc), []
@@ -116,11 +146,16 @@ def antigravity(home=None, proc=PROC, now_ms=None):
         except (sqlite3.Error, ValueError, TypeError):
             # Open, but not in a form this module knows.
             pass
-        sessions.append(Session("antigravity", lock.stem, state, "native", reason, since, pid, cwd))
+        sessions.append(Session("antigravity", lock.stem, state, "native", reason, since, pid, cwd,
+                                client=source.client))
     return sessions
 
 
-# Grok. It locks session-writers/<id>.lock while a session is open, and keeps a file
+def antigravity_app(home=None, proc=PROC, now_ms=None):
+    return antigravity(home, proc, now_ms, AntigravityApp)
+
+
+# The Grok CLI. It locks session-writers/<id>.lock while a session is open, and keeps a file
 # called grok-started-run in the session's folder during a turn.
 
 STARTED = "grok-started-run"
@@ -168,16 +203,56 @@ def grok(home=None, proc=PROC):
             cwd = as_text(paths[0]) if isinstance(paths, list) and paths else None
         except (OSError, ValueError, RecursionError):
             pass
-        sessions.append(Session("grok", lock.stem, state, "native", reason, since, pid, cwd))
+        sessions.append(Session("grok", lock.stem, state, "native", reason, since, pid, cwd, client="cli"))
     return sessions
+
+
+# The Grok Build app. Its database says how far the last turn of each session is.
+
+def _started_ms(pid, proc):
+    """When a process started, in milliseconds since 1970, or 0."""
+    ticks = claude_state.process_start(pid, proc)
+    booted = next((line.split()[1] for line in (proc / "stat").read_text().splitlines() if line.startswith("btime ")), 0)
+    return int(booted) * 1000 + int(ticks) * 1000 // os.sysconf("SC_CLK_TCK") if ticks else 0
+
+
+def grok_build(home=None, proc=PROC):
+    path = grok_app.GrokApp(home).root / grok_app.NAME
+    running = _programs(path, proc, ("cursor", "grok"))
+    if not running:
+        return []
+    # A turn from before the app started was cut off by a crash.
+    began = min(_started_ms(pid, proc) for pid in running)
+    turns, parents, folders = {}, {}, {}
+    with read_only(path) as db:
+        for session_id, about, headers, _ in grok_app.descriptions(db):
+            parents[session_id] = as_text(as_dict(about.get("subagentInfo")).get("parentComposerId"))
+            last = [n for n, h in enumerate(headers) if h.get("type") == 1][-1:]
+            # Every message of a turn in progress is newer than the app.
+            if last and (as_count(headers[-1].get("startedAtMs")) or began) >= began:
+                found = grok_app.read_turns(db, session_id, grok_app._Session(), about, headers[last[0]:])
+                if found and found[0].outcome is None and found[0].start_ns >= began * MILLISECOND:
+                    turns[session_id] = found[0]
+        for session_id in turns:
+            row = db.execute("SELECT value FROM composerHeaders WHERE composerId = ?", (_root_of(session_id, parents),)).fetchone()
+            about = as_dict(json.loads(row[0])) if row and row[0] else {}
+            folders[session_id] = as_text(as_dict(as_dict(about.get("workspaceIdentifier")).get("uri")).get("fsPath"))
+    sessions = {}
+    # Those that wait come last, so a subagent that asks blocks its session.
+    for session_id, turn in sorted(turns.items(), key=lambda item: item[1].waits is not None):
+        root = _root_of(session_id, parents)
+        state, reason, since = "working", None, turns.get(root, turn).start_ns
+        if turn.waits:
+            name, since = turn.waits
+            state, reason = "blocked", "question" if name == grok_app.QUESTION else "permission"
+        sessions[root] = Session("grok", root, state, "native", reason, since // MILLISECOND or None, min(running),
+                                 folders[session_id], client="app")
+    return [sessions[i] for i in sorted(sessions)]
 
 
 # OpenCode. Its database says which sessions are busy. Only its own server knows whether
 # one waits for the user.
 
-# The byte of the -shm file that SQLite keeps locked in every program that has the
-# database open.
-OPEN_BYTE = "128"
 MAX_ANSWER = 1024 * 1024
 TIMEOUT_SECONDS = 1
 # A local server must be asked directly, whatever proxy the environment names.
@@ -207,28 +282,9 @@ class _Server:
             raise
 
 
-def _command(pid, proc):
-    try:
-        return (proc / str(pid) / "comm").read_text().strip()
-    except OSError:
-        return ""
-
-
-def _root_of(session_id, parents):
-    seen = set()
-    while parents.get(session_id) and session_id not in seen:
-        seen.add(session_id)
-        session_id = parents[session_id]
-    return session_id
-
-
 def opencode(root=None, proc=PROC, state_home=None):
     path = OpenCode(root).root / NAME
-    try:
-        locks = lock_holders(proc).get(os.stat(f"{path}-shm").st_ino, [])
-    except FileNotFoundError:
-        return []
-    running = {pid for _, pid, first in locks if first == OPEN_BYTE and _command(pid, proc).startswith("opencode")}
+    running = _programs(path, proc, ("opencode",))
     if not running:
         # A session that was busy when OpenCode was killed still says so.
         return []
@@ -267,7 +323,8 @@ def opencode(root=None, proc=PROC, state_home=None):
     return sessions
 
 
-READERS = {"claude": claude_state.read_sessions, "antigravity": antigravity, "grok": grok, "opencode": opencode}
+READERS = {"claude": claude_state.read_sessions, "antigravity": antigravity, "antigravity app": antigravity_app,
+           "grok": grok, "grok app": grok_build, "opencode": opencode}
 
 
 def read_all(readers=None):

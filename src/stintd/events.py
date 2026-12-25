@@ -63,7 +63,8 @@ class ModelCall:
     complete: bool
     error: bool
     stop_reason: str | None
-    tokens: Tokens
+    # None when the agent does not record them.
+    tokens: Tokens | None
     # How many requests this covers. More than one when the agent only records a sum.
     calls: int = 1
     # None when the model has no known price. Never zero by default.

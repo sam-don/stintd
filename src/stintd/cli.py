@@ -91,7 +91,7 @@ def show_events(args):
 
 def usage_by_model(transcripts):
     models = {}
-    for call in (c for t in transcripts for c in t.model_calls if c.tokens.total):
+    for call in (c for t in transcripts for c in t.model_calls if c.tokens and c.tokens.total):
         row = models.setdefault(call.model or "unknown", {"calls": 0, "tokens": Tokens(), "cost_nano_usd": 0})
         row["calls"] += call.calls
         row["tokens"] = Tokens(*(None if a is None or b is None else a + b for a, b in zip(astuple(row["tokens"]), astuple(call.tokens))))
@@ -109,6 +109,10 @@ def show_usage(args):
         transcripts, all_read = read_transcripts(source, source.find())
         complete = complete and all_read
         found.setdefault(source.agent, []).extend(transcripts)
+    unknown = sum(c.tokens is None for transcripts in found.values() for t in transcripts for c in t.model_calls)
+    if unknown:
+        print(f"stintd: {unknown:,} turns in the Grok Build app are not included, because it does not record tokens",
+              file=sys.stderr)
     agents = {agent: models for agent, transcripts in found.items() if (models := usage_by_model(transcripts))}
     if args.json:
         plain = {a: {m: r | {"tokens": asdict(r["tokens"])} for m, r in models.items()} for a, models in agents.items()}

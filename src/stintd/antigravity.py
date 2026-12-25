@@ -1,4 +1,4 @@
-"""Turn Antigravity CLI conversations into events.
+"""Turn conversations of the Antigravity CLI and app into events.
 
 The transcript has one JSON object per step: what the user asked, each model call
 with its tokens, and each tool result. It is only ever added to. Its times are when
@@ -100,8 +100,9 @@ class Follower:
 
     keep = False
 
-    def __init__(self, path):
+    def __init__(self, path, client="cli"):
         self.path = Path(path)
+        self.client = client
         self.conversation = self.path.parts[-4]
         self.brain = self.path.parents[3]
         self.database = self.brain.parent / "conversations" / f"{self.conversation}.db"
@@ -222,7 +223,7 @@ class Follower:
                 out.model_calls.append(ModelCall(
                     **common, turn_id=step.turn_id, id=self._id(step.index), model=step.model,
                     start_ns=start, end_ns=start if end is None else end, complete=end is not None,
-                    error=step.status == "ERROR", stop_reason=None, tokens=step.tokens, cost_nano_usd=cost,
+                    error=step.status == "ERROR", stop_reason=None, tokens=step.tokens, cost_nano_usd=cost, client=self.client,
                     subagent_id=helper.id if helper else None, subagent_name=helper.name if helper else None,
                     parent_tool_id=helper.parent_tool_id if helper else None,
                 ))
@@ -247,7 +248,7 @@ class Follower:
                 turn.start_ns = first.exact[0]
             turn.end_ns = max(turn.end_ns, turn.start_ns, ends.get(turn.id, 0))
             out.turns.append(Turn(**common, id=turn.id, origin=turn.origin, start_ns=turn.start_ns,
-                                  end_ns=turn.end_ns, outcome=turn.outcome))
+                                  end_ns=turn.end_ns, outcome=turn.outcome, client=self.client))
         return out
 
     def forget(self, events):
@@ -268,9 +269,11 @@ class Follower:
 class Antigravity:
     agent = AGENT
     name = "antigravity"
+    client = "cli"
+    folder = "antigravity-cli"
 
     def __init__(self, home=None):
-        self.root = Path(home or Path.home() / ".gemini" / "antigravity-cli") / "brain"
+        self.root = Path(home or Path.home() / ".gemini" / self.folder) / "brain"
 
     def watches(self, parts):
         """Whether to watch a folder, given as its path below the root.
@@ -290,10 +293,19 @@ class Antigravity:
         stat = path.stat()
         return stat.st_size, stat.st_mtime_ns
 
-    follow = staticmethod(Follower)
+    def follow(self, path):
+        return Follower(path, self.client)
 
     def read(self, path):
-        return Follower(path).update()
+        return self.follow(path).update()
 
     def originals(self, transcripts):
         return [(t, t) for t in transcripts]
+
+
+class AntigravityApp(Antigravity):
+    """The desktop app. It writes the same files as the CLI, in a folder of its own."""
+
+    name = "antigravity app"
+    client = "app"
+    folder = "antigravity"
