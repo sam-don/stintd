@@ -76,7 +76,8 @@ main = shared + [
     result(at(41), "p2", "t3", "right is fine"),
     # Text the program adds. None of it is a new turn.
     user(at(42), "p2", "<task-notification>done</task-notification>"),
-    user(at(43), "p2", "A summary of the conversation", isCompactSummary=True),
+    # Claude marks this as a prompt, with a time from before the turn.
+    prompt(at(15), "p2", "A summary of the conversation", isCompactSummary=True),
     reply(at(44), "m4", text("Both are fine."), "end_turn", usage=use(5, 1700, out=10)),
     reply(at(45), "s1", text("No response needed."), "end_turn", model="<synthetic>"),
     {**DONE, "timestamp": at(46)},
