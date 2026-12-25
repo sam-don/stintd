@@ -1,0 +1,60 @@
+name: release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Check tag matches package version
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          python -c '
+          import os, sys
+          sys.path.insert(0, "src")
+          from stintd import __version__
+          tag = os.environ["TAG_NAME"]
+          expected = f"v{__version__}"
+          if tag != expected:
+              sys.exit(f"Release tag {tag!r} does not match __version__ ({expected!r})")
+          '
+      - name: Run tests
+        run: PYTHONPATH=src python -m unittest discover -s tests -v
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+      - name: Smoke-test wheel
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install --no-index --no-deps dist/*.whl
+          /tmp/smoke/bin/stintd --version
+          /tmp/smoke/bin/stintd status --json
+          /tmp/smoke/bin/python -c 'from stintd.pricing import prices; assert prices()["models"]'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+  publish:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/stintd
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -37,9 +37,7 @@ prompts or tool data unless you add `--content`. `status` and `usage` take `--js
 It needs Linux and Python 3.11 or newer, and has no other dependencies.
 
 ```bash
-git clone https://github.com/sam-don/stintd
-cd stintd
-PYTHONPATH=src python3 -m stintd status
+uvx stintd status
 ```
 
 It reads files the agents write on your machine, and sends nothing until you give it
@@ -51,7 +49,7 @@ No backends yet? The [Compose example](https://github.com/sam-don/stintd/tree/ma
 Grafana with the dashboards on your computer.
 
 ```bash
-uv tool install .
+uv tool install stintd
 stintd config set traces-url http://localhost:4318/v1/traces
 stintd config set metrics-url http://localhost:9090/api/v1/otlp/v1/metrics
 stintd service install
