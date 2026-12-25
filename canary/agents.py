@@ -1,0 +1,207 @@
+"""Run the real agents against a fake model, and check that stintd understands them.
+
+    python3 canary/agents.py [claude] [opencode] [grok] [antigravity]
+
+Each agent gets an empty home folder, so your own sessions, settings and passwords are
+neither read nor changed. No account is needed. An agent that is not installed fails,
+unless none were named.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import fake_model  # noqa: E402
+
+SOURCE = Path(__file__).parents[1] / "src"
+PROMPT = "Run the canary command, then say how it went."
+TIMEOUT_SECONDS = 60
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def claude(home, url):
+    return ["-p", PROMPT, "--model", "claude-haiku-4-5-20251001", "--allowedTools", "Bash"], {
+        "ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "canary", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+
+
+def opencode(home, url):
+    write(home / ".config/opencode/opencode.json", {"provider": {"canary": {
+        "npm": "@ai-sdk/openai-compatible", "name": "Canary", "options": {"baseURL": f"{url}/v1", "apiKey": "canary"},
+        "models": {"canary-model": {"name": "Canary"}}}}})
+    return ["run", "--standalone", "--auto", "-m", "canary/canary-model", PROMPT], {}
+
+
+def grok(home, url):
+    write(home / ".grok/config.toml", f"""
+[models]
+default = "canary-model"
+[model.canary-model]
+model = "canary-model"
+base_url = "{url}/v1"
+api_key = "canary"
+api_backend = "chat_completions"
+context_window = 128000
+""")
+    return ["-p", PROMPT, "-m", "canary-model", "--always-approve"], {}
+
+
+def antigravity(home, url):
+    write(home / ".gemini/antigravity-cli/settings.json", {"modelProvider": "gemini"})
+    return ["-p", PROMPT, "--dangerously-skip-permissions"], {"GEMINI_API_KEY": "canary", "GOOGLE_GEMINI_BASE_URL": url}
+
+
+# {agent: (command, how to run it)}
+AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
+          "antigravity": ("agy", antigravity)}
+
+
+def clean_environment(home, more=()):
+    """Nothing from the caller but PATH, so no real account can be used by accident."""
+    return {"PATH": os.environ["PATH"], "HOME": str(home), "TERM": "dumb", "LANG": "C.UTF-8", **dict(more)}
+
+
+def stintd(home, *args):
+    done = subprocess.run([sys.executable, "-m", "stintd", *args], env=clean_environment(home, {"PYTHONPATH": str(SOURCE)}),
+                          capture_output=True, text=True, timeout=60)
+    return done.stdout, done.stderr
+
+
+def stop_leftovers(home):
+    """Agents can leave a server behind. Stop those that run in this home folder only."""
+    mark = f"HOME={home}".encode()
+    for path in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if mark in path.read_bytes().split(b"\0"):
+                os.kill(int(path.parent.name), signal.SIGKILL)
+        except OSError:
+            continue
+
+
+def problems_with(events, statuses):
+    """What stintd got wrong, in words."""
+    found = []
+    turns = [e for e in events if e["type"] == "turn"]
+    calls = [e for e in events if e["type"] == "model_call"]
+    tools = [e for e in events if e["type"] == "tool_call"]
+    if [t["outcome"] for t in turns] != ["completed"]:
+        found.append(f"expected one completed turn, found {[t['outcome'] for t in turns]}")
+    # Grok records one sum for each turn, so count what is inside the events.
+    count = sum(c["calls"] for c in calls)
+    if count != 2:
+        found.append(f"expected 2 model calls, found {count}")
+    expected = {"input": 2 * fake_model.INPUT, "cache_read": 2 * fake_model.CACHED, "output": 2 * fake_model.OUTPUT}
+    for name, amount in expected.items():
+        total = sum((c["tokens"] or {}).get(name) or 0 for c in calls)
+        if total != amount:
+            found.append(f"expected {amount} {name} tokens, found {total}")
+    if any(not c["model"] or c["error"] or not c["complete"] for c in calls):
+        found.append("a model call has no model, failed, or did not end")
+    if len(tools) != 1:
+        found.append(f"expected 1 tool call, found {len(tools)}")
+    for tool in tools:
+        if tool["name"] == "unknown" or tool["error"] or tool["end_ns"] is None:
+            found.append(f"the tool call has no name, failed, or did not end: {tool['name']}")
+        elif tool["end_ns"] - tool["start_ns"] < 3_000_000_000:
+            found.append("the tool call is shorter than the command it ran")
+    if any(e["start_ns"] < 1_600_000_000_000_000_000 or (e["end_ns"] or e["start_ns"]) < e["start_ns"] for e in events):
+        found.append("an event has a wrong time")
+    text = json.dumps([e for e in events if e["type"] != "tool_call"])
+    if PROMPT not in text or fake_model.REPLY not in text:
+        found.append("the prompt or the reply is missing from the content")
+    if "working" not in statuses:
+        found.append(f"`stintd status` never showed it working, only {sorted(statuses) or 'nothing'}")
+    return found
+
+
+def check(agent, home):
+    """Run one agent. Return (its version, problems, what helps to find the cause)."""
+    command, prepare = AGENTS[agent]
+    binary = shutil.which(command)
+    if not binary:
+        return "not installed", [f"{command} is not on PATH"], ""
+    work = home / "work"
+    work.mkdir()
+    with fake_model.running() as (url, requests):
+        args, more = prepare(home, url)
+        environment = clean_environment(home, more)
+        try:
+            version = subprocess.run([binary, "--version"], env=environment, capture_output=True, text=True,
+                                     timeout=60, stdin=subprocess.DEVNULL).stdout.strip()
+            log, statuses = home / "output.log", set()
+            with log.open("w") as output:
+                process = subprocess.Popen([binary, *args], cwd=work, env=environment, stdin=subprocess.DEVNULL,
+                                           stdout=output, stderr=subprocess.STDOUT)
+                deadline = time.monotonic() + TIMEOUT_SECONDS
+                while process.poll() is None and time.monotonic() < deadline:
+                    out, _ = stintd(home, "status", "--json")
+                    try:
+                        statuses |= {s["state"] for s in json.loads(out)["sessions"] if s["agent"] == agent}
+                    except (ValueError, KeyError):
+                        pass
+                    time.sleep(0.3)
+        finally:
+            stop_leftovers(home)
+        details = f"--- {command}\n{log.read_text(errors='replace')[-3000:]}\n--- requests\n" + "\n".join(requests)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+            return version, [f"did not end within {TIMEOUT_SECONDS} seconds"], details
+        if process.returncode:
+            return version, [f"ended with code {process.returncode}"], details
+    out, errors = stintd(home, "doctor", "--json")
+    report = [c for c in json.loads(out)["checks"] if c["area"] == "agents" and c["name"] == agent]
+    problems = [f"doctor says: {c['message']}" for c in report if c["status"] != "ok"]
+    events = read_events(agent, home)
+    details += "\n--- events\n" + "\n".join(map(json.dumps, events))
+    return version, problems + problems_with(events, statuses), details
+
+
+def read_events(agent, home):
+    """Every event of an agent, with content, found the way the service finds them."""
+    code = ("import sys; from stintd.sources import all_sources; from stintd.events import to_json\n"
+            "for s in all_sources():\n"
+            "  if s.name == sys.argv[1]:\n"
+            "    for _, t in s.originals([s.read(p) for p in s.find()]):\n"
+            "      for e in t.events(): print(to_json(e))")
+    done = subprocess.run([sys.executable, "-c", code, agent], env=clean_environment(home, {"PYTHONPATH": str(SOURCE)}),
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise RuntimeError(done.stderr)
+    return [json.loads(line) for line in done.stdout.splitlines()]
+
+
+def main(names):
+    unknown = set(names) - set(AGENTS)
+    if unknown:
+        sys.exit(f"unknown agent: {', '.join(sorted(unknown))}")
+    def one(agent):
+        with tempfile.TemporaryDirectory(prefix="stintd-canary-", ignore_cleanup_errors=True) as folder:
+            return check(agent, Path(folder))
+
+    names = names or [agent for agent, (command, _) in AGENTS.items() if shutil.which(command)]
+    failed = not names
+    with ThreadPoolExecutor() as pool:
+        for agent, (version, problems, details) in zip(names, pool.map(one, names)):
+            print(f"{'FAIL' if problems else 'ok  '}  {agent}  {version}")
+            for problem in problems:
+                print(f"      {problem}")
+            if problems:
+                failed = True
+                print(details)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
