@@ -1,0 +1,63 @@
+# Finds out when something stintd depends on has changed. See canary/ and CONTRIBUTING.md.
+name: canary
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/canary.yml", "canary/**", "examples/compose/**", "grafana/**"]
+permissions:
+  contents: read
+jobs:
+  agents:
+    name: newest ${{ matrix.agent }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Grok Build CLI 2 is missing, because only people with an account can download it.
+        include:
+          - agent: claude
+            install: curl -fsSL https://claude.ai/install.sh | bash
+          - agent: opencode
+            install: curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
+          - agent: antigravity
+            install: curl -fsSL https://antigravity.google/cli/install.sh | bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install
+        shell: bash
+        run: |
+          ${{ matrix.install }}
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+      - run: python canary/agents.py ${{ matrix.agent }}
+  backends:
+    name: ${{ matrix.versions }} backends
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - versions: pinned
+            option: ""
+          - versions: newest
+            option: --latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python canary/backends.py ${{ matrix.option }}
+        env:
+          # Only to ask which releases are the newest.
+          GITHUB_TOKEN: ${{ github.token }}
