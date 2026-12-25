@@ -131,7 +131,7 @@ class Prices(unittest.TestCase):
 class Commands(unittest.TestCase):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(FIXTURES)):
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(FIXTURES), HOME="/nonexistent", GROK_HOME="/nonexistent"):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 return cli.main(list(args)), out.getvalue(), err.getvalue()
 
@@ -153,7 +153,7 @@ class Commands(unittest.TestCase):
 
     def test_usage(self):
         code, out, _ = self.run_cli("usage", "--json")
-        models = json.loads(out)["models"]
+        models = json.loads(out)["agents"]["claude"]
         self.assertEqual(code, 0)
         self.assertEqual(models["claude-opus-5-6"]["calls"], 6)
         self.assertIsNone(models["made-up-model"]["cost_nano_usd"])

@@ -8,46 +8,19 @@ module does not understand are skipped, not guessed at.
 import json
 import os
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from pathlib import Path
 
 from stintd.events import ModelCall, Tokens, ToolCall, Turn
 from stintd.pricing import cost_nano_usd
+from stintd.transcript import Subagent, Tail, Transcript, parse_time
+from stintd.transcript import as_count as _count, as_dict as _dict, as_text as _text
 
 AGENT = "claude"
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 INTERRUPTED = "[Request interrupted by user"
 # Text the program itself adds as a user message, before versions that say so.
 NOT_A_PROMPT = ("<task-notification>", "<local-command-", "<bash-stdout>", "<bash-stderr>", INTERRUPTED)
 ORIGINS = {"human": "human", "peer": "agent"}
 FINAL_STOPS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
-
-
-@dataclass(frozen=True)
-class Subagent:
-    id: str
-    name: str | None = None
-    parent_tool_id: str | None = None
-
-
-@dataclass
-class Transcript:
-    session_id: str
-    subagent: Subagent | None = None
-    # True when this file starts with a copy of another session.
-    fork: bool = False
-    # Lines that were not a JSON object, such as one still being written.
-    bad_lines: int = 0
-    turns: list = field(default_factory=list)
-    model_calls: list = field(default_factory=list)
-    tool_calls: list = field(default_factory=list)
-
-    def events(self):
-        kinds = {"turn": 0, "model_call": 1, "tool_call": 2}
-        return sorted(
-            [*self.turns, *self.model_calls, *self.tool_calls],
-            key=lambda e: (e.start_ns, kinds[e.type], e.id),
-        )
 
 
 @dataclass
@@ -77,33 +50,6 @@ class _Call:
     usage: dict = field(default_factory=dict)
     texts: list = field(default_factory=list)
     tools: dict = field(default_factory=dict)
-
-
-def parse_time(value):
-    """Return whole nanoseconds since 1970, or 0 when there is no usable time."""
-    if not isinstance(value, str):
-        return 0
-    try:
-        moment = datetime.fromisoformat(value)
-    except ValueError:
-        return 0
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    gap = moment - EPOCH
-    # Whole numbers only: a float loses the last digits.
-    return max(0, ((gap.days * 86_400 + gap.seconds) * 1_000_000 + gap.microseconds) * 1000)
-
-
-def _dict(value):
-    return value if isinstance(value, dict) else {}
-
-
-def _text(value):
-    return value if isinstance(value, str) and value else None
-
-
-def _count(value):
-    return value if type(value) is int and value > 0 else 0
 
 
 def _blocks(content):
@@ -325,6 +271,7 @@ class _Parser:
                         fast=call.fast,
                         us_only=call.us_only,
                         web_searches=call.usage.get("web_searches", 0),
+                        at_ns=call.end_ns,
                     ),
                     subagent_id=helper.id if helper else None,
                     subagent_name=helper.name if helper else None,
@@ -425,34 +372,17 @@ def read(path):
 class Follower:
     """Reads a transcript as it grows, without its prompts, replies, or tool data."""
 
-    CHECK_BYTES = 256
-
     def __init__(self, path):
         self.path = Path(path)
+        self.tail = Tail(path)
         self._restart()
 
     def _restart(self):
         self.parser = _Parser(*_identity(self.path), keep_content=False)
-        self.offset = 0
-        self.inode = None
-        self.before_offset = b""
 
     def update(self):
         """Read complete new lines and return the transcript so far."""
-        with self.path.open("rb") as handle:
-            if not self._same_file(handle):
-                self._restart()
-                self.inode = os.fstat(handle.fileno()).st_ino
-            handle.seek(self.offset)
-            for line in handle:
-                if not line.endswith(b"\n"):
-                    # Still being written. Read it again next time.
-                    break
-                self.parser.line(line)
-                self.offset += len(line)
-            start = max(0, self.offset - self.CHECK_BYTES)
-            handle.seek(start)
-            self.before_offset = handle.read(self.offset - start)
+        self.tail.read(self._restart, lambda line: self.parser.line(line))
         helper = self.parser.out.subagent
         if helper and helper.parent_tool_id is None:
             # The file that describes a subagent can appear after its transcript.
@@ -464,14 +394,6 @@ class Follower:
         self.parser.forget(
             {e.id for e in events if e.type == "turn"}, {e.id for e in events if e.type == "model_call"}
         )
-
-    def _same_file(self, handle):
-        """Whether the part already read is still there, not replaced or rewritten."""
-        stat = os.fstat(handle.fileno())
-        if stat.st_ino != self.inode or stat.st_size < self.offset:
-            return False
-        handle.seek(self.offset - len(self.before_offset))
-        return handle.read(len(self.before_offset)) == self.before_offset
 
 
 def find(config):
@@ -502,3 +424,28 @@ def remove_copies(transcripts):
             (transcript, replace(transcript, turns=own_turns, model_calls=own_calls, tool_calls=own_tools))
         )
     return kept
+
+
+class Claude:
+    agent = AGENT
+
+    def __init__(self, config=None):
+        self.config = Path(config or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        self.root = self.config / "projects"
+
+    def watches(self, parts):
+        return True
+
+    def source_of(self, path):
+        return path if path.suffix == ".jsonl" and path.is_relative_to(self.root) else None
+
+    def find(self):
+        return find(self.config)
+
+    def stat(self, path):
+        stat = path.stat()
+        return stat.st_size, stat.st_mtime_ns
+
+    follow = staticmethod(Follower)
+    read = staticmethod(read)
+    originals = staticmethod(remove_copies)

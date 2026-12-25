@@ -20,7 +20,8 @@ class Tokens:
     cache_write_5m: int = 0
     cache_write_1h: int = 0
     output: int = 0
-    reasoning: int = 0
+    # None when the agent does not say.
+    reasoning: int | None = 0
 
     @property
     def prompt(self):
@@ -61,6 +62,8 @@ class ModelCall:
     error: bool
     stop_reason: str | None
     tokens: Tokens
+    # How many requests this covers. More than one when the agent only records a sum.
+    calls: int = 1
     # None when the model has no known price. Never zero by default.
     cost_nano_usd: int | None = None
     subagent_id: str | None = None
@@ -77,7 +80,8 @@ class ToolCall:
     session_id: str
     turn_id: str | None
     id: str
-    model_call_id: str
+    # None when the agent does not say which one asked for it.
+    model_call_id: str | None
     name: str
     start_ns: int
     # None while there is no result.

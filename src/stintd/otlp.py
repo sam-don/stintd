@@ -13,7 +13,7 @@ import json
 from stintd import __version__
 
 SCOPE = {"name": "stintd", "version": __version__}
-PROVIDERS = {"claude": "anthropic"}
+PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai", "grok": "x_ai"}
 
 
 def _id(length, *parts):
@@ -74,13 +74,14 @@ def span(event):
             "gen_ai.usage.reasoning.output_tokens": tokens.reasoning,
             # No standard name exists for cost yet.
             "stintd.cost.usd": None if event.cost_nano_usd is None else event.cost_nano_usd / 1e9,
+            "stintd.model_calls": event.calls,
             "stintd.turn.id": turn_id,
             "stintd.subagent.id": event.subagent_id,
             "gen_ai.agent.name": event.subagent_name or agent,
         }
     else:
         span_id = _id(16, agent, "tool_call", event.id)
-        parent = _id(16, agent, "model_call", event.model_call_id)
+        parent = _id(16, agent, "model_call", event.model_call_id) if event.model_call_id else turn_span
         name, kind, failed = f"execute_tool {event.name}", 1, event.error
         attributes = {
             "gen_ai.operation.name": "execute_tool",

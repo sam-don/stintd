@@ -1,7 +1,7 @@
 # Design
 
-Claude Code's session state, its [events](events.md), and the service that
-sends them exist so far. The rest is the plan.
+Claude Code's session state, the [events](events.md) of three agents, and the service
+that sends them exist so far. The rest is the plan.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -37,6 +37,7 @@ With no backend configured, the live view still works.
   Linux will not watch all the folders.
 - Only new, complete lines of a file are read. A file that was replaced or rewritten is
   read again from the start.
+- Databases are opened read-only, in a way that leaves no files beside them.
 - The service never keeps prompts, replies, or tool data in memory, and it forgets an
   event once it is saved.
 
