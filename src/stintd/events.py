@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field, replace
 
 ORIGINS = ("human", "agent", "system", "unknown")
 OUTCOMES = ("completed", "error", "interrupted")
+CONTENT_MODES = ("metadata_only", "no_tool_content", "full")
+DEFAULT_CONTENT = "metadata_only"
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ class Turn:
     outcome: str | None = None
     # The program it ran in, such as cli or claude-desktop, when the agent says.
     client: str | None = None
+    title: str | None = field(default=None, metadata={"content": True})
     prompt: str | None = field(default=None, metadata={"content": True})
     type: str = "turn"
 
@@ -99,9 +102,20 @@ class ToolCall:
 
 
 def without_content(event):
-    """Remove prompts, replies, and tool data."""
+    """Remove session titles, prompts, replies, and tool data."""
     names = [f for f, spec in event.__dataclass_fields__.items() if spec.metadata.get("content")]
     return replace(event, **dict.fromkeys(names))
+
+
+def filter_content(event, mode):
+    """Keep only the content allowed by `mode`."""
+    if mode == "full":
+        return event
+    if mode == "metadata_only":
+        return without_content(event)
+    if mode == "no_tool_content":
+        return without_content(event) if event.type == "tool_call" else event
+    raise ValueError(f"content must be one of {', '.join(CONTENT_MODES)}")
 
 
 def to_json(event):

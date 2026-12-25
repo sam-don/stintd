@@ -124,17 +124,19 @@ COST = ("stintd_cost_usd_total", "", "currencyUSD")
 def turns_table(title, at, query, description=""):
     here = "/d/stintd-session?${metrics:queryparam}&${traces:queryparam}&${__url_time_range}"
     columns = {"Start time": ("Started", None), "service.name": ("Agent", None), "stintd.client": ("Client", None),
-               "Duration": ("Took", "ns"), "stintd.turn.outcome": ("Outcome", None),
-               "gen_ai.conversation.id": ("Session", None), "traceIdHidden": ("Turn", None)}
+               "stintd.session.title": ("Title", None), "Duration": ("Took", "ns"),
+               "stintd.turn.outcome": ("Outcome", None), "gen_ai.conversation.id": ("Session", None),
+               "traceIdHidden": ("Turn", None)}
     session = {"title": "Open the session", "url": here + '&var-session=${__value.raw}&var-turn=${__data.fields["Turn"]}'}
     turn = {"title": "Open the turn", "url": here + '&var-session=${__data.fields["Session"]}&var-turn=${__value.raw}'}
     query = {"refId": "A", "datasource": TEMPO, "queryType": "traceql", "query": query, "tableType": "spans", "limit": 100, "spss": 1}
+    nil = [{"type": "value", "options": {"nil": {"text": "–"}}}]
     return table(title, at, [query], columns, "Started", description,
                  [by_name("Session", links=[session]), by_name("Turn", links=[turn], custom__hideFrom__viz=False),
-                  by_name("Client", mappings=[{"type": "value", "options": {"nil": {"text": "–"}}}])])
+                  by_name("Client", mappings=nil), by_name("Title", mappings=nil)])
 
 
-TURNS = '{ span.gen_ai.operation.name = "invoke_agent" && %s } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.turn.outcome, span.stintd.client)'
+TURNS = '{ span.gen_ai.operation.name = "invoke_agent" && %s } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.session.title, span.stintd.turn.outcome, span.stintd.client)'
 
 
 def overview():
@@ -208,7 +210,7 @@ def timeline():
     """The only dashboard that needs the panel in panel/."""
     query = {"refId": "A", "datasource": TEMPO, "queryType": "traceql", "tableType": "spans", "limit": 100, "spss": 1,
              "query": '{ span.gen_ai.operation.name = "invoke_agent" && span.gen_ai.conversation.id = "$session" }'
-                      ' | select(span.stintd.turn.origin, span.stintd.turn.outcome)'}
+                      ' | select(span.stintd.turn.origin, span.stintd.turn.outcome, span.stintd.session.title)'}
     return [panel("samdon-agenttimeline-panel", "Turns", (0, 0, 24, 26), [query], "The latest 100 turns in the chosen time range.",
                   options={"newestFirst": True})]
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from stintd import otlp
+from stintd.events import DEFAULT_CONTENT
 
 SCHEMA_VERSION = 2
 DAYS = """
@@ -38,6 +39,8 @@ CREATE TABLE outbox (
 );
 """ + DAYS
 SPANS_PER_REQUEST = 200
+# Many web servers refuse more than 1 MB unless told otherwise.
+BYTES_PER_REQUEST = 900_000
 MAX_OUTBOX_BYTES = 64 * 1024 * 1024
 SECOND = 1_000_000_000
 # A turn is sent once, so wait in case a finished reply continues.
@@ -155,7 +158,7 @@ class Store:
         """Unchanged files that will have something ready, as {path: time}."""
         return dict(self.db.execute("SELECT path, due_ns FROM files WHERE due_ns IS NOT NULL"))
 
-    def record(self, files, now_ns):
+    def record(self, files, now_ns, content=DEFAULT_CONTENT):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
 
         `stat` is (size, time). It must be from before the file was read, so that a later write is
@@ -183,7 +186,7 @@ class Store:
                 )
             self._count(fresh, now_ns)
             self._count_days(fresh)
-            self._queue(fresh)
+            self._queue(fresh, content)
         return len(fresh)
 
     def _count(self, events, now_ns):
@@ -213,17 +216,19 @@ class Store:
                 (local_day(event.end_ns), event.agent, *amounts),
             )
 
-    def _queue(self, events):
+    def _queue(self, events, content=DEFAULT_CONTENT):
         by_agent = {}
         for event in events:
             by_agent.setdefault(event.agent, []).append(event)
         for group in by_agent.values():
-            for i in range(0, len(group), SPANS_PER_REQUEST):
-                part = group[i : i + SPANS_PER_REQUEST]
-                self.db.execute(
-                    "INSERT INTO outbox (body, spans) VALUES (?, ?)", (otlp.traces(part, self.host), len(part))
-                )
+            self._insert(otlp.traces(group, self.host, content, SPANS_PER_REQUEST, BYTES_PER_REQUEST))
         size = self.db.execute("SELECT coalesce(sum(length(body)), 0) FROM outbox").fetchone()[0]
+        if size > MAX_OUTBOX_BYTES:
+            # Content goes first, because a turn without its text is better than no turn.
+            for (row_id,) in self.db.execute("SELECT id FROM outbox ORDER BY id").fetchall():
+                size -= self._limit_row(row_id, DEFAULT_CONTENT)
+                if size <= MAX_OUTBOX_BYTES:
+                    break
         for row_id, length, spans in self.db.execute(
             "SELECT id, length(body), spans FROM outbox ORDER BY id"
         ).fetchall():
@@ -231,6 +236,23 @@ class Store:
                 break
             self._drop(row_id, spans)
             size -= length
+
+    def _insert(self, requests):
+        self.db.executemany("INSERT INTO outbox (body, spans) VALUES (?, ?)", requests)
+
+    def _limit_row(self, row_id, mode):
+        """Remove content from one request. Return how many bytes that saved."""
+        body = self.db.execute("SELECT body FROM outbox WHERE id = ?", (row_id,)).fetchone()[0]
+        limited = otlp.limit_content(body, mode)
+        if limited != body:
+            self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (limited, row_id))
+        return len(body) - len(limited)
+
+    def limit_content(self, mode):
+        """Remove content that is no longer allowed from the traces still waiting."""
+        with self._transaction():
+            for (row_id,) in self.db.execute("SELECT id FROM outbox").fetchall():
+                self._limit_row(row_id, mode)
 
     def _drop(self, row_id, spans):
         self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
@@ -269,6 +291,19 @@ class Store:
         with self._transaction():
             self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
             self._sent("traces", now_ns)
+
+    def trace_too_large(self, row_id, body):
+        """Replace a request with smaller ones. Return whether that was possible."""
+        requests = otlp.smaller(body)
+        if requests:
+            with self._transaction():
+                self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+                self._insert(requests)
+        return bool(requests)
+
+    def backing_off(self, now_ns):
+        """Whether the last try failed, so that sending should wait."""
+        return (self.db.execute("SELECT max(next_try_ns) FROM outbox").fetchone()[0] or 0) > now_ns
 
     def trace_refused(self, row_id, spans):
         with self._transaction():

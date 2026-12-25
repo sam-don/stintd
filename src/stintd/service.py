@@ -67,11 +67,16 @@ class Service:
 
     def load_settings(self):
         try:
-            self.backends = {signal: self.settings.backend(signal) for signal in SIGNALS}
+            backends = {signal: self.settings.backend(signal) for signal in SIGNALS}
+            content = self.settings.content()
         except (OSError, ValueError) as error:
             # Keep using the last good settings.
             self.problems.update("settings", [f"settings: {error}"])
             return
+        # Before anything can be sent, because content may just have been turned off.
+        self.store.limit_content(content)
+        self.backends = backends
+        self.collector.set_content(content)
         self.problems.update("settings", [])
         self.store.try_now()
         self.metrics_at = 0
@@ -124,10 +129,16 @@ class Service:
         self.send(now)
 
     def collect(self, now, paths=None):
-        new, problems = self.collector.collect(now, paths)
+        new, problems = self.collector.collect(now, paths, self.send_early)
         self.problems.update("reading", problems)
         if new:
             self.saved()
+
+    def send_early(self):
+        """Send traces while a long history is still being saved."""
+        now = self.clock()
+        if self.backends["traces"] and self.store.next_trace(now) and not self.store.backing_off(now):
+            self.problems.update("traces", sender.send_traces(self.store, self.backends["traces"], self.clock))
 
     def send(self, now):
         """Send traces that are due, and the totals once a minute.
@@ -190,6 +201,7 @@ def run(sources, settings, directory):
                 log(f"{source.name}: {source.root if source.root.is_dir() else 'not found'}")
             for name, backend in service.backends.items():
                 log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
+            log(f"content: {service.collector.content}")
             while not stopping:
                 service.work()
                 wait = max(0, service.next_ns() - time.time_ns()) / SECOND

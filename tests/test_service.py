@@ -288,9 +288,10 @@ class SettingsFiles(SyncCase):
         self.cli("set", "traces-url", "https://one.example/")
         self.assertEqual(self.cli("login", "traces", stdin="\n")[0], 1)
         self.assertEqual(self.cli("login", "traces", stdin="a\x1bb\n")[0], 1)
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
-            cli.main(["config", "set", "traces-url", "https://me:hunter2@one.example/"])
-        self.assertNotIn("hunter2", err.getvalue())
+        code, output = self.cli("set", "traces-url", "https://me:hunter2@one.example/")
+        self.assertEqual(code, 1)
+        self.assertNotIn("hunter2", output)
+        self.assertEqual(self.cli("set", "content", "everything")[0], 1)
 
 
 class Process(SyncCase):

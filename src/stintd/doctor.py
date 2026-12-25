@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from urllib.parse import urlsplit
 
+from stintd.events import DEFAULT_CONTENT
 from stintd.sender import Refused, Unavailable, post
 from stintd.settings import SIGNALS
 from stintd.store import SCHEMA_VERSION
@@ -61,7 +62,7 @@ def check_agent(source, now_ns):
     events, problems = 0, []
     for _, path in found[:SAMPLE]:
         try:
-            events += len(source.read(path).events())
+            events += len(source.read(path, content=DEFAULT_CONTENT).events())
         except FileNotFoundError:
             continue
         except OSError as error:
@@ -147,6 +148,7 @@ def check_backend(signal, settings, state, now_ns):
 
     try:
         backend = settings.backend(signal)
+        mode = settings.content() if signal == "traces" else DEFAULT_CONTENT
     except (OSError, ValueError) as error:
         return result("fail", str(error))
     if backend is None:
@@ -163,7 +165,8 @@ def check_backend(signal, settings, state, now_ns):
         return result("warn", f"{address} answered {error} to an empty request",
                       "This can be normal. Check that new data arrives.")
     sent = (state or {}).get(f"{signal}_sent_ns")
-    return result("ok", f"{address} works, " + (f"last sent {ago(sent, now_ns)}" if sent else "no send recorded yet"))
+    extra = f", sending {mode}" if mode != DEFAULT_CONTENT else ""
+    return result("ok", f"{address} works, " + (f"last sent {ago(sent, now_ns)}" if sent else "no send recorded yet") + extra)
 
 
 def examine(sources, settings, directory, installed, now_ns):

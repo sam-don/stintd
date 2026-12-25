@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { count, dollars, duration, readTrace, readTurns, whereTimeWent, type Step } from '../src/model.ts';
+import {
+  count, dollars, duration, formatDetail, readMessagesText, readTrace, readTurns, snippet, toolSummary, whereTimeWent,
+  type Step,
+} from '../src/model.ts';
 
 const at = (seconds: number) => String(BigInt(seconds) * 1_000_000_000n);
 const span = (id: string, parent: string, operation: string, name: string, start: number, end: number, more: object = {}, status = {}) => ({
@@ -24,11 +27,12 @@ test('reads the turns, oldest first, and leaves out what Tempo does not know', (
       { name: 'duration', values: [2e9, 1e9, 1] },
       { name: 'stintd.turn.origin', values: ['human', 'nil', 'human'] },
       { name: 'stintd.turn.outcome', values: ['error', 'completed', 'completed'] },
+      { name: 'stintd.session.title', values: ['Fix login', 'nil', 'Ignored'] },
     ],
   };
   assert.deepEqual(readTurns([frame, { length: 0, fields: [] }]), [
-    { traceId: 'a1', start: 1000, end: 2000, origin: undefined, outcome: 'completed' },
-    { traceId: 'b2', start: 5000, end: 7000, origin: 'human', outcome: 'error' },
+    { traceId: 'a1', start: 1000, end: 2000, origin: undefined, outcome: 'completed', title: undefined },
+    { traceId: 'b2', start: 5000, end: 7000, origin: 'human', outcome: 'error', title: 'Fix login' },
   ]);
 });
 
@@ -93,4 +97,43 @@ test('writes numbers short', () => {
     ['0 ms', '1.0 s', '10 s', '1m', '1m 30s', '1h', '1h 30m', '3 days']);
   assert.deepEqual([0, 0.001, 1.239].map(dollars), ['$0.00', '<$0.01', '$1.24']);
   assert.deepEqual([999, 1500, 12_300, 999_900].map(count), ['999', '1.5K', '12K', '1.0M']);
+});
+
+test('reads titles, prompts, replies, and tool details from spans', () => {
+  const turnSpan = {
+    spanId: 'root', startTimeUnixNano: at(0), endTimeUnixNano: at(10),
+    attributes: [
+      { key: 'gen_ai.operation.name', value: { stringValue: 'invoke_agent' } },
+      { key: 'stintd.session.title', value: { stringValue: 'Check file size' } },
+      { key: 'gen_ai.input.messages', value: { stringValue: JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: 'How big is a.txt?' }] }]) } },
+    ],
+  };
+  const chat = span('m1', 'root', 'chat', 'opus', 1, 3, {
+    'gen_ai.output.messages': JSON.stringify([{ role: 'assistant', parts: [{ type: 'text', content: 'Let me check.' }] }]),
+  });
+  const tool = span('t1', 'm1', 'execute_tool', 'Bash', 3, 5, {
+    'gen_ai.tool.call.arguments': '{"command":"wc -c a.txt"}',
+    'gen_ai.tool.call.result': '42 a.txt',
+  });
+  const found = readTrace(trace(turnSpan, chat, tool), whole);
+  assert.equal(found.title, 'Check file size');
+  assert.equal(found.prompt, 'How big is a.txt?');
+  assert.equal(found.steps[0].output, 'Let me check.');
+  assert.equal(found.steps[1].input, '{"command":"wc -c a.txt"}');
+  assert.equal(found.steps[1].result, '42 a.txt');
+  assert.equal(readMessagesText('plain fallback'), 'plain fallback');
+  assert.equal(readMessagesText(undefined), undefined);
+  // Cut at any place, also inside an escape.
+  const long = JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: 'say "hi"\n\u0001 now' }] }]);
+  const from = long.indexOf('say') + 1;
+  for (let end = from; end < long.length; end++) {
+    const text = readMessagesText(long.slice(0, end))!;
+    assert.ok(text.endsWith('\n… [cut short by Tempo]'), text);
+    assert.ok('say "hi"\n\u0001 now'.startsWith(text.replace('\n… [cut short by Tempo]', '')), text);
+  }
+  assert.equal(toolSummary('{"command":"wc -c a.txt"}'), 'wc -c a.txt');
+  assert.equal(toolSummary('{"other":"val"}'), 'val');
+  assert.equal(snippet('hello\n\tworld', 8), 'hello w…');
+  assert.equal(formatDetail('{"a":1}'), '{\n  "a": 1\n}');
+  assert.equal(formatDetail('plain'), 'plain');
 });

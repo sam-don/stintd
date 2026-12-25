@@ -3,7 +3,7 @@ import { getBackendSrv } from '@grafana/runtime';
 import { useTheme2 } from '@grafana/ui';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  count, dollars, duration, readTrace, readTurns,
+  count, dollars, duration, formatDetail, readTrace, readTurns, snippet, toolSummary,
   type Kind, type OtlpTrace, type Part, type Step, type TurnDetail, type TurnInfo,
 } from './model.ts';
 
@@ -81,10 +81,17 @@ export function TimelinePanel({ data, width, height, options, timeZone, replaceV
   const longest = Math.max(...turns.map((turn) => turn.end - turn.start), 1);
   const day = (turn: TurnInfo) => dateTimeFormat(turn.start, { format: 'dddd D MMMM', timeZone });
   const allOpen = turns.every((turn) => open[turn.traceId]);
+  const title = [...turns].reverse().reduce<string | undefined>((found, turn) => {
+    if (found) {
+      return found;
+    }
+    const detail = loaded[turn.traceId];
+    return (detail && detail !== 'failed' ? detail.title : undefined) ?? turn.title;
+  }, undefined);
 
   return (
     <div style={{ width, height, overflow: 'auto', fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
-      <Summary turns={turns} loaded={loaded} theme={theme}>
+      <Summary title={title} turns={turns} loaded={loaded} theme={theme}>
         <button
           type="button"
           onClick={() => setOpen(allOpen ? {} : Object.fromEntries(turns.map((turn) => [turn.traceId, true])))}
@@ -147,8 +154,8 @@ function Row({ theme, time, dot, line = 'solid', children }: {
   );
 }
 
-function Summary({ turns, loaded, theme, children }: {
-  turns: TurnInfo[]; loaded: Loaded; theme: GrafanaTheme2; children: React.ReactNode;
+function Summary({ title, turns, loaded, theme, children }: {
+  title?: string; turns: TurnInfo[]; loaded: Loaded; theme: GrafanaTheme2; children: React.ReactNode;
 }) {
   const details = turns.map((turn) => loaded[turn.traceId]).filter((detail) => detail !== undefined);
   const good = details.filter((detail) => detail !== 'failed');
@@ -158,21 +165,31 @@ function Summary({ turns, loaded, theme, children }: {
   return (
     <div
       style={{
-        position: 'sticky', top: 0, zIndex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 20px',
-        padding: '4px 8px 8px', background: theme.colors.background.primary, borderBottom: `1px solid ${theme.colors.border.weak}`,
+        position: 'sticky', top: 0, zIndex: 1, padding: '4px 8px 8px',
+        background: theme.colors.background.primary, borderBottom: `1px solid ${theme.colors.border.weak}`,
       }}
     >
-      <strong>{turns.length === 1 ? '1 turn' : `${turns.length} turns`}, {duration(worked)} of work</strong>
-      {KINDS.map(([kind, name]) => (
-        <span key={kind} title={kind === 'other' ? 'No model or tool was running' : undefined}>
-          <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, marginRight: 6, background: color(kind, theme) }} />
-          {name} {worked ? Math.round((total((detail) => detail.spent[kind]) / worked) * 100) : 0}%
+      {title && (
+        <div
+          title={title}
+          style={{ fontSize: 15, fontWeight: 600, marginBottom: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        >
+          {title}
+        </div>
+      )}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 20px' }}>
+        <strong>{turns.length === 1 ? '1 turn' : `${turns.length} turns`}, {duration(worked)} of work</strong>
+        {KINDS.map(([kind, name]) => (
+          <span key={kind} title={kind === 'other' ? 'No model or tool was running' : undefined}>
+            <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, marginRight: 6, background: color(kind, theme) }} />
+            {name} {worked ? Math.round((total((detail) => detail.spent[kind]) / worked) * 100) : 0}%
+          </span>
+        ))}
+        <span style={{ color: theme.colors.text.secondary }}>
+          {missing ? `Loading ${missing} more…` : details.length > good.length ? `${details.length - good.length} could not be loaded` : ''}
         </span>
-      ))}
-      <span style={{ color: theme.colors.text.secondary }}>
-        {missing ? `Loading ${missing} more…` : details.length > good.length ? `${details.length - good.length} could not be loaded` : ''}
-      </span>
-      <span style={{ marginLeft: 'auto' }}>{children}</span>
+        <span style={{ marginLeft: 'auto' }}>{children}</span>
+      </div>
     </div>
   );
 }
@@ -190,18 +207,33 @@ function Turn({ turn, detail, share, time, isOpen, onToggle, theme }: {
         onClick={onToggle}
         style={{ ...plain, display: 'block', width: '100%', padding: '4px 8px 6px', borderRadius: 4, background: isOpen ? theme.colors.action.hover : 'none' }}
       >
-        <span style={{ display: 'flex', flexWrap: 'wrap', gap: '0 14px', marginBottom: 5 }}>
+        <span style={{ display: 'flex', flexWrap: 'wrap', gap: '0 14px', marginBottom: ready?.prompt && !isOpen ? 3 : 5 }}>
           <strong style={{ fontWeight: 500 }}>{ORIGINS[turn.origin ?? ''] ?? 'Turn'}</strong>
           <span>{duration(turn.end - turn.start)}</span>
           {bad && <span style={{ color: theme.colors.error.text }}>{turn.outcome === 'error' ? '✕ ended with an error' : '✕ interrupted'}</span>}
           {ready && <Facts detail={ready} theme={theme} />}
           {detail === 'failed' && <span style={{ color: theme.colors.error.text }}>could not load its trace</span>}
         </span>
+        {ready?.prompt && !isOpen && (
+          <span
+            style={{
+              display: 'block', marginBottom: 5, color: theme.colors.text.primary,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}
+          >
+            {snippet(ready.prompt, 160)}
+          </span>
+        )}
         <span style={{ display: 'flex', width: `${share * 100}%`, minWidth: 3, height: 10, gap: 0, borderRadius: 2, overflow: 'hidden', background: color('other', theme) }}>
           {ready && <Bar parts={ready.parts} theme={theme} />}
         </span>
       </button>
-      {isOpen && ready && <Steps steps={ready.steps} turn={turn} theme={theme} />}
+      {isOpen && ready && (
+        <>
+          {ready.prompt && <ContentBox label="Prompt" text={ready.prompt} theme={theme} />}
+          <Steps steps={ready.steps} turn={turn} theme={theme} />
+        </>
+      )}
     </Row>
   );
 }
@@ -236,7 +268,30 @@ function Bar({ parts, theme }: { parts: Part[]; theme: GrafanaTheme2 }) {
   );
 }
 
+function ContentBox({ label, text, mono = false, error = false, indent = 0, theme }: {
+  label: string; text: string; mono?: boolean; error?: boolean; indent?: number; theme: GrafanaTheme2;
+}) {
+  return (
+    <div style={{ margin: `4px 8px 6px ${8 + indent}px`, padding: '6px 8px', borderRadius: 4,
+                  background: theme.colors.background.secondary,
+                  borderLeft: `2px solid ${error ? theme.colors.error.text : theme.colors.border.medium}` }}>
+      <div style={{ fontSize: 11, fontWeight: 500, color: error ? theme.colors.error.text : theme.colors.text.secondary, marginBottom: 3 }}>
+        {label}
+      </div>
+      <div
+        style={{
+          whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 280, overflow: 'auto', fontSize: 12,
+          fontFamily: mono ? theme.typography.fontFamilyMonospace : undefined,
+        }}
+      >
+        {text}
+      </div>
+    </div>
+  );
+}
+
 function Steps({ steps, turn, theme }: { steps: Step[]; turn: TurnInfo; theme: GrafanaTheme2 }) {
+  const [open, setOpen] = useState<Record<string, boolean>>({});
   const whole = Math.max(turn.end - turn.start, 1);
   const muted = theme.colors.text.secondary;
   if (!steps.length) {
@@ -247,17 +302,28 @@ function Steps({ steps, turn, theme }: { steps: Step[]; turn: TurnInfo; theme: G
       {steps.map((step) => {
         const left = Math.min(Math.max((step.start - turn.start) / whole, 0), 1) * 100;
         const right = Math.min(Math.max((step.end - turn.start) / whole, 0), 1) * 100;
-        return (
-          <div key={step.id} style={{ display: 'flex', alignItems: 'center', gap: 8, height: 22 }}>
+        const hasDetail = Boolean(step.output || step.input || step.result);
+        const expanded = !!open[step.id];
+        const preview = step.kind === 'tool' ? toolSummary(step.input) : step.output ? snippet(step.output, 60) : undefined;
+        const indent = step.depth * 14 + (step.kind === 'tool' ? 14 : 0);
+        const row = (
+          <>
             <span
-              title={step.name}
+              title={preview ? `${step.name} — ${preview}` : step.name}
               style={{
-                width: '30%', maxWidth: 260, flexShrink: 0, paddingLeft: step.depth * 14 + (step.kind === 'tool' ? 14 : 0),
+                width: '34%', maxWidth: 320, flexShrink: 0, paddingLeft: indent,
                 overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                fontFamily: step.kind === 'tool' ? theme.typography.fontFamilyMonospace : undefined,
               }}
             >
-              {step.name}
+              {hasDetail && (
+                <span style={{ display: 'inline-block', width: 12, color: muted }}>{expanded ? '▾' : '▸'}</span>
+              )}
+              <span style={{ fontFamily: step.kind === 'tool' ? theme.typography.fontFamilyMonospace : undefined }}>
+                {step.name}
+              </span>
+              {preview && (
+                <span style={{ color: muted, marginLeft: 6 }}>{preview}</span>
+              )}
             </span>
             <span style={{ position: 'relative', flex: 1, height: 8, background: theme.colors.background.secondary, borderRadius: 2 }}>
               <span
@@ -275,6 +341,41 @@ function Steps({ steps, turn, theme }: { steps: Step[]; turn: TurnInfo; theme: G
                     .filter(Boolean)
                     .join(' · ')}
             </span>
+          </>
+        );
+        return (
+          <div key={step.id}>
+            {hasDetail ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setOpen((before) => ({ ...before, [step.id]: !before[step.id] }))}
+                style={{
+                  ...plain, display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 22, borderRadius: 3,
+                  background: expanded ? theme.colors.action.hover : 'none',
+                }}
+              >
+                {row}
+              </button>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 22 }}>{row}</div>
+            )}
+            {expanded && (
+              <div style={{ paddingBottom: 4 }}>
+                {step.output && <ContentBox label="Reply" text={step.output} indent={indent} theme={theme} />}
+                {step.input && <ContentBox label="Input" text={formatDetail(step.input)} mono indent={indent} theme={theme} />}
+                {step.result && (
+                  <ContentBox
+                    label={step.failed ? 'Error' : 'Result'}
+                    text={formatDetail(step.result)}
+                    mono
+                    error={step.failed}
+                    indent={indent}
+                    theme={theme}
+                  />
+                )}
+              </div>
+            )}
           </div>
         );
       })}

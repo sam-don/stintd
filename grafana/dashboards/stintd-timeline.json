@@ -96,7 +96,7 @@
           "tableType": "spans",
           "limit": 100,
           "spss": 1,
-          "query": "{ span.gen_ai.operation.name = \"invoke_agent\" && span.gen_ai.conversation.id = \"$session\" } | select(span.stintd.turn.origin, span.stintd.turn.outcome)"
+          "query": "{ span.gen_ai.operation.name = \"invoke_agent\" && span.gen_ai.conversation.id = \"$session\" } | select(span.stintd.turn.origin, span.stintd.turn.outcome, span.stintd.session.title)"
         }
       ],
       "fieldConfig": {

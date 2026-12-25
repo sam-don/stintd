@@ -18,6 +18,9 @@ of the page. They were made with Grafana 13.1, Tempo 3.1 and Prometheus 3.17.
   sessions that the first run sends go missing from Tools and speed. It also refuses charts
   of more than a day and lists of more than a week.
   [tempo.yaml](../examples/compose/tempo.yaml) raises these limits.
+- If you [turn on content](../README.md), Tempo cuts prompts, replies and tool data at 2 KB and
+  refuses turns over 5 MB. [tempo.yaml](../examples/compose/tempo.yaml) raises
+  `max_attribute_bytes` and `max_bytes_per_trace`.
 - Costs are what the tokens would cost at public API prices, not what you pay.
 
 The files are made by `build.py`. Change that, and run `python3 grafana/build.py`.

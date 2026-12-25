@@ -38,8 +38,8 @@ With no backend configured, the live view still works.
 - Only new, complete lines of a file are read. A file that was replaced or rewritten is
   read again from the start.
 - Databases are opened read-only, in a way that leaves no files beside them.
-- The service never keeps prompts, replies, or tool data in memory, and it forgets an
-  event once it is saved.
+- The service keeps no more content in memory than the [mode](#privacy) allows, and only the
+  start of long texts. It forgets an event once it is saved.
 
 ## Events and tokens
 
@@ -54,8 +54,10 @@ to these buckets, so nothing later needs to know which agent it came from.
 
 - What was read, the running totals, and the traces to send are saved in one SQLite
   transaction, so a crash cannot lose or repeat part of it.
-- Traces wait in a queue of up to 64 MB. When it is full, the oldest are dropped and
-  counted.
+- Traces wait in a queue of up to 64 MB. When it is full, the oldest lose their content. If
+  that is not enough, the oldest are dropped and counted.
+- A request stays under 1 MB. If a backend says that is too large, it is sent in halves, and
+  a single span without its content.
 - Metrics need no queue. They are running totals, so the next one that arrives covers
   any that failed.
 - After a failure everything waits, longer each time up to five minutes. A batch that
@@ -143,10 +145,11 @@ client connects and reads. Each message is one line of JSON:
 | Mode | What leaves the machine |
 |---|---|
 | `metadata_only` (default) | Agent, model, tokens, cost, times, and tool names |
-| `no_tool_content` | Also prompts and replies |
+| `no_tool_content` | Also session titles, prompts, and replies |
 | `full` | Also tool inputs and results |
 
 - Secrets are masked in every mode, but masking is never perfect.
+- A stricter mode also applies to traces already waiting to be sent.
 - Project paths can be sent in full, as the last folder name, or not at all.
 - No product telemetry. Incoming telemetry is accepted from this machine only.
 - Passwords and tokens are kept in their own file that only the user can read. They are

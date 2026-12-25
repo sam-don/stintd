@@ -65,9 +65,11 @@ shared = [
     result(at(5), "p1", "t1", "no such file", is_error=True),
     reply(at(7), "m2", text("There is no such file."), "end_turn", usage=use(5, 1500, out=20)),
     {**DONE, "timestamp": at(8)},
+    {"type": "ai-title", "aiTitle": "Check a.txt size"},
 ]
 
 main = shared + [
+    {"type": "custom-title", "customTitle": "Main session"},
     # Two subagents launched at the same time.
     prompt(at(20), "p2", "Compare both folders"),
     reply(at(22), "m3", tool("t2", "Agent", prompt="left"), usage=use(5, 1600, out=30)),
@@ -122,6 +124,7 @@ fork = [{"type": "derived-from", "sessions": [{"id": MAIN, "via": "fork"}]}] + s
 
 # Older versions do not mark turns or split cache writes.
 old = [
+    {"type": "summary", "summary": "Old chat"},
     user(at(0), "", "<local-command-stdout>ok</local-command-stdout>"),
     user(at(1), "", "Hello"),
     reply(at(2), "o1", text("Hi."), "end_turn", "claude-haiku-4-5-20251001",

@@ -14,9 +14,9 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stintd.events import ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
 from stintd.pricing import cost_nano_usd
-from stintd.transcript import Transcript, as_count, as_dict, as_text, parse_time, read_only
+from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 from stintd.wire import fields, message, whole
 
 AGENT = "grok"
@@ -29,6 +29,8 @@ class _Turn:
     id: str
     start_ns: int
     end_ns: int
+    prompt: str | None = None
+    output: str | None = None
     # (id, start, end) of each tool call.
     tools: list = field(default_factory=list)
 
@@ -51,8 +53,12 @@ class Follower:
 
     keep = False
 
-    def __init__(self, path):
+    def __init__(self, path, content=DEFAULT_CONTENT):
         self.path = Path(path)
+        self.content = content
+        self.keep_messages = content in ("no_tool_content", "full")
+        self.keep_tools = content == "full"
+        self.title = None
         self.turns = {}
         self.tools = {}
         self.messages = set()
@@ -61,6 +67,7 @@ class Follower:
     def update(self):
         # Usage first, so every turn in it is already in the database.
         usage = self._usage()
+        self.title = self._title() if self.keep_messages else None
         order = []
         try:
             if (self.path / DATABASE).exists():
@@ -69,6 +76,13 @@ class Follower:
         except sqlite3.Error as error:
             raise ValueError(f"cannot read {self.path / DATABASE}: {error}") from None
         return self._snapshot(usage, order)
+
+    def _title(self):
+        try:
+            meta = as_dict(json.loads((self.path / "meta.json").read_bytes()))
+        except (OSError, ValueError, RecursionError):
+            return None
+        return as_text(meta.get("title")) or as_text(meta.get("name"))
 
     def _usage(self):
         try:
@@ -119,10 +133,14 @@ class Follower:
         turn_id = message(turn, 3).decode(errors="replace")
         if not turn_id:
             return None
-        start = whole(fields(blob(message(turn, 1))), 25) * MILLISECOND
-        result = _Turn(turn_id, start, start)
+        asked = fields(blob(message(turn, 1)))
+        start = whole(asked, 25) * MILLISECOND
+        prompt = clip(message(asked, 1).decode(errors="replace")) if self.keep_messages else None
+        result = _Turn(turn_id, start, start, prompt=prompt)
         if turn_id in self.saved:
+            result.prompt = None
             return result
+        outputs = []
         for step in turn.get(2, []):
             step = fields(blob(step))
             tool = fields(message(step, 2))
@@ -130,12 +148,19 @@ class Follower:
             if 2 in step and began:
                 tool_id = message(tool, 57).decode(errors="replace")
                 result.tools.append((tool_id, began, max(began, ended) if ended else None))
-            wrote, thought = whole(fields(message(step, 1)), 2), whole(fields(message(step, 3)), 3)
+            text_step = fields(message(step, 1))
+            if self.keep_messages:
+                chunk = clip(message(text_step, 1).decode(errors="replace"))
+                if chunk:
+                    outputs.append(chunk)
+            wrote, thought = whole(text_step, 2), whole(fields(message(step, 3)), 3)
             result.end_ns = max(result.end_ns, began, ended, wrote * MILLISECOND, thought * MILLISECOND)
+        if outputs:
+            result.output = "\n\n".join(outputs)
         return result
 
     def _message(self, data):
-        """Keep only each tool's name and whether it failed."""
+        """Keep each tool's name, error state, and optionally its arguments and result."""
         try:
             row = as_dict(json.loads(data))
         except (ValueError, RecursionError):
@@ -146,9 +171,17 @@ class Follower:
         for part in parts if isinstance(parts, list) else []:
             part = as_dict(part)
             tool_id = as_text(part.get("toolCallId"))
-            if tool_id and part.get("type") in ("tool-call", "tool-result"):
-                name, error = self.tools.get(tool_id, (None, False))
-                self.tools[tool_id] = name or as_text(part.get("toolName")), error or failed
+            kind = part.get("type")
+            if tool_id and kind in ("tool-call", "tool-result"):
+                name, error, tool_input, tool_output = self.tools.get(tool_id, (None, False, None, None))
+                if self.keep_tools:
+                    if kind == "tool-call":
+                        raw = part.get("args") if "args" in part else part.get("input")
+                        tool_input = tool_input or as_json_text(raw)
+                    else:
+                        raw = part.get("result") if "result" in part else part.get("output")
+                        tool_output = tool_output or as_json_text(raw)
+                self.tools[tool_id] = name or as_text(part.get("toolName")), error or failed, tool_input, tool_output
 
     def _snapshot(self, usage, order):
         out = Transcript(self.path.name)
@@ -165,13 +198,15 @@ class Follower:
                 turns[turn_id] = _Turn(turn_id, ended, ended)
             turn = turns[turn_id]
             turn.end_ns = max(turn.end_ns, ended)
-            for model, used in models.items():
+            items = list(models.items())
+            for index, (model, used) in enumerate(items):
                 tokens, calls = _tokens(used), max(1, as_count(used.get("modelCalls")))
                 out.model_calls.append(ModelCall(
                     **common, turn_id=turn_id, id=f"{turn_id}/{model}", model=model,
                     start_ns=min(turn.start_ns or ended, turn.end_ns), end_ns=turn.end_ns, complete=True, error=False,
                     stop_reason=None, tokens=tokens, calls=calls,
                     cost_nano_usd=cost_nano_usd(model, tokens, calls=calls, at_ns=turn.end_ns), client="cli",
+                    output=turn.output if index == len(items) - 1 else None,
                 ))
         for turn in turns.values():
             outcome = "completed" if turn.id in usage else None
@@ -180,17 +215,18 @@ class Follower:
                 outcome = "interrupted"
             origin = "human" if turn.id in order else "unknown"
             out.turns.append(Turn(**common, id=turn.id, origin=origin, start_ns=turn.start_ns,
-                                  end_ns=turn.end_ns, outcome=outcome, client="cli"))
+                                  end_ns=turn.end_ns, outcome=outcome, client="cli",
+                                  title=self.title, prompt=turn.prompt))
             for tool_id, start, end in turn.tools:
-                name, error = self.tools.get(tool_id, (None, False))
+                name, error, tool_input, tool_output = self.tools.get(tool_id, (None, False, None, None))
                 out.tool_calls.append(ToolCall(
                     **common, turn_id=turn.id, id=tool_id, model_call_id=None, name=name or "unknown",
-                    start_ns=start, end_ns=end, error=error,
+                    start_ns=start, end_ns=end, error=error, input=tool_input, output=tool_output,
                 ))
         return out
 
     def forget(self, events):
-        """Drop the tools of saved turns."""
+        """Drop the tools and content of saved turns."""
         done = {e.id for e in events if e.type == "turn"}
         saved = {e.id for e in events if e.type == "tool_call"}
         for turn in self.turns.values():
@@ -198,6 +234,7 @@ class Follower:
                 self.saved.add(turn.id)
                 for tool_id, _, _ in turn.tools:
                     self.tools.pop(tool_id, None)
+                turn.prompt = turn.output = None
                 turn.tools = []
 
 
@@ -229,10 +266,11 @@ class Grok:
             size, newest = size + stat.st_size, max(newest, stat.st_mtime_ns)
         return size, newest
 
-    follow = staticmethod(Follower)
+    def follow(self, path, content=DEFAULT_CONTENT):
+        return Follower(path, content=content)
 
-    def read(self, path):
-        return Follower(path).update()
+    def read(self, path, content="full"):
+        return Follower(path, content=content).update()
 
     def originals(self, transcripts):
         return [(t, t) for t in transcripts]

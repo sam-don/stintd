@@ -11,9 +11,9 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from stintd.events import ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
 from stintd.pricing import cost_nano_usd
-from stintd.transcript import Subagent, Tail, Transcript, as_count, as_dict, as_text, parse_time, read_only
+from stintd.transcript import Subagent, Tail, Transcript, as_count, as_dict, as_json_text, as_text, parse_time, read_only
 from stintd.wire import fields, message, whole
 
 AGENT = "antigravity"
@@ -35,6 +35,10 @@ class _Step:
     # For a tool: its name and the step that asked for it.
     name: str = "unknown"
     caller: int | None = None
+    # Content, kept only when asked for.
+    output: str | None = None
+    tool_input: str | None = None
+    tool_output: str | None = None
     # Exact start and end, once the database has them.
     exact: tuple | None = None
 
@@ -47,6 +51,7 @@ class _Turn:
     end_ns: int
     index: int
     outcome: str | None = None
+    prompt: str | None = None
 
 
 def _rows(path):
@@ -96,13 +101,16 @@ def _time(data):
 
 
 class Follower:
-    """Reads a conversation as it grows, without its prompts, replies, or tool data."""
+    """Reads a conversation as it grows, keeping only the content allowed by `content`."""
 
     keep = False
 
-    def __init__(self, path, client="cli"):
+    def __init__(self, path, client="cli", content=DEFAULT_CONTENT):
         self.path = Path(path)
         self.client = client
+        self.content = content
+        self.keep_messages = content in ("no_tool_content", "full")
+        self.keep_tools = content == "full"
         self.conversation = self.path.parts[-4]
         self.brain = self.path.parents[3]
         self.database = self.brain.parent / "conversations" / f"{self.conversation}.db"
@@ -146,12 +154,18 @@ class Follower:
         if _starts_turn(row) and self.out.subagent is None:
             self.turn_id = self._id(index)
             origin = "human" if row.get("source") == "USER_EXPLICIT" else "unknown"
-            self.turns.append(_Turn(self.turn_id, origin, start, start, index))
+            prompt = as_json_text(row.get("content")) if self.keep_messages else None
+            self.turns.append(_Turn(self.turn_id, origin, start, start, index, prompt=prompt))
         step = _Step(index, kind, as_text(row.get("status")) or "unknown", start, self.turn_id)
         if kind == "GENERIC":
             # Results follow in the order the model asked for them.
-            step.name = self.waiting.pop(0) if self.waiting else "unknown"
+            name, tool_input = self.waiting.pop(0) if self.waiting else ("unknown", None)
+            step.name = name
             step.caller = self.caller
+            if self.keep_tools:
+                step.tool_input = tool_input
+                parts = [p for p in (as_json_text(row.get("content")), as_json_text(row.get("error"))) if p]
+                step.tool_output = "\n".join(dict.fromkeys(parts)) or None
         elif "output_tokens" in row or kind == "PLANNER_RESPONSE":
             step.model = as_text(row.get("model"))
             step.tokens = Tokens(
@@ -161,10 +175,16 @@ class Follower:
                 # Part of the output, but how much is not written down.
                 reasoning=None,
             )
+            if self.keep_messages and kind == "PLANNER_RESPONSE":
+                step.output = as_json_text(row.get("content"))
         if kind == "PLANNER_RESPONSE":
             calls = row.get("tool_calls")
-            names = [as_text(as_dict(c).get("name")) or "unknown" for c in calls] if isinstance(calls, list) else []
-            self.caller, self.waiting, step.asked = index, names, len(names)
+            queued = []
+            for call in calls if isinstance(calls, list) else []:
+                call = as_dict(call)
+                raw = call.get("args") if "args" in call else call.get("arguments")
+                queued.append((as_text(call.get("name")) or "unknown", as_json_text(raw) if self.keep_tools else None))
+            self.caller, self.waiting, step.asked = index, queued, len(queued)
         self.steps[index] = step
 
     def _read_times(self):
@@ -225,13 +245,14 @@ class Follower:
                     start_ns=start, end_ns=start if end is None else end, complete=end is not None,
                     error=step.status == "ERROR", stop_reason=None, tokens=step.tokens, cost_nano_usd=cost, client=self.client,
                     subagent_id=helper.id if helper else None, subagent_name=helper.name if helper else None,
-                    parent_tool_id=helper.parent_tool_id if helper else None,
+                    parent_tool_id=helper.parent_tool_id if helper else None, output=step.output,
                 ))
             elif step.kind == "GENERIC":
                 out.tool_calls.append(ToolCall(
                     **common, turn_id=step.turn_id, id=self._id(step.index),
                     model_call_id=None if step.caller is None else self._id(step.caller),
                     name=step.name, start_ns=start, end_ns=end, error=step.status == "ERROR",
+                    input=step.tool_input, output=step.tool_output,
                 ))
         for number, turn in enumerate(self.turns):
             step, first = last.get(turn.id), self.steps.get(turn.index)
@@ -248,7 +269,7 @@ class Follower:
                 turn.start_ns = first.exact[0]
             turn.end_ns = max(turn.end_ns, turn.start_ns, ends.get(turn.id, 0))
             out.turns.append(Turn(**common, id=turn.id, origin=turn.origin, start_ns=turn.start_ns,
-                                  end_ns=turn.end_ns, outcome=turn.outcome, client=self.client))
+                                  end_ns=turn.end_ns, outcome=turn.outcome, client=self.client, prompt=turn.prompt))
         return out
 
     def forget(self, events):
@@ -293,11 +314,11 @@ class Antigravity:
         stat = path.stat()
         return stat.st_size, stat.st_mtime_ns
 
-    def follow(self, path):
-        return Follower(path, self.client)
+    def follow(self, path, content=DEFAULT_CONTENT):
+        return Follower(path, self.client, content=content)
 
-    def read(self, path):
-        return self.follow(path).update()
+    def read(self, path, content="full"):
+        return self.follow(path, content=content).update()
 
     def originals(self, transcripts):
         return [(t, t) for t in transcripts]

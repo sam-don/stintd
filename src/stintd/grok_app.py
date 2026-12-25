@@ -14,8 +14,8 @@ import sqlite3
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from stintd.events import ModelCall, ToolCall, Turn
-from stintd.transcript import Transcript, as_count, as_dict, as_text, parse_time, read_only
+from stintd.events import DEFAULT_CONTENT, ModelCall, ToolCall, Turn
+from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 
 AGENT, CLIENT = "grok", "app"
 NAME = "state.vscdb"
@@ -34,6 +34,8 @@ class _Turn:
     end_ns: int
     outcome: str | None = None
     replies: int = 0
+    prompt: str | None = None
+    outputs: list = field(default_factory=list)
     tools: list = field(default_factory=list)
     # The tool that waits for the user, as (name, start).
     waits: tuple | None = None
@@ -43,6 +45,7 @@ class _Turn:
 class _Session:
     parent: str | None = None
     kind: str | None = None
+    title: str | None = None
     # What was read last time, or None when it can still change without notice.
     seen: int | None = None
     turns: list = field(default_factory=list)
@@ -89,7 +92,7 @@ def _start(header, message):
         header.get("createdAt") or message.get("createdAt"))
 
 
-def _tool(session, turn, header, message, tool):
+def _tool(session, turn, header, message, tool, keep_tools=False):
     more = as_dict(tool.get("additionalData"))
     status, start = as_text(more.get("status")), _start(header, message)
     name = as_text(tool.get("name")) or "unknown"
@@ -100,11 +103,16 @@ def _tool(session, turn, header, message, tool):
     if status == "pending":
         turn.waits = name, start
     turn.end_ns = max(turn.end_ns, start, end)
+    tool_input = tool_output = None
+    if keep_tools:
+        raw_in = tool.get("params") if tool.get("params") is not None else tool.get("rawArgs")
+        tool_input = as_json_text(raw_in)
+        tool_output = as_json_text(tool.get("result"))
     turn.tools.append((header["bubbleId"], name, start, max(start, end) if end else None,
-                       "error" in (tool.get("status"), status)))
+                       "error" in (tool.get("status"), status), tool_input, tool_output))
 
 
-def read_turns(db, session_id, session, about, headers, copied=()):
+def read_turns(db, session_id, session, about, headers, copied=(), keep_messages=False, keep_tools=False):
     """The turns of a session, except those already saved."""
     turns, turn, ended_ns, asked = [], None, 0, False
     usual = as_text(as_dict(about.get("modelConfig")).get("modelName"))
@@ -139,7 +147,8 @@ def read_turns(db, session_id, session, about, headers, copied=()):
         start = _start(header, message)
         if asks:
             model = as_text(as_dict(message.get("modelInfo")).get("modelName")) or usual
-            turn = _Turn(message_id, model, start, start)
+            prompt = clip(as_text(message.get("text"))) if keep_messages else None
+            turn = _Turn(message_id, model, start, start, prompt=prompt)
             turns.append(turn)
             continue
         turn.replies += 1
@@ -147,7 +156,9 @@ def read_turns(db, session_id, session, about, headers, copied=()):
         tool = as_dict(message.get("toolFormerData"))
         if tool.get("name"):
             asked = asked or tool["name"] == QUESTION
-            _tool(session, turn, header, message, tool)
+            _tool(session, turn, header, message, tool, keep_tools=keep_tools)
+        elif keep_messages and (reply_text := clip(as_text(message.get("text")))):
+            turn.outputs.append(reply_text)
         took = as_count(message.get("turnDurationMs"))
         if took:
             ended_ns = turn.start_ns + took * MILLISECOND
@@ -156,13 +167,16 @@ def read_turns(db, session_id, session, about, headers, copied=()):
 
 
 class Follower:
-    """Reads the sessions that changed, without their prompts, replies, or tool data."""
+    """Reads the sessions that changed, keeping only the content allowed by `content`."""
 
     # It holds little, and starting again means reading every session.
     keep = True
 
-    def __init__(self, path):
+    def __init__(self, path, content=DEFAULT_CONTENT):
         self.path = Path(path)
+        self.content = content
+        self.keep_messages = content in ("no_tool_content", "full")
+        self.keep_tools = content == "full"
         self.sessions = {}
 
     def update(self):
@@ -180,7 +194,11 @@ class Follower:
                     helper = as_dict(about.get("subagentInfo"))
                     session.parent = as_text(helper.get("parentComposerId"))
                     session.kind = as_text(helper.get("subagentTypeName"))
-                    session.turns = read_turns(db, session_id, session, about, headers, copied)
+                    session.title = as_text(about.get("name")) if self.keep_messages else None
+                    session.turns = read_turns(
+                        db, session_id, session, about, headers, copied,
+                        keep_messages=self.keep_messages, keep_tools=self.keep_tools,
+                    )
                     unfinished = any(t.outcome is None for t in session.turns)
                     session.seen = None if unfinished else marker
         except sqlite3.Error as error:
@@ -216,17 +234,19 @@ class Follower:
             done = turn.outcome is not None
             if not session.parent:
                 out.turns.append(Turn(**common, id=turn.id, origin="human", start_ns=turn.start_ns,
-                                      end_ns=turn.end_ns, outcome=turn.outcome, client=CLIENT))
+                                      end_ns=turn.end_ns, outcome=turn.outcome, client=CLIENT,
+                                      title=session.title, prompt=turn.prompt))
             if turn.replies:
                 out.model_calls.append(ModelCall(
                     **common, turn_id=turn_id, id=turn.id, model=turn.model, start_ns=turn.start_ns, end_ns=turn.end_ns,
                     complete=done and (link is not None or not session.parent), error=False, stop_reason=None,
-                    tokens=None, client=CLIENT, **helper,
+                    tokens=None, client=CLIENT, output="\n\n".join(turn.outputs) or None, **helper,
                 ))
-            for tool_id, name, start, end, error in turn.tools:
+            for tool_id, name, start, end, error, tool_input, tool_output in turn.tools:
                 out.tool_calls.append(ToolCall(
                     **common, turn_id=turn_id, id=tool_id, model_call_id=None, name=name, start_ns=start,
                     end_ns=turn.end_ns if end is None and done else end, error=error,
+                    input=tool_input, output=tool_output,
                 ))
 
     def forget(self, events):
@@ -274,10 +294,11 @@ class GrokApp:
             size, newest = size + stat.st_size, max(newest, stat.st_mtime_ns)
         return size, newest
 
-    follow = staticmethod(Follower)
+    def follow(self, path, content=DEFAULT_CONTENT):
+        return Follower(path, content=content)
 
-    def read(self, path):
-        return Follower(path).update()
+    def read(self, path, content="full"):
+        return Follower(path, content=content).update()
 
     def originals(self, transcripts):
         return [(t, t) for t in transcripts]

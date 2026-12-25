@@ -11,9 +11,9 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from stintd.events import ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
 from stintd.pricing import cost_nano_usd
-from stintd.transcript import Subagent, Tail, Transcript, parse_time
+from stintd.transcript import Subagent, Tail, Transcript, clip, compact_json, parse_time
 from stintd.transcript import as_count as _count, as_dict as _dict, as_text as _text
 
 AGENT = "claude"
@@ -111,12 +111,16 @@ def _tokens(usage):
 class _Parser:
     """Takes rows one at a time. snapshot() can be called at any point."""
 
-    def __init__(self, session_id, subagent, client=None, keep_content=True):
+    def __init__(self, session_id, subagent, client=None, content="full"):
         self.out = Transcript(session_id, subagent)
-        self.keep_content = keep_content
+        self.keep_messages = content in ("no_tool_content", "full")
+        self.keep_tools = content == "full"
         # Fixed when the folder tells, or whatever the newest row says.
         self.fixed_client = client
         self.client = client
+        self.custom_title = None
+        self.ai_title = None
+        self.summary = None
         self.number = 0
         self.turns = []
         self.calls = {}
@@ -159,6 +163,18 @@ class _Parser:
                 return
         elif row.get("isSidechain") is True:
             return
+        if kind == "custom-title":
+            if self.keep_messages:
+                self.custom_title = _text(row.get("customTitle")) or _text(row.get("title")) or self.custom_title
+            return
+        if kind == "ai-title":
+            if self.keep_messages:
+                self.ai_title = _text(row.get("aiTitle")) or _text(row.get("title")) or self.ai_title
+            return
+        if kind == "summary":
+            if self.keep_messages:
+                self.summary = _text(row.get("summary")) or self.summary
+            return
         if row.get("isCompactSummary") is True:
             # It looks like a new prompt, but the same turn goes on, and its time is older.
             return
@@ -182,7 +198,7 @@ class _Parser:
                 self.results[tool_id] = (
                     self.now,
                     block.get("is_error") is True,
-                    _joined_text(block.get("content")) if self.keep_content else None,
+                    clip(_joined_text(block.get("content"))) or "" if self.keep_tools else None,
                 )
         self.request_ns = self.now
         prompt = "\n".join(
@@ -201,7 +217,7 @@ class _Parser:
             if self.turns:
                 self.turns[-1].finished = True
             self.turns.append(
-                _Turn(self.turn_id, origin, self.now, self.now, prompt if self.keep_content else "", self.client)
+                _Turn(self.turn_id, origin, self.now, self.now, (clip(prompt) or "") if self.keep_messages else "", self.client)
             )
 
     def starts_turn(self, row, prompt):
@@ -243,14 +259,13 @@ class _Parser:
         _read_usage(call, _dict(message.get("usage")))
         for block in _blocks(message.get("content")):
             if block.get("type") == "text" and _text(block.get("text")):
-                if self.keep_content and block["text"] not in call.texts:
-                    call.texts.append(block["text"])
+                text = clip(block["text"]) if self.keep_messages else None
+                if text and text not in call.texts:
+                    call.texts.append(text)
             elif block.get("type") == "tool_use" and _text(block.get("id")):
                 arguments = None
-                if self.keep_content:
-                    arguments = json.dumps(
-                        block.get("input"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-                    )
+                if self.keep_tools:
+                    arguments = compact_json(block.get("input"))
                 call.tools.setdefault(block["id"], (_text(block.get("name")) or "unknown", arguments, self.now))
 
     def snapshot(self):
@@ -345,13 +360,14 @@ class _Parser:
             end_ns=max(turn.end_ns, last_ns),
             outcome=outcome,
             client=turn.client,
+            title=(self.custom_title or self.ai_title or self.summary) if self.keep_messages else None,
             prompt=turn.prompt or None,
         )
 
 
-def parse(lines, session_id, subagent=None, client=None):
+def parse(lines, session_id, subagent=None, client=None, content="full"):
     """Parse transcript lines, given as text or bytes."""
-    parser = _Parser(session_id, subagent, client)
+    parser = _Parser(session_id, subagent, client, content=content)
     for line in lines:
         parser.line(line)
     return parser.snapshot()
@@ -379,25 +395,26 @@ def _identity(path):
     return path.stem, None, client
 
 
-def read(path):
+def read(path, content="full"):
     """Parse one whole transcript file."""
     path = Path(path)
     with path.open("rb") as handle:
-        return parse(handle, *_identity(path))
+        return parse(handle, *_identity(path), content=content)
 
 
 class Follower:
-    """Reads a transcript as it grows, without its prompts, replies, or tool data."""
+    """Reads a transcript as it grows, keeping only the content allowed by `content`."""
 
     keep = False
 
-    def __init__(self, path):
+    def __init__(self, path, content=DEFAULT_CONTENT):
         self.path = Path(path)
+        self.content = content
         self.tail = Tail(path)
         self._restart()
 
     def _restart(self):
-        self.parser = _Parser(*_identity(self.path), keep_content=False)
+        self.parser = _Parser(*_identity(self.path), content=self.content)
 
     def update(self):
         """Read complete new lines and return the transcript so far."""

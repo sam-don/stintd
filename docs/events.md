@@ -11,8 +11,8 @@ An implementation is correct when it turns `tests/fixtures/claude` into
 
 - Times are whole nanoseconds since 1970. Costs are whole nano-dollars.
 - `null` means not known. It is never replaced by zero or a guess.
-- Fields marked *content* are `null` unless content was asked for.
-- Prompts, replies, and tool data are read from Claude Code only.
+- Fields marked *content* are `null` unless content was asked for. Only about the first
+  20,000 characters of each text are kept, and JSON that is cut stays valid.
 - Each turn and model call appears once, even when a forked session or a subagent
   starts with a copy of another transcript.
 
@@ -27,6 +27,7 @@ One request and everything done in response.
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
 | `client` | The program it ran in, such as `cli`, `claude-desktop`, or `cowork`, or `null` |
+| `title` | Session title when the agent records one, *content* |
 | `prompt` | *Content* |
 
 Task notices, conversation summaries, and reminders added by the program are not
@@ -72,6 +73,8 @@ agent does not say.
 | `reasoning` | Yes | `null` | Yes | Not recorded | Yes |
 | Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` |
 | Subagents | Yes | Yes | Not recognised yet | Yes | Yes |
+| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes |
+| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes |
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.

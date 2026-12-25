@@ -9,7 +9,8 @@ it.
   record that separately.
 - While a tool runs, the model call that started it does not count as **Model**. A
   subagent's model calls do.
-- It shows no prompts, replies or tool data, because stintd does not send them.
+- It shows titles, prompts, replies and tool data only if you let stintd send them. If they are
+  cut short, raise [Tempo's limit](../README.md).
 - A turn shows up when it has ended.
 
 ## Use it

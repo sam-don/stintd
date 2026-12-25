@@ -1,5 +1,10 @@
 server: {http_listen_port: 3200}
-distributor: {receivers: {otlp: {protocols: {http: {endpoint: "0.0.0.0:4318"}}}}}
+distributor:
+  receivers: {otlp: {protocols: {http: {endpoint: "0.0.0.0:4318"}}}}
+  # Only matters if you turn on content. The default cuts prompts and replies at 2 KB.
+  max_attribute_bytes: 131072
+# By default Tempo refuses what is over 5 MB in one turn, which tool results can reach.
+overrides: {defaults: {global: {max_bytes_per_trace: 67108864}}}
 storage:
   trace:
     backend: local

@@ -9,10 +9,10 @@ A source has:
 - `source_of(path)`: which session a changed file belongs to, or None
 - `find()`: every session
 - `stat(path)`: (size, time) of a session, which change when it does
-- `follow(path)`: an object with `update()`, which returns the transcript so far,
-  `forget(events)`, called when events are saved, and `keep`, whether to hold on to it
-  when the session is quiet
-- `read(path)`: a whole session, once
+- `follow(path, content="metadata_only")`: an object with `update()`, which returns
+  the transcript so far, `forget(events)`, called when events are saved, and `keep`,
+  whether to hold on to it when the session is quiet
+- `read(path, content="full")`: a whole session, once
 - `originals(transcripts)`: (as read, without copies) pairs
 """
 
