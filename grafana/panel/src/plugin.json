@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.json",
+  "type": "panel",
+  "name": "Agent timeline",
+  "id": "samdon-agenttimeline-panel",
+  "info": {
+    "description": "One session of a coding agent, turn by turn, and where the time went",
+    "keywords": ["agent", "tempo", "timeline", "traces"],
+    "author": { "name": "Sam Don" },
+    "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
+    "version": "0.1.0",
+    "updated": "2026-12-25"
+  },
+  "dependencies": { "grafanaDependency": ">=13.1.0", "plugins": [] }
+}

@@ -2,7 +2,8 @@
   "uid": "stintd-session",
   "title": "stintd: Session",
   "tags": [
-    "stintd"
+    "stintd",
+    "stintd-session"
   ],
   "schemaVersion": 41,
   "editable": true,
@@ -48,19 +49,28 @@
       "title": "Overview",
       "url": "/d/stintd-overview",
       "keepTime": true,
-      "includeVars": true
+      "includeVars": false
     },
     {
       "type": "link",
       "title": "Models and cost",
       "url": "/d/stintd-models",
       "keepTime": true,
-      "includeVars": true
+      "includeVars": false
     },
     {
       "type": "link",
       "title": "Tools and speed",
       "url": "/d/stintd-tools",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "type": "dashboards",
+      "tags": [
+        "stintd-session"
+      ],
+      "asDropdown": false,
       "keepTime": true,
       "includeVars": true
     }

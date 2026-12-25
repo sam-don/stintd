@@ -6,6 +6,7 @@
 | Models and cost | Usage by model and by client, and the models without a known price |
 | Tools and speed | The most used, failing and slowest tools, and how long calls and turns take |
 | Session | One session: its cost, tools and turns, and the trace of a turn |
+| Timeline | One session, turn by turn, and where the time went. Needs the [panel](panel) |
 
 The [Compose example](../examples/compose) has them set up. To use them in your own
 Grafana, import the files in `dashboards/` and choose your Prometheus and Tempo at the top
