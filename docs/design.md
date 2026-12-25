@@ -1,7 +1,9 @@
 # Design
 
-Claude Code's session state, the [events](events.md) of each agent, and the service
-that sends them exist so far. The rest is the plan.
+Live session state, the [events](events.md) of each agent, the service with its
+Unix socket, optional masked content, and the Grafana dashboards exist so far.
+Incoming OTLP telemetry, the settings app, price overrides, and project-path
+options are planned.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -87,7 +89,7 @@ stintd_turns_total{agent, client, host, origin, outcome}
 `client` is left out when the agent does not say.
 A model with no known price has no cost series, rather than a zero one. The session id
 is not a label, because it would grow without limit. Cost is worked
-out once, from one price file that users can override.
+out once, from one price file (user overrides are planned).
 
 ## Live state
 
@@ -144,14 +146,16 @@ client connects and reads. Each message is one line of JSON:
 
 | Mode | What leaves the machine |
 |---|---|
-| `metadata_only` (default) | Agent, model, tokens, cost, times, and tool names |
+| `metadata_only` (default) | Agent, model, tokens, cost, times, tool names, ids, and this computer's name |
 | `no_tool_content` | Also session titles, prompts, and replies |
 | `full` | Also tool inputs and results |
 
 - Secrets are masked in every mode, but masking is never perfect.
 - A stricter mode also applies to traces already waiting to be sent.
-- Project paths can be sent in full, as the last folder name, or not at all.
-- No product telemetry. Incoming telemetry is accepted from this machine only.
+- The project path is not sent by itself yet. Choosing the full path, the folder name, or
+  nothing is planned. Prompts, replies, and tool data can still contain paths.
+- No product telemetry. Incoming telemetry, once it is built, will be accepted from this
+  machine only.
 - Passwords and tokens are kept in their own file that only the user can read. They are
   never logged or accepted as a command argument, and are sent only to the server they
   were saved for. Redirects are not followed.

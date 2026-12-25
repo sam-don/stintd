@@ -15,9 +15,24 @@ classifiers = [
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
 ]
+keywords = [
+  "opentelemetry",
+  "otlp",
+  "grafana",
+  "prometheus",
+  "tempo",
+  "coding-agents",
+  "claude",
+  "observability",
+]
 # The daemon has no runtime dependencies. See docs/decisions/0002.
 dependencies = []
 dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/sam-don/stintd"
+Repository = "https://github.com/sam-don/stintd"
+Issues = "https://github.com/sam-don/stintd/issues"
 
 [project.scripts]
 stintd = "stintd.cli:main"

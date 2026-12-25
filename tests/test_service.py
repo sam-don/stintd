@@ -329,6 +329,27 @@ class Systemd(unittest.TestCase):
         with self.assertRaises(ValueError):
             systemd.unit_text("/a\nExecStart=/evil", {})
 
+    def test_refuses_ephemeral_runner_paths(self):
+        for path in (
+            "/home/me/.cache/uv/archive-v0/abc/bin/stintd",
+            "/home/me/.cache/uv/environments-v2/stintd-123/bin/stintd",
+            "/home/me/.local/share/pipx/.cache/abc/bin/stintd",
+            "/data/cache/archive-v0/abc/bin/stintd",
+            "/tmp/stintd-venv/bin/stintd",
+            "/var/tmp/stintd-venv/bin/stintd",
+            "/elsewhere/stintd-venv/bin/stintd",
+        ):
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                with mock.patch("tempfile.gettempdir", return_value="/elsewhere"):
+                    systemd.resolve_program(path)
+        for path in (
+            "/home/me/.local/bin/stintd",
+            "/home/me/.local/share/uv/tools/stintd/bin/stintd",
+            "/home/me/.local/share/pipx/venvs/stintd/bin/stintd",
+        ):
+            with self.subTest(path=path), mock.patch("tempfile.gettempdir", return_value="/elsewhere"):
+                self.assertEqual(systemd.resolve_program(path), Path(path))
+
 
 if __name__ == "__main__":
     unittest.main()
