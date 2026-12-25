@@ -11,9 +11,9 @@ import sqlite3
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from stintd.events import ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
 from stintd.pricing import cost_nano_usd
-from stintd.transcript import Subagent, Transcript, as_count, as_dict, as_text, read_only
+from stintd.transcript import Subagent, Transcript, as_count, as_dict, as_json_text, as_text, clip, read_only
 
 AGENT = "opencode"
 NAME = "opencode.db"
@@ -31,6 +31,7 @@ class _Turn:
     end_ns: int
     human: bool = False
     outcome: str | None = None
+    prompts: list = field(default_factory=list)
     calls: list = field(default_factory=list)
     tools: list = field(default_factory=list)
     last_finish: str | None = None
@@ -84,14 +85,25 @@ def _load(data):
         return {}
 
 
+def _text_parts(value):
+    if isinstance(value, str):
+        return [clip(value)] if value else []
+    if not isinstance(value, list):
+        return []
+    return [clip(p["text"]) for p in (as_dict(item) for item in value) if p.get("type") == "text" and as_text(p.get("text"))]
+
+
 class Follower:
-    """Reads the sessions that changed, without their prompts, replies, or tool data."""
+    """Reads the sessions that changed, keeping only the content allowed by `content`."""
 
     # It holds little, and starting again means reading every session.
     keep = True
 
-    def __init__(self, path):
+    def __init__(self, path, content=DEFAULT_CONTENT):
         self.path = Path(path)
+        self.content = content
+        self.keep_messages = content in ("no_tool_content", "full")
+        self.keep_tools = content == "full"
         self.sessions = {}
         self.links = {}
 
@@ -103,11 +115,16 @@ class Follower:
                 if not {"session_v2", "session_message", "event_sequence"} <= tables:
                     raise ValueError(f"cannot read {self.path}: stintd needs OpenCode 2")
                 self.has_parts = "session_part" in tables
+                columns = {row[1] for row in db.execute("PRAGMA table_info(session_v2)")}
+                title_col = "s.title" if "title" in columns and self.keep_messages else "NULL"
                 rows = db.execute(
-                    "SELECT s.id, s.parent_id, s.fork_session_id, s.agent, s.time_updated, e.seq "
+                    f"SELECT s.id, s.parent_id, s.fork_session_id, s.agent, {title_col}, s.time_updated, e.seq "
                     "FROM session_v2 s LEFT JOIN event_sequence e ON e.aggregate_id = s.id ORDER BY s.id"
                 ).fetchall()
-                self.about = {row[0]: row[1:4] for row in rows}
+                self.about = {
+                    row[0]: (row[1], row[2], row[3], as_text(row[4]) if self.keep_messages else None)
+                    for row in rows
+                }
                 self.sessions = {i: self.sessions.get(i, _Session()) for i in self.about}
                 for session_id, *_, updated, sequence in rows:
                     session = self.sessions[session_id]
@@ -123,14 +140,15 @@ class Follower:
 
     def _read(self, db, session_id, session):
         """The turns in rows that are not saved yet."""
-        tools = {}
+        tools, texts = {}, {}
         if self.has_parts:
-            for message, data in db.execute(
-                "SELECT p.message_id, p.data FROM session_part p JOIN session_message m ON m.id = p.message_id "
-                "WHERE p.session_id = ? AND p.type = 'tool' AND m.seq > ? ORDER BY p.message_id, p.ordinal",
+            kinds = "('tool', 'text')" if self.keep_messages else "('tool')"
+            for message, kind, data in db.execute(
+                f"SELECT p.message_id, p.type, p.data FROM session_part p JOIN session_message m ON m.id = p.message_id "
+                f"WHERE p.session_id = ? AND p.type IN {kinds} AND m.seq > ? ORDER BY p.message_id, p.ordinal",
                 (session_id, session.after),
             ):
-                tools.setdefault(message, []).append(data)
+                (tools if kind == "tool" else texts).setdefault(message, []).append(data)
         turns, turn, last = [], None, session.after
         for row_id, kind, seq, created, updated, data in db.execute(
             "SELECT id, type, seq, time_created, time_updated, data FROM session_message "
@@ -156,16 +174,22 @@ class Follower:
             if turn is None:
                 turn = _Turn(row_id, created, created)
                 turns.append(turn)
-            turn.human = turn.human or kind == "user"
+            if kind == "user":
+                turn.human = True
+                if self.keep_messages:
+                    prompt = clip(as_text(row.get("text"))) or "\n".join(_text_parts(row.get("content")))
+                    if prompt:
+                        turn.prompts.append(prompt)
             if kind == "assistant":
-                self._assistant(session_id, turn, row_id, created, row, tools.get(row_id, []))
+                self._assistant(session_id, turn, row_id, created, row, tools.get(row_id, []), texts.get(row_id, []))
             elif kind == "compaction" and row.get("status") in ("completed", "failed"):
-                self._call(session_id, turn, row_id, created, max(created, updated), row, row["status"] == "failed", True)
+                summary = clip(as_text(row.get("summary"))) if self.keep_messages else None
+                self._call(session_id, turn, row_id, created, max(created, updated), row, row["status"] == "failed", True, summary)
         if turn and turn.last_finish == "stop" and not session.marks:
             turn.outcome = "completed"
         return turns
 
-    def _call(self, session_id, turn, row_id, start, end, row, failed, complete):
+    def _call(self, session_id, turn, row_id, start, end, row, failed, complete, output=None):
         model, tokens = as_dict(row.get("model")), _tokens(row.get("tokens"))
         name = as_text(model.get("id"))
         turn.end_ns = max(turn.end_ns, end)
@@ -173,14 +197,22 @@ class Follower:
             agent=AGENT, session_id=session_id, turn_id=turn.id, id=row_id, model=name, start_ns=start, end_ns=end,
             complete=complete, error=failed, stop_reason=as_text(row.get("finish")), tokens=tokens,
             cost_nano_usd=_cost(name, tokens, row.get("cost"), start), provider=as_text(model.get("providerID")),
+            output=output,
         ))
 
-    def _assistant(self, session_id, turn, row_id, created, row, parts):
+    def _assistant(self, session_id, turn, row_id, created, row, parts, text_parts):
         times = as_dict(row.get("time"))
         done = as_count(times.get("completed")) * MILLISECOND
         end = max(created, as_count(times.get("streamed")) * MILLISECOND or done)
         turn.last_finish = as_text(row.get("finish")) if done else None
-        self._call(session_id, turn, row_id, created, end, row, bool(as_dict(row.get("error"))), bool(done))
+        output = None
+        if self.keep_messages:
+            chunks = _text_parts(row.get("content"))
+            for part in text_parts:
+                if text := clip(as_text(_load(part).get("text"))):
+                    chunks.append(text)
+            output = "\n\n".join(chunks) or None
+        self._call(session_id, turn, row_id, created, end, row, bool(as_dict(row.get("error"))), bool(done), output)
         content = row.get("content")
         # Before OpenCode kept tools in a table of their own, they were in the row.
         found = [as_dict(p) for p in content] if isinstance(content, list) else []
@@ -189,12 +221,21 @@ class Follower:
             start = (as_count(times.get("ran")) or as_count(times.get("created"))) * MILLISECOND or created
             finished = as_count(times.get("completed")) * MILLISECOND
             turn.end_ns = max(turn.end_ns, start, finished)
+            tool_input = tool_output = None
+            if self.keep_tools:
+                tool_input = as_json_text(state.get("input"))
+                # What the model saw, as text parts. Images are left out.
+                tool_output = "\n".join(_text_parts(state.get("content"))) or as_json_text(state.get("output"))
+                if tool_output is None and state.get("status") == "error":
+                    error = state.get("error")
+                    tool_output = clip(as_text(as_dict(error).get("message"))) or as_json_text(error)
             turn.tools.append(ToolCall(
                 agent=AGENT, session_id=session_id, turn_id=turn.id,
                 # Some models number their calls from the start in every reply.
                 id=f"{row_id}/{as_text(tool.get('id')) or number}", model_call_id=row_id,
                 name=as_text(tool.get("name")) or "unknown", start_ns=start,
                 end_ns=max(start, finished) if finished else None, error=state.get("status") == "error",
+                input=tool_input, output=tool_output,
             ))
 
     def _link(self, db, session_id, depth=0):
@@ -226,13 +267,14 @@ class Follower:
         return self.links[session_id]
 
     def _add(self, out, db, session_id, turns):
-        parent, _, agent = self.about[session_id]
+        parent, _, agent, title = self.about[session_id]
         if parent is None:
             for turn in turns:
                 if turn.human or turn.calls:
                     out.turns.append(Turn(
                         agent=AGENT, session_id=session_id, id=turn.id, origin="human" if turn.human else "system",
                         start_ns=turn.start_ns, end_ns=turn.end_ns, outcome=turn.outcome,
+                        title=title, prompt="\n\n".join(turn.prompts) or None,
                     ))
                 out.model_calls += turn.calls
                 out.tool_calls += turn.tools
@@ -301,10 +343,11 @@ class OpenCode:
             size, newest = size + stat.st_size, max(newest, stat.st_mtime_ns)
         return size, newest
 
-    follow = staticmethod(Follower)
+    def follow(self, path, content=DEFAULT_CONTENT):
+        return Follower(path, content=content)
 
-    def read(self, path):
-        return Follower(path).update()
+    def read(self, path, content="full"):
+        return Follower(path, content=content).update()
 
     def originals(self, transcripts):
         return [(t, t) for t in transcripts]

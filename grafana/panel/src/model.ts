@@ -15,6 +15,11 @@ export interface Step {
   failed: boolean;
   outputTokens?: number;
   cost?: number;
+  /** Reply text for a model call, when content was sent. */
+  output?: string;
+  /** Tool arguments and result, when full content was sent. */
+  input?: string;
+  result?: string;
 }
 
 export interface Part {
@@ -30,6 +35,7 @@ export interface TurnInfo {
   end: number;
   origin?: string;
   outcome?: string;
+  title?: string;
 }
 
 export interface TurnDetail {
@@ -44,6 +50,8 @@ export interface TurnDetail {
   cost?: number;
   /** Some calls had no known price, so the cost is too low. */
   costIsPartial: boolean;
+  title?: string;
+  prompt?: string;
 }
 
 export interface FrameLike {
@@ -101,10 +109,50 @@ export function readTurns(frames: FrameLike[]): TurnInfo[] {
         traceId, start, end,
         origin: text('stintd.turn.origin', row),
         outcome: text('stintd.turn.outcome', row),
+        title: text('stintd.session.title', row),
       });
     }
   }
   return [...turns.values()].sort((a, b) => a.start - b.start);
+}
+
+/** Extract plain text from an OTel GenAI messages JSON string. */
+export function readMessagesText(raw?: Value): string | undefined {
+  if (typeof raw !== 'string' || !raw) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const texts: string[] = [];
+      for (const message of parsed) {
+        const parts = message && typeof message === 'object' ? (message as { parts?: unknown }).parts : undefined;
+        if (!Array.isArray(parts)) {
+          continue;
+        }
+        for (const part of parts) {
+          if (part && typeof part === 'object') {
+            const p = part as { type?: unknown; content?: unknown; text?: unknown };
+            if (p.type === 'text' && typeof p.content === 'string' && p.content) {
+              texts.push(p.content);
+            } else if (p.type === 'text' && typeof p.text === 'string' && p.text) {
+              texts.push(p.text);
+            }
+          }
+        }
+      }
+      return texts.length ? texts.join('\n\n') : undefined;
+    }
+  } catch {
+    // Tempo cuts long values, so show the text up to there.
+    const texts = [...raw.matchAll(/"type":"text","content":"((?:[^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])*)/g)]
+      .map((found) => JSON.parse(`"${found[1]}"`) as string)
+      .filter(Boolean);
+    if (raw.startsWith('[{"role":') && texts.length) {
+      return `${texts.join('\n\n')}\n… [cut short by Tempo]`;
+    }
+  }
+  return raw;
 }
 
 /** Read the trace of one turn, as Tempo's API returns it. */
@@ -113,19 +161,30 @@ export function readTrace(trace: OtlpTrace, turn: Pick<TurnInfo, 'start' | 'end'
   let cost: number | undefined;
   let outputTokens: number | undefined;
   let costIsPartial = false;
+  let title: string | undefined;
+  let prompt: string | undefined;
   for (const group of trace.batches ?? trace.resourceSpans ?? []) {
     for (const span of (group.scopeSpans ?? []).flatMap((scope) => scope.spans ?? [])) {
       const attributes = new Map<string, Value>(
         (span.attributes ?? []).map(({ key, value }) => [key, Object.values(value ?? {})[0] as Value])
       );
       const operation = attributes.get('gen_ai.operation.name');
+      const text = (key: string) => {
+        const value = attributes.get(key);
+        return typeof value === 'string' && value ? value : undefined;
+      };
+      if (operation === 'invoke_agent') {
+        title ??= text('stintd.session.title');
+        prompt ??= readMessagesText(attributes.get('gen_ai.input.messages'));
+        continue;
+      }
       if (!span.spanId || (operation !== 'chat' && operation !== 'execute_tool')) {
         continue;
       }
       const number = (key: string) => (attributes.has(key) ? Number(attributes.get(key)) : undefined);
       const isModel = operation === 'chat';
       const start = milliseconds(span.startTimeUnixNano);
-      const step = {
+      const step: Step = {
         id: span.spanId,
         parent: span.parentSpanId,
         kind: isModel ? ('model' as const) : ('tool' as const),
@@ -136,6 +195,9 @@ export function readTrace(trace: OtlpTrace, turn: Pick<TurnInfo, 'start' | 'end'
         failed: span.status?.code === 2 || span.status?.code === 'STATUS_CODE_ERROR',
         outputTokens: isModel ? number('gen_ai.usage.output_tokens') : undefined,
         cost: isModel ? number('stintd.cost.usd') : undefined,
+        output: isModel ? readMessagesText(attributes.get('gen_ai.output.messages')) : undefined,
+        input: !isModel ? text('gen_ai.tool.call.arguments') : undefined,
+        result: !isModel ? text('gen_ai.tool.call.result') : undefined,
       };
       // Tempo can hold the same span twice.
       if (steps.has(step.id)) {
@@ -156,7 +218,7 @@ export function readTrace(trace: OtlpTrace, turn: Pick<TurnInfo, 'start' | 'end'
     spent[part.kind] += part.end - part.start;
   }
   return {
-    steps: ordered, parts, spent, cost, outputTokens,
+    steps: ordered, parts, spent, cost, outputTokens, title, prompt,
     costIsPartial: cost !== undefined && costIsPartial,
     modelCalls: ordered.filter((step) => step.kind === 'model').length,
     toolCalls: ordered.filter((step) => step.kind === 'tool').length,
@@ -263,4 +325,52 @@ export function count(value: number): string {
     return String(value);
   }
   return value < 999_500 ? `${(value / 1000).toFixed(value < 9950 ? 1 : 0)}K` : `${(value / 1e6).toFixed(1)}M`;
+}
+
+/** One-line preview with collapsed whitespace. */
+export function snippet(text: string, maxLength = 120): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= maxLength ? flat : `${flat.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+const TOOL_PREVIEW_KEYS = ['command', 'cmd', 'file_path', 'filePath', 'path', 'pattern', 'query', 'url', 'prompt', 'description'];
+
+/** Short hint for a tool's input arguments, for the collapsed step row. */
+export function toolSummary(input?: string): string | undefined {
+  if (!input) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(input);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      for (const key of TOOL_PREVIEW_KEYS) {
+        const value = record[key];
+        if (typeof value === 'string' && value.trim()) {
+          return snippet(value, 80);
+        }
+      }
+      for (const value of Object.values(record)) {
+        if (typeof value === 'string' && value.trim()) {
+          return snippet(value, 80);
+        }
+      }
+    }
+  } catch {
+    // Plain text input.
+  }
+  return snippet(input, 80);
+}
+
+/** Pretty-print JSON objects and arrays; leave other text as it is. */
+export function formatDetail(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      // Truncated or non-JSON text.
+    }
+  }
+  return text;
 }

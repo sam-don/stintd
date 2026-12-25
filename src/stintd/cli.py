@@ -11,12 +11,12 @@ from dataclasses import asdict, astuple
 from pathlib import PurePath
 
 from stintd import __version__
-from stintd.events import Tokens, to_json, without_content
+from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
 from stintd import doctor, live, service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import all_sources, source_for
-from stintd.settings import SIGNALS, Settings, basic
+from stintd.settings import SIGNALS, Settings, basic, check_content
 from stintd.sync import state_dir, sync
 
 
@@ -61,12 +61,12 @@ def show_status(args):
     return 1 if problems else 0
 
 
-def read_transcripts(source, paths):
+def read_transcripts(source, paths, content="full"):
     """Return the transcripts, and whether every one could be read."""
     transcripts, all_read = [], True
     for path in paths:
         try:
-            transcripts.append(source.read(path))
+            transcripts.append(source.read(path, content=content))
         except (OSError, ValueError) as error:
             reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
             print(f"stintd: {printable(reason)}", file=sys.stderr)
@@ -80,8 +80,9 @@ def show_events(args):
         source, path = source_for(name)
         groups.setdefault(source.agent, (source, []))[1].append(path)
     complete = True
+    mode = "full" if args.content else DEFAULT_CONTENT
     for source, paths in groups.values():
-        transcripts, all_read = read_transcripts(source, paths)
+        transcripts, all_read = read_transcripts(source, paths, content=mode)
         complete = complete and all_read
         for transcript in transcripts:
             for event in transcript.events():
@@ -106,7 +107,7 @@ def usage_by_model(transcripts):
 def show_usage(args):
     found, complete = {}, True
     for source in all_sources():
-        transcripts, all_read = read_transcripts(source, source.find())
+        transcripts, all_read = read_transcripts(source, source.find(), content=DEFAULT_CONTENT)
         complete = complete and all_read
         found.setdefault(source.agent, []).extend(transcripts)
     unknown = sum(c.tokens is None for transcripts in found.values() for t in transcripts for c in t.model_calls)
@@ -147,7 +148,7 @@ def run_sync(args):
     if not (traces or metrics):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
-    new, waiting, problems = sync(all_sources(), traces, metrics)
+    new, waiting, problems = sync(all_sources(), traces, metrics, content=settings.content())
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
@@ -171,16 +172,33 @@ def show_config(args):
         backend = settings.backend(signal)
         password = "  (with a password)" if backend and backend.authorization else ""
         print(f"{signal}-url  {backend.url if backend else 'not set'}{password}")
+    print(f"content      {settings.content()}")
     return 0
 
 
 def set_config(args):
-    settings, signal = Settings(), args.name.removesuffix("-url")
+    settings = Settings()
+    if args.name == "content":
+        mode = check_content(args.value) if args.value is not None else None
+        settings.set_content(mode)
+        if mode and mode != DEFAULT_CONTENT:
+            destination = settings.url("traces")
+            where = destination or "the traces address once you set it"
+            print(f"Content ({mode}) will be sent to {where}. Secrets are masked, but masking is never perfect.",
+                  file=sys.stderr)
+        return 0
+    signal = args.name.removesuffix("-url")
     before = settings.backend(signal)
-    settings.set_url(signal, args.url)
+    url = check_url(args.value) if args.value is not None else None
+    settings.set_url(signal, url)
     after = settings.backend(signal)
     if before and before.authorization and not (after and after.authorization):
         print(f"The saved password is for another server. Run `stintd config login {signal}`.", file=sys.stderr)
+    if signal == "traces" and url is not None:
+        mode = settings.content()
+        if mode != DEFAULT_CONTENT:
+            print(f"Content ({mode}) will be sent to {url}. Secrets are masked, but masking is never perfect.",
+                  file=sys.stderr)
     return 0
 
 
@@ -226,9 +244,9 @@ def main(argv=None):
     usage.set_defaults(run=show_usage)
     events = commands.add_parser("events", help="print the events in transcripts, one per line")
     events.add_argument("files", nargs="+", help="transcript files, Grok session folders, or an OpenCode database")
-    events.add_argument("--content", action="store_true", help="include prompts, replies, and tool data (Claude Code only)")
+    events.add_argument("--content", action="store_true", help="include session titles, prompts, replies, and tool data")
     events.set_defaults(run=show_events)
-    once = commands.add_parser("sync", help="send new activity, without prompts or tool data, then exit")
+    once = commands.add_parser("sync", help="send new activity, then exit")
     once.add_argument("--traces-url", type=web_address, help="for example http://localhost:4318/v1/traces")
     once.add_argument("--metrics-url", type=web_address, help="for example http://localhost:9090/api/v1/otlp/v1/metrics")
     once.set_defaults(run=run_sync)
@@ -237,17 +255,17 @@ def main(argv=None):
     check.add_argument("--json", action="store_true", help="print JSON")
     check.set_defaults(run=run_doctor)
 
-    config = commands.add_parser("config", help="show or change where activity is sent")
+    config = commands.add_parser("config", help="show or change where and what activity is sent")
     config.set_defaults(run=show_config)
     changes = config.add_subparsers(dest="change")
-    names = [f"{signal}-url" for signal in SIGNALS]
-    change = changes.add_parser("set", help="save an address")
+    names = [*(f"{signal}-url" for signal in SIGNALS), "content"]
+    change = changes.add_parser("set", help="save an address or content mode")
     change.add_argument("name", choices=names)
-    change.add_argument("url", type=web_address)
+    change.add_argument("value", help=f"an address, or one of: {', '.join(CONTENT_MODES)}")
     change.set_defaults(run=set_config)
-    change = changes.add_parser("unset", help="stop sending to an address")
+    change = changes.add_parser("unset", help="stop sending to an address, or reset content mode")
     change.add_argument("name", choices=names)
-    change.set_defaults(run=set_config, url=None)
+    change.set_defaults(run=set_config, value=None)
     change = changes.add_parser("login", help="save a token, or a password with --user. It asks, or reads stdin")
     change.add_argument("signal", choices=SIGNALS)
     change.add_argument("--user", help="use a user name and password")

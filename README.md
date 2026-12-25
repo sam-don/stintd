@@ -82,9 +82,13 @@ Sending
                        The server is there, but not at this path. For Prometheus the path is /api/v1/otlp/v1/metrics, and it needs --web.enable-otlp-receiver.
 ```
 
-It sends models, tokens, prices, times, and tool names, never prompts, replies, or tool
-data. The first run sends past sessions as traces. Metrics count from then on. Prometheus
-needs `--web.enable-otlp-receiver`.
+By default it sends models, tokens, prices, times, and tool names, never titles,
+prompts, replies, or tool data. To include content in traces, run
+`stintd config set content no_tool_content` (titles, prompts, and replies) or
+`stintd config set content full` (also tool inputs and results). Secrets are masked
+before anything leaves the machine, though masking is never perfect. The first run sends
+past sessions as traces. Metrics count from then on. Prometheus needs
+`--web.enable-otlp-receiver`.
 
 ## Where it is going
 

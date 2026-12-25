@@ -1,11 +1,14 @@
 """What every source produces, and helpers for reading files that grow."""
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from stintd.mask import READ_CHARS
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -62,6 +65,52 @@ def as_text(value):
 
 def as_count(value):
     return value if type(value) is int and value > 0 else 0
+
+
+def clip(text):
+    """As much of some content as can be needed, so that long content is not kept."""
+    return text[:READ_CHARS] if text else None
+
+
+def _clip_value(value, left):
+    """The start of decoded JSON. `left` holds how many more characters to keep."""
+    if isinstance(value, str):
+        value = value[: left[0]]
+        left[0] -= len(value) + 1
+        return value
+    left[0] -= 1
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            if left[0] <= 0:
+                break
+            out.append(_clip_value(item, left))
+        return out
+    if isinstance(value, dict):
+        out = {}
+        for key in sorted(value):
+            if left[0] <= 0:
+                break
+            name = _clip_value(key, left)
+            out[name] = _clip_value(value[key], left)
+        return out
+    return value
+
+
+def compact_json(value):
+    """Compact JSON, shortened if it is long but still valid."""
+    def encode(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    text = encode(value)
+    return text if len(text) <= READ_CHARS else encode(_clip_value(value, [READ_CHARS]))
+
+
+def as_json_text(value):
+    """Turn content into text, encoding dicts and lists as compact JSON."""
+    if value is None:
+        return None
+    return clip(value) if isinstance(value, str) else compact_json(value)
 
 
 @contextmanager

@@ -33,12 +33,12 @@ Each step is useful by itself.
   - [x] A socket that tells what every agent is doing, as it changes
   - [x] The bar item, with live sessions and today's usage
   - [x] Going to the window of a session
-- [ ] **Sending content, as an option.** Comes before the settings app. It stays off
+- [x] **Sending content, as an option.** Comes before the settings app. It stays off
   unless the user turns it on.
-  - [ ] A setting for the modes in the [design](design.md#privacy), and session titles
-  - [ ] Masking secrets, before any content can leave the computer
-  - [ ] Content from every agent, not only Claude Code
-  - [ ] Titles, prompts, replies and tool details in the timeline panel
+  - [x] A setting for the modes in the [design](design.md#privacy), and session titles
+  - [x] Masking secrets, before any content can leave the computer
+  - [x] Content from every agent, not only Claude Code
+  - [x] Titles, prompts, replies and tool details in the timeline panel
 - [ ] **5. Settings app.** *Done when* a new user gets from install to first trace
   without editing a file.
 - [ ] **6. First release.**

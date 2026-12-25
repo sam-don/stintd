@@ -293,7 +293,7 @@
             "uid": "${traces}"
           },
           "queryType": "traceql",
-          "query": "{ span.gen_ai.operation.name = \"invoke_agent\" && span.gen_ai.conversation.id = \"$session\" } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.turn.outcome, span.stintd.client)",
+          "query": "{ span.gen_ai.operation.name = \"invoke_agent\" && span.gen_ai.conversation.id = \"$session\" } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.session.title, span.stintd.turn.outcome, span.stintd.client)",
           "tableType": "spans",
           "limit": 100,
           "spss": 1
@@ -378,6 +378,27 @@
                 ]
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Title"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "nil": {
+                        "text": "\u2013"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -399,6 +420,7 @@
               "Start time": "Started",
               "service.name": "Agent",
               "stintd.client": "Client",
+              "stintd.session.title": "Title",
               "Duration": "Took",
               "stintd.turn.outcome": "Outcome",
               "gen_ai.conversation.id": "Session",
@@ -408,15 +430,17 @@
               "Start time": 0,
               "service.name": 1,
               "stintd.client": 2,
-              "Duration": 3,
-              "stintd.turn.outcome": 4,
-              "gen_ai.conversation.id": 5,
-              "traceIdHidden": 6
+              "stintd.session.title": 3,
+              "Duration": 4,
+              "stintd.turn.outcome": 5,
+              "gen_ai.conversation.id": 6,
+              "traceIdHidden": 7
             },
             "includeByName": {
               "Start time": true,
               "service.name": true,
               "stintd.client": true,
+              "stintd.session.title": true,
               "Duration": true,
               "stintd.turn.outcome": true,
               "gen_ai.conversation.id": true,

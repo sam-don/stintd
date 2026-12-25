@@ -28,6 +28,10 @@ class Refused(Exception):
     """The backend will never accept this data."""
 
 
+class TooLarge(Refused):
+    """The backend may accept the same data in smaller requests."""
+
+
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     # Following one would turn the POST into a GET, and its 200 would look like
     # success although nothing was stored.
@@ -77,7 +81,9 @@ def post(backend, body):
             message = f"HTTP {error.code} {error.reason}{_reason(error)}"
         # These say the data itself is bad. Anything else, such as a wrong
         # address or password, can be fixed, so the data is kept.
-        if error.code in (400, 413, 422):
+        if error.code == 413:
+            raise TooLarge(message) from None
+        if error.code in (400, 422):
             raise Refused(message) from None
         raise Unavailable(message, error.code) from None
     except (OSError, http.client.HTTPException) as error:
@@ -107,6 +113,8 @@ def send_traces(store, backend, clock=time.time_ns):
         try:
             warning = post(backend, body)
         except Refused as error:
+            if isinstance(error, TooLarge) and store.trace_too_large(row_id, body):
+                continue
             store.trace_refused(row_id, spans)
             problems.append(f"traces: dropped {spans} spans: {error}")
         except Unavailable as error:

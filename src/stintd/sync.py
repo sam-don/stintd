@@ -8,11 +8,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from stintd import sender
+from stintd.events import DEFAULT_CONTENT
 from stintd.store import SECOND, Store, ready_at
 
 # A file quiet for this long is forgotten, and read from the start if it changes.
 FOLLOW_NS = 3600 * SECOND
 RETRY_READ_NS = 300 * SECOND
+# Save this many events at a time, so a long history can be sent before the queue is full.
+GROUP_EVENTS = 1000
 
 
 def state_dir(environ=os.environ):
@@ -41,28 +44,38 @@ def open_store(directory, now_ns):
 class Collector:
     """Saves new events from every agent, reading each session only as it changes."""
 
-    def __init__(self, store, sources):
+    def __init__(self, store, sources, content=DEFAULT_CONTENT):
         self.store = store
         self.sources = sources
+        self.content = content
         self.followers = {}
 
-    def collect(self, now_ns, paths=None):
-        """Look at some sessions, or all of them. Return (new events, problems)."""
+    def set_content(self, content):
+        """Change what content is kept in memory and sent, resetting open followers if needed."""
+        if content != self.content:
+            self.content = content
+            self.followers.clear()
+
+    def collect(self, now_ns, paths=None, send=lambda: None):
+        """Look at some sessions, or all of them. Return (new events, problems).
+
+        `send` is called between groups when there is a lot to save.
+        """
         new, problems = 0, []
         for source in self.sources:
             mine = source.find() if paths is None else sorted(p for p in paths if p.is_relative_to(source.root))
-            new += self._collect(source, mine, now_ns, problems)
+            new += self._collect(source, mine, now_ns, problems, send)
         self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS or f[0].keep}
         return new, problems
 
-    def _collect(self, source, paths, now_ns, problems):
+    def _collect(self, source, paths, now_ns, problems, send):
         read = []
         for path in paths:
             try:
                 stat = source.stat(path)
                 if not self.store.needs_reading(path, stat, now_ns):
                     continue
-                follower, _ = self.followers.get(path) or (source.follow(path), None)
+                follower, _ = self.followers.get(path) or (source.follow(path, content=self.content), None)
                 read.append((path, stat, follower.update()))
                 self.followers[path] = follower, now_ns
             except FileNotFoundError:
@@ -81,20 +94,37 @@ class Collector:
             (*by_transcript[id(original)], kept.events())
             for original, kept in source.originals([t for _, _, t in read])
         ]
-        new = self.store.record(files, now_ns)
+        # Originals come first, so a copy saved later still counts as seen.
+        new, group, size = 0, [], 0
+        for number, file in enumerate(files, 1):
+            group.append(file)
+            size += len(file[2])
+            if size >= GROUP_EVENTS or number == len(files):
+                new += self.store.record(group, now_ns, content=self.content)
+                group, size = [], 0
+                if number < len(files):
+                    send()
         for path, _, transcript in read:
             saved = [e for e in transcript.events() if (ready_at(e) or now_ns + 1) <= now_ns]
             self.followers[path][0].forget(saved)
         return new
 
 
-def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns):
+def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns, content=DEFAULT_CONTENT):
     """Do one round. Return (new events, spans still waiting, problems)."""
     directory = directory or state_dir()
     with only_one(directory):
         store = open_store(directory, clock())
         try:
-            new, problems = Collector(store, sources).collect(clock())
+            store.limit_content(content)
+            early = []
+
+            def send():
+                if traces and not store.backing_off(clock()):
+                    early.extend(sender.send_traces(store, traces, clock))
+
+            new, problems = Collector(store, sources, content=content).collect(clock(), send=send)
+            problems += early
             if traces:
                 problems += sender.send_traces(store, traces, clock)
             if metrics:

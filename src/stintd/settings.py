@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.sender import check_url
 
 SIGNALS = ("traces", "metrics")
@@ -39,6 +40,12 @@ def check_signal(signal, url):
         if other != signal and urlsplit(url).path.rstrip("/").endswith(f"/v1/{other}"):
             raise ValueError(f"the {signal} address is one for {other}")
     return url
+
+
+def check_content(mode):
+    if not isinstance(mode, str) or mode not in CONTENT_MODES:
+        raise ValueError(f"content must be one of {', '.join(CONTENT_MODES)}")
+    return mode
 
 
 def basic(user, password):
@@ -90,6 +97,17 @@ class Settings:
         data.pop(f"{signal}_url", None)
         if url is not None:
             data[f"{signal}_url"] = check_signal(signal, check_url(url))
+        _save(self.directory / SETTINGS, data)
+
+    def content(self):
+        mode = _load(self.directory / SETTINGS).get("content")
+        return DEFAULT_CONTENT if mode is None else check_content(mode)
+
+    def set_content(self, mode):
+        data = _load(self.directory / SETTINGS)
+        data.pop("content", None)
+        if mode is not None:
+            data["content"] = check_content(mode)
         _save(self.directory / SETTINGS, data)
 
     def set_authorization(self, signal, authorization):

@@ -3,16 +3,21 @@
 This is the only module that knows OpenTelemetry names. They follow
 https://github.com/open-telemetry/semantic-conventions-genai at 984cd33.
 
-Prompts, replies, and tool data are never sent. Exporting them needs secret
-masking first, which does not exist yet.
+Content stays off unless a content mode is given, and secrets are always masked
+before anything is serialized.
 """
 
 import hashlib
 import json
 
 from stintd import __version__
+from stintd.events import DEFAULT_CONTENT, filter_content
+from stintd.mask import MAX_TITLE_CHARS, prepare, prepare_data
 
 SCOPE = {"name": "stintd", "version": __version__}
+# The attributes that hold content.
+MESSAGE_CONTENT = ("stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages")
+TOOL_CONTENT = ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
 PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai", "grok": "x_ai"}
 
 
@@ -36,8 +41,21 @@ def _attributes(pairs):
     return [{"key": k, "value": _value(v)} for k, v in pairs.items() if v is not None]
 
 
-def span(event):
+def _messages(role, text):
+    """One OTel GenAI message array, as a JSON string, or None."""
+    safe = prepare(text)
+    if not safe:
+        return None
+    return json.dumps(
+        [{"role": role, "parts": [{"type": "text", "content": safe}]}],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def span(event, content=DEFAULT_CONTENT):
     """One span. Its ids depend only on the event, so sending twice is harmless."""
+    event = filter_content(event, content)
     agent, session = event.agent, event.session_id
     turn_id = event.id if event.type == "turn" else event.turn_id
     turn_span = _id(16, agent, "turn", turn_id) if turn_id else None
@@ -48,6 +66,7 @@ def span(event):
     if event.type == "turn":
         span_id, parent = turn_span, None
         name, kind, failed = f"invoke_agent {agent}", 1, event.outcome == "error"
+        role = "system" if event.origin == "system" else "user"
         attributes = {
             "gen_ai.operation.name": "invoke_agent",
             "gen_ai.agent.name": agent,
@@ -56,6 +75,8 @@ def span(event):
             "stintd.client": event.client,
             "stintd.turn.origin": event.origin,
             "stintd.turn.outcome": event.outcome,
+            "stintd.session.title": prepare(event.title, MAX_TITLE_CHARS),
+            "gen_ai.input.messages": _messages(role, event.prompt),
         }
     elif event.type == "model_call":
         span_id = _id(16, agent, "model_call", event.id)
@@ -84,6 +105,7 @@ def span(event):
             "stintd.turn.id": turn_id,
             "stintd.subagent.id": event.subagent_id,
             "gen_ai.agent.name": event.subagent_name or agent,
+            "gen_ai.output.messages": _messages("assistant", event.output),
         }
     else:
         span_id = _id(16, agent, "tool_call", event.id)
@@ -95,6 +117,8 @@ def span(event):
             "gen_ai.tool.name": event.name,
             "gen_ai.tool.call.id": event.id,
             "stintd.turn.id": turn_id,
+            "gen_ai.tool.call.arguments": prepare_data(event.input),
+            "gen_ai.tool.call.result": prepare_data(event.output),
         }
     if failed:
         attributes["error.type"] = "_OTHER"
@@ -123,14 +147,52 @@ def _encode(payload):
     return json.dumps(payload, separators=(",", ":")).encode("ascii")
 
 
-def traces(events, host):
-    """An OTLP trace request for events from one agent."""
-    return _encode({
-        "resourceSpans": [{
-            "resource": _resource(events[0].agent, host),
-            "scopeSpans": [{"scope": SCOPE, "spans": [span(e) for e in events]}],
-        }]
-    })
+def limit_content(body, mode):
+    """An encoded trace request without the content that `mode` does not allow."""
+    banned = {"full": (), "no_tool_content": TOOL_CONTENT, "metadata_only": MESSAGE_CONTENT + TOOL_CONTENT}[mode]
+    if not any(name.encode() in body for name in banned):
+        return body
+    payload = json.loads(body)
+    for resource in payload["resourceSpans"]:
+        for scope in resource["scopeSpans"]:
+            for item in scope["spans"]:
+                item["attributes"] = [a for a in item["attributes"] if a["key"] not in banned]
+    return _encode(payload)
+
+
+def _trace_request(resource, scope, spans):
+    """A request with spans that are already encoded."""
+    return (b'{"resourceSpans":[{"resource":' + _encode(resource) + b',"scopeSpans":[{"scope":' + _encode(scope)
+            + b',"spans":[' + b",".join(spans) + b"]}]}]}")
+
+
+def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None):
+    """OTLP trace requests for events from one agent, as (body, number of spans) pairs.
+
+    A single span over `max_bytes` still gets a request of its own.
+    """
+    resource = _resource(events[0].agent, host)
+    spans, size = [], 0
+    for event in events:
+        encoded = _encode(span(event, content))
+        if spans and (len(spans) == max_spans or (max_bytes and size + len(encoded) > max_bytes)):
+            yield _trace_request(resource, SCOPE, spans), len(spans)
+            spans, size = [], 0
+        spans.append(encoded)
+        size += len(encoded) + 1
+    yield _trace_request(resource, SCOPE, spans), len(spans)
+
+
+def smaller(body):
+    """Requests to send instead of one that was too large, like traces(). Empty if there is no way."""
+    group = json.loads(body)["resourceSpans"][0]
+    scope = group["scopeSpans"][0]
+    spans = [_encode(s) for s in scope["spans"]]
+    if len(spans) == 1:
+        limited = limit_content(body, DEFAULT_CONTENT)
+        return [(limited, 1)] if limited != body else []
+    half = len(spans) // 2
+    return [(_trace_request(group["resource"], scope["scope"], part), len(part)) for part in (spans[:half], spans[half:])]
 
 
 def metrics(counters, host, now_ns, sent_ns=0, zeros=True):
