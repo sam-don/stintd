@@ -4,3 +4,6 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+node_modules/
+# Checked in, so that using the panel needs no Node.
+!grafana/panel/dist/

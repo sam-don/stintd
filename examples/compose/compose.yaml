@@ -24,6 +24,8 @@ services:
       # Anyone on this computer can look. To change things, sign in as admin with the
       # password admin, and choose a new one.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
+      # The timeline panel comes from this repository, so Grafana has not signed it.
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: samdon-agenttimeline-panel
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
@@ -33,6 +35,7 @@ services:
       - ./grafana/datasources.yaml:/etc/grafana/provisioning/datasources/stintd.yaml:ro
       - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/stintd.yaml:ro
       - ../../grafana/dashboards:/dashboards:ro
+      - ../../grafana/panel/dist:/var/lib/grafana/plugins/samdon-agenttimeline-panel:ro
       - grafana:/var/lib/grafana
     ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
     restart: unless-stopped

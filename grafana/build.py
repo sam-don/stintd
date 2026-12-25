@@ -14,7 +14,9 @@ SPAN_FILTER = 'resource.service.name =~ "${agent:pipe}" && resource.host.name =~
 # Not every span says which client it came from.
 CLIENT_FILTER = '(span.stintd.client =~ "${client:pipe}" || ("${client:pipe}" = ".*" && span.stintd.client = nil))'
 DASHBOARDS = {"stintd-overview": "Overview", "stintd-models": "Models and cost", "stintd-tools": "Tools and speed",
-              "stintd-session": "Session"}
+              "stintd-session": "Session", "stintd-timeline": "Timeline"}
+# These show one session, and link to each other.
+ONE_SESSION = ("stintd-session", "stintd-timeline")
 
 
 def grew(metric, window, by="", more=""):
@@ -202,11 +204,21 @@ def session():
     ]
 
 
+def timeline():
+    """The only dashboard that needs the panel in panel/."""
+    query = {"refId": "A", "datasource": TEMPO, "queryType": "traceql", "tableType": "spans", "limit": 100, "spss": 1,
+             "query": '{ span.gen_ai.operation.name = "invoke_agent" && span.gen_ai.conversation.id = "$session" }'
+                      ' | select(span.stintd.turn.origin, span.stintd.turn.outcome)'}
+    return [panel("samdon-agenttimeline-panel", "Turns", (0, 0, 24, 26), [query], "The latest 100 turns in the chosen time range.",
+                  options={"newestFirst": True})]
+
+
 def variables(uid):
     source = lambda name, label, kind: {"name": name, "label": label, "type": "datasource", "query": kind, "refresh": 1}
     found = [source("metrics", "Metrics", "prometheus"), source("traces", "Traces", "tempo")]
-    if uid == "stintd-session":
-        return found + [{"name": name, "label": label, "type": "textbox", "query": ""} for name, label in (("session", "Session"), ("turn", "Turn"))]
+    if uid in ONE_SESSION:
+        names = ("session", "turn") if uid == "stintd-session" else ("session",)
+        return found + [{"name": name, "label": name.capitalize(), "type": "textbox", "query": ""} for name in names]
     # Traces of tools do not say which client they came from.
     names = ("agent", "host") if uid == "stintd-tools" else ("agent", "client", "host")
     return found + [{
@@ -217,18 +229,22 @@ def variables(uid):
 
 
 def dashboard(uid, panels):
-    links = [{"type": "link", "title": title, "url": f"/d/{other}", "keepTime": True, "includeVars": other != "stintd-session"}
-             for other, title in DASHBOARDS.items() if other not in (uid, "stintd-session")]
+    links = [{"type": "link", "title": title, "url": f"/d/{other}", "keepTime": True, "includeVars": uid not in ONE_SESSION}
+             for other, title in DASHBOARDS.items() if other not in (uid, *ONE_SESSION)]
+    if uid in ONE_SESSION:
+        # By tag, so that there is no dead link for people who do not have the timeline.
+        links.append({"type": "dashboards", "tags": ["stintd-session"], "asDropdown": False, "keepTime": True, "includeVars": True})
     return {
-        "uid": uid, "title": f"stintd: {DASHBOARDS[uid]}", "tags": ["stintd"], "schemaVersion": 41, "editable": True,
-        "time": {"from": "now-24h", "to": "now"}, "refresh": "" if uid == "stintd-session" else "1m", "graphTooltip": 1,
+        "uid": uid, "title": f"stintd: {DASHBOARDS[uid]}", "tags": ["stintd", "stintd-session"] if uid in ONE_SESSION else ["stintd"], "schemaVersion": 41, "editable": True,
+        "time": {"from": "now-24h", "to": "now"}, "refresh": "" if uid in ONE_SESSION else "1m", "graphTooltip": 1,
         "templating": {"list": variables(uid)}, "links": links, "panels": [{"id": n, **p} for n, p in enumerate(panels, 1)],
     }
 
 
 def build():
     """{file name: its text}"""
-    made = {"stintd-overview": overview(), "stintd-models": models(), "stintd-tools": tools(), "stintd-session": session()}
+    made = {"stintd-overview": overview(), "stintd-models": models(), "stintd-tools": tools(), "stintd-session": session(),
+            "stintd-timeline": timeline()}
     return {f"{uid}.json": json.dumps(dashboard(uid, panels), indent=2) + "\n" for uid, panels in made.items()}
 
 

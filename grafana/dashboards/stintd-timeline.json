@@ -1,0 +1,111 @@
+{
+  "uid": "stintd-timeline",
+  "title": "stintd: Timeline",
+  "tags": [
+    "stintd",
+    "stintd-session"
+  ],
+  "schemaVersion": 41,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "",
+  "graphTooltip": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "metrics",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1
+      },
+      {
+        "name": "traces",
+        "label": "Traces",
+        "type": "datasource",
+        "query": "tempo",
+        "refresh": 1
+      },
+      {
+        "name": "session",
+        "label": "Session",
+        "type": "textbox",
+        "query": ""
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Overview",
+      "url": "/d/stintd-overview",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "type": "link",
+      "title": "Models and cost",
+      "url": "/d/stintd-models",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "type": "link",
+      "title": "Tools and speed",
+      "url": "/d/stintd-tools",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "type": "dashboards",
+      "tags": [
+        "stintd-session"
+      ],
+      "asDropdown": false,
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "samdon-agenttimeline-panel",
+      "title": "Turns",
+      "description": "The latest 100 turns in the chosen time range.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 26
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${traces}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${traces}"
+          },
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 1,
+          "query": "{ span.gen_ai.operation.name = \"invoke_agent\" && span.gen_ai.conversation.id = \"$session\" } | select(span.stintd.turn.origin, span.stintd.turn.outcome)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "newestFirst": true
+      }
+    }
+  ]
+}

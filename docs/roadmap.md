@@ -23,11 +23,11 @@ Each step is useful by itself.
   - [x] The Antigravity and Grok Build desktop apps
   - [x] Their live state in `stintd status`
   - [ ] T3 Code and herdr
-- [ ] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
+- [x] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.
   - [x] Dashboards
   - [x] The Compose example
-  - [ ] The timeline panel
+  - [x] The timeline panel
 - [ ] **4. Omarchy bar plugin.** In its own repository, `omarchy-stintd`, because
   Omarchy installs a plugin from the root of a repository.
   - [x] A socket that tells what every agent is doing, as it changes
