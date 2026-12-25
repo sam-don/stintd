@@ -8,6 +8,8 @@ Prometheus.
 > sends them to Tempo and Prometheus, with [dashboards](https://github.com/sam-don/stintd/tree/main/grafana) for Grafana. The apps
 > described below are planned.
 
+![stintd Overview dashboard in Grafana](https://raw.githubusercontent.com/sam-don/stintd/main/docs/overview.png)
+
 ```console
 $ stintd status
 AGENT   STATE                 FOR  PROJECT
