@@ -61,6 +61,9 @@ to these buckets, so nothing later needs to know which agent it came from.
 - After a failure everything waits, longer each time up to five minutes. A batch that
   fails goes behind the others. Only data the backend calls invalid is dropped. A wrong
   address or password keeps it.
+- A web page in reply means the address is wrong, so the data is kept.
+- `stintd doctor` tests each backend with a valid request that has nothing in it, so
+  checking never stores anything.
 - Span ids are derived from the source data, so a retry cannot create duplicates.
 - The first run sends old sessions as traces only. Metrics start at installation,
   or old usage would appear as today's.

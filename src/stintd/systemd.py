@@ -23,7 +23,7 @@ UMask=0077
 WantedBy=default.target
 """
 # Settings a login shell may have that systemd does not.
-PASSED_ON = ("CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME")
+PASSED_ON = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
 
 
 def quote(text):
