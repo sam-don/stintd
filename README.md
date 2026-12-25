@@ -5,8 +5,8 @@ Prometheus.
 
 > **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenCode 2, and the
 > CLI and desktop app of both Antigravity and Grok Build. It reads sessions on Linux and
-> sends them to Tempo and Prometheus. The dashboards and the apps described below are
-> planned.
+> sends them to Tempo and Prometheus, with [dashboards](grafana) for Grafana. The apps
+> described below are planned.
 
 ```console
 $ stintd status
@@ -46,6 +46,9 @@ It reads files the agents write on your machine, and sends nothing until you giv
 an address.
 
 ## Send to your own backends
+
+No backends yet? The [Compose example](examples/compose) starts Tempo, Prometheus and
+Grafana with the dashboards on your computer.
 
 ```bash
 uv tool install .
@@ -87,7 +90,7 @@ needs `--web.enable-otlp-receiver`.
 
 - **One small service** that reads several coding agents' local files, starting
   with Claude, Antigravity, Grok, and OpenCode.
-- **Traces and metrics** over OTLP to backends you run, with Grafana dashboards.
+- **Traces and metrics** over OTLP to backends you run, with [Grafana dashboards](grafana).
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.
 - **Private by default.** Prompts, replies, and tool content stay on your machine

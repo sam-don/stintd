@@ -1,0 +1,21 @@
+server: {http_listen_port: 3200}
+distributor: {receivers: {otlp: {protocols: {http: {endpoint: "0.0.0.0:4318"}}}}}
+storage:
+  trace:
+    backend: local
+    local: {path: /var/tempo/blocks}
+    # How soon old sessions show up. The default is five minutes.
+    blocklist_poll: 1m
+    # A turn arrives when it ends, and the first run sends old sessions. Without this,
+    # Tempo files what is over two minutes old under the wrong time and then misses it.
+    wal: {path: /var/tempo/wal, ingestion_time_range_slack: 87600h}
+block_builder: {wal: {path: /var/tempo/block-builder, ingestion_time_range_slack: 87600h}}
+# The defaults allow only one day in charts of tools and speed, and a week in lists of turns.
+query_frontend: {metrics: {max_duration: 2160h}, search: {max_duration: 2160h}}
+backend_scheduler: {local_work_path: /var/tempo/scheduler}
+live_store:
+  wal: {path: /var/tempo/live-store, ingestion_time_range_slack: 87600h}
+  shutdown_marker_dir: /var/tempo/shutdown-marker
+backend_worker: {compaction: {block_retention: 2160h}}
+stream_over_http_enabled: true
+usage_report: {reporting_enabled: false}

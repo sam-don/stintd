@@ -25,11 +25,14 @@ Each step is useful by itself.
   - [ ] T3 Code and herdr
 - [ ] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.
+  - [x] Dashboards
+  - [x] The Compose example
+  - [ ] The timeline panel
 - [ ] **4. Omarchy bar plugin.** In its own repository, `omarchy-stintd`, because
   Omarchy installs a plugin from the root of a repository.
   - [x] A socket that tells what every agent is doing, as it changes
   - [x] The bar item, with live sessions and today's usage
-  - [ ] Going to the window of a session
+  - [x] Going to the window of a session
 - [ ] **5. Settings app.** *Done when* a new user gets from install to first trace
   without editing a file.
 - [ ] **6. First release.**

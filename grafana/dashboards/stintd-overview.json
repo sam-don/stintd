@@ -1,0 +1,900 @@
+{
+  "uid": "stintd-overview",
+  "title": "stintd: Overview",
+  "tags": [
+    "stintd"
+  ],
+  "schemaVersion": 41,
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "graphTooltip": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "metrics",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1
+      },
+      {
+        "name": "traces",
+        "label": "Traces",
+        "type": "datasource",
+        "query": "tempo",
+        "refresh": 1
+      },
+      {
+        "name": "agent",
+        "label": "Agent",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(stintd_turns_total, agent)",
+          "refId": "A"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "client",
+        "label": "Client",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(stintd_turns_total, client)",
+          "refId": "A"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(stintd_turns_total, host)",
+          "refId": "A"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Models and cost",
+      "url": "/d/stintd-models",
+      "keepTime": true,
+      "includeVars": true
+    },
+    {
+      "type": "link",
+      "title": "Tools and speed",
+      "url": "/d/stintd-tools",
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Cost at API prices",
+      "description": "What the tokens would cost at public API prices, not what you pay. Models without a known price are left out.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum(clamp_min(max_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "0",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Turns",
+      "description": "",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum(clamp_min(max_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Output tokens",
+      "description": "",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum(clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=\"output\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=\"output\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=\"output\"}[$__range])), 0))",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Prompt tokens from cache",
+      "description": "The share of prompt tokens that was read from a cache, which is cheaper.",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum(clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=\"cache_read\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=\"cache_read\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=\"cache_read\"}[$__range])), 0)) / (sum(clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type!=\"output\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type!=\"output\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type!=\"output\"}[$__range])), 0)) > 0)",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "0",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Cost at API prices",
+      "description": "",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 14,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent) (clamp_min(max_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__interval]) - (last_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__interval] offset $__interval) or min_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__interval])), 0))",
+          "legendFormat": "{{agent}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 100,
+            "lineWidth": 0,
+            "barMaxWidth": 24,
+            "barWidthFactor": 0.8,
+            "stacking": {
+              "mode": "normal"
+            },
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "claude"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "antigravity"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "grok"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "opencode"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d28e05"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc",
+          "hideZeros": true
+        }
+      },
+      "interval": "5m"
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "By agent",
+      "description": "The desktop app of Grok Build does not record tokens.",
+      "gridPos": {
+        "x": 14,
+        "y": 4,
+        "w": 10,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent) (clamp_min(max_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_cost_usd_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent) (clamp_min(max_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range]) - (last_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range] offset $__range) or min_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"input|cache.*\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"input|cache.*\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"input|cache.*\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent) (clamp_min(max_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range]) - (last_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range] offset $__range) or min_over_time(stintd_tokens_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\", type=~\"output\"}[$__range])), 0)) > 0",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 70
+          },
+          "noValue": "\u2013"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "API price"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Turns"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prompt"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "API price",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "agent": "Agent",
+              "Value #A": "API price",
+              "Value #B": "Turns",
+              "Value #C": "Prompt",
+              "Value #D": "Output"
+            },
+            "indexByName": {
+              "agent": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4
+            },
+            "includeByName": {
+              "agent": true,
+              "Value #A": true,
+              "Value #B": true,
+              "Value #C": true,
+              "Value #D": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Turns",
+      "description": "",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (agent) (clamp_min(max_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__interval]) - (last_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__interval] offset $__interval) or min_over_time(stintd_turns_total{agent=~\"$agent\", client=~\"$client\", host=~\"$host\"}[$__interval])), 0))",
+          "legendFormat": "{{agent}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 100,
+            "lineWidth": 0,
+            "barMaxWidth": 24,
+            "barWidthFactor": 0.8,
+            "stacking": {
+              "mode": "normal"
+            },
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "claude"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "antigravity"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "grok"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "opencode"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d28e05"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc",
+          "hideZeros": true
+        }
+      },
+      "interval": "5m"
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Latest turns",
+      "description": "Click a session or a turn to open it.",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 12
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${traces}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${traces}"
+          },
+          "queryType": "traceql",
+          "query": "{ span.gen_ai.operation.name = \"invoke_agent\" && resource.service.name =~ \"${agent:pipe}\" && resource.host.name =~ \"${host:pipe}\" && (span.stintd.client =~ \"${client:pipe}\" || (\"${client:pipe}\" = \".*\" && span.stintd.client = nil)) } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.turn.outcome, span.stintd.client)",
+          "tableType": "spans",
+          "limit": 100,
+          "spss": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 70
+          },
+          "noValue": "\u2013"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Took"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ns"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Session"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open the session",
+                    "url": "/d/stintd-session?${metrics:queryparam}&${traces:queryparam}&${__url_time_range}&var-session=${__value.raw}&var-turn=${__data.fields[\"Turn\"]}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Turn"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open the turn",
+                    "url": "/d/stintd-session?${metrics:queryparam}&${traces:queryparam}&${__url_time_range}&var-session=${__data.fields[\"Session\"]}&var-turn=${__value.raw}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.hideFrom.viz",
+                "value": false
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Client"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "nil": {
+                        "text": "\u2013"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Started",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "Start time": "Started",
+              "service.name": "Agent",
+              "stintd.client": "Client",
+              "Duration": "Took",
+              "stintd.turn.outcome": "Outcome",
+              "gen_ai.conversation.id": "Session",
+              "traceIdHidden": "Turn"
+            },
+            "indexByName": {
+              "Start time": 0,
+              "service.name": 1,
+              "stintd.client": 2,
+              "Duration": 3,
+              "stintd.turn.outcome": 4,
+              "gen_ai.conversation.id": 5,
+              "traceIdHidden": 6
+            },
+            "includeByName": {
+              "Start time": true,
+              "service.name": true,
+              "stintd.client": true,
+              "Duration": true,
+              "stintd.turn.outcome": true,
+              "gen_ai.conversation.id": true,
+              "traceIdHidden": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
