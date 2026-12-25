@@ -111,7 +111,9 @@ class Output(unittest.TestCase):
         self.assertEqual(len(text.splitlines()), 2)
 
     def test_json(self):
-        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=empty):
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(
+            os.environ, dict.fromkeys(("CLAUDE_CONFIG_DIR", "HOME", "GROK_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"), empty)
+        ):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["status", "--json"]), 0)

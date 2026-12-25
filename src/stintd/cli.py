@@ -11,9 +11,8 @@ from dataclasses import asdict, astuple
 from pathlib import PurePath
 
 from stintd import __version__
-from stintd.claude_state import read_sessions
 from stintd.events import Tokens, to_json, without_content
-from stintd import doctor, service, systemd
+from stintd import doctor, live, service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import all_sources, source_for
@@ -52,16 +51,14 @@ def format_status(sessions, now_ms):
 
 
 def show_status(args):
-    try:
-        sessions = read_sessions()
-    except OSError as error:
-        print(f"stintd: cannot read Claude sessions: {error}", file=sys.stderr)
-        return 1
+    sessions, problems = live.read_all()
+    for problem in problems:
+        print(f"stintd: {printable(problem)}", file=sys.stderr)
     if args.json:
         print(json.dumps({"sessions": [s.to_dict() for s in sessions]}, indent=2))
     else:
         print(format_status(sessions, time.time_ns() // 1_000_000))
-    return 0
+    return 1 if problems else 0
 
 
 def read_transcripts(source, paths):

@@ -95,9 +95,24 @@ out once, from one price file that users can override.
 | `reason` | `permission`, `question`, `approval`, `dialog`, `background`, `other` |
 | `state_source` | `native`, `log`, `herdr`, `hook`, `inferred` |
 
-Claude Code writes its own state to `<config>/sessions/<pid>.json`. That format is
-undocumented and may change, so an unrecognised status is `unknown`. Hooks can
-prompt a re-read but never set state alone.
+Every agent's own files say what it is doing, so no hooks are installed. None of this is
+documented and it may change, so an unrecognised status is `unknown`.
+
+| Agent | A session is open when | It works when | It is blocked when |
+|---|---|---|---|
+| Claude Code | The process in `<config>/sessions/<pid>.json` runs | `status` there is `busy` | `status` there is `waiting` |
+| Antigravity CLI | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
+| Grok Build CLI 2 | `session-writers/<id>.lock` is locked | `grok-started-run` exists | The unfinished tool is `AskQuestion` |
+| OpenCode 2 | It works | `time_busy` is after `time_idle`, and OpenCode runs | Its server lists a permission request or a form |
+
+- The kernel lists held locks in `/proc/locks`, so a killed agent never looks alive.
+- A Grok tool that waits for permission looks the same as one that runs, so it shows as
+  `working`.
+- An OpenCode session is only listed during a turn, because OpenCode does not record
+  which ones are open. If it runs with a private server, a session that waits shows as
+  `working`.
+- To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
+  own command. It only sends them to this computer, and only reads.
 
 Clients will connect to a unix socket in `$XDG_RUNTIME_DIR`, readable only by the
 user, that speaks one JSON message per line. A client gets a snapshot, then
