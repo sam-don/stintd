@@ -21,7 +21,7 @@ class Fixtures(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.transcripts = remove_copies([read(p) for p in find(FIXTURES)])
+        cls.transcripts = [kept for _, kept in remove_copies([read(p) for p in find(FIXTURES)])]
         cls.turns = {t.id: t for x in cls.transcripts for t in x.turns}
         cls.calls = {c.id: c for x in cls.transcripts for c in x.model_calls}
         cls.tools = {t.id: t for x in cls.transcripts for t in x.tool_calls}

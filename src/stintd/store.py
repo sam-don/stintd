@@ -1,0 +1,218 @@
+"""What stintd remembers between runs, in one SQLite file.
+
+Everything learned from reading files is saved in one transaction: which events
+were seen, the running totals, and the traces waiting to be sent. A crash leaves
+either all of it or none of it.
+"""
+
+import json
+import os
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from stintd import otlp
+
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+CREATE TABLE files (
+    path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, unfinished INTEGER
+) WITHOUT ROWID;
+CREATE TABLE seen (agent TEXT, type TEXT, id TEXT, PRIMARY KEY (agent, type, id)) WITHOUT ROWID;
+CREATE TABLE counters (
+    name TEXT, labels TEXT, start_ns INTEGER, value INTEGER, sent INTEGER DEFAULT 0,
+    PRIMARY KEY (name, labels)
+) WITHOUT ROWID;
+CREATE TABLE outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, body BLOB, spans INTEGER,
+    attempts INTEGER DEFAULT 0, next_try_ns INTEGER DEFAULT 0
+);
+"""
+SPANS_PER_REQUEST = 200
+MAX_OUTBOX_BYTES = 64 * 1024 * 1024
+SECOND = 1_000_000_000
+# A turn is sent once, so wait in case a finished reply continues.
+TURN_SETTLES_NS = 30 * SECOND
+# A model call without an ending is sent after this long, or a crash would lose it.
+CALL_GIVES_UP_NS = 600 * SECOND
+
+
+@dataclass(frozen=True)
+class Counter:
+    name: str
+    labels: dict
+    start_ns: int
+    value: int
+    # The value the backend last accepted, or 0.
+    sent: int
+
+
+def ready(event, now_ns):
+    """Whether an event is final enough to send."""
+    if event.type == "turn":
+        return event.outcome is not None and event.end_ns <= now_ns - TURN_SETTLES_NS
+    if event.type == "model_call":
+        return event.complete or event.end_ns <= now_ns - CALL_GIVES_UP_NS
+    return event.end_ns is not None
+
+
+def counts(event):
+    """The counter increases an event causes, as (name, labels, amount)."""
+    if event.type == "turn":
+        return [("stintd.turns", {"agent": event.agent, "origin": event.origin, "outcome": event.outcome}, 1)]
+    if event.type != "model_call":
+        return []
+    labels = {"agent": event.agent, "model": event.model or "unknown"}
+    tokens = event.tokens
+    increases = [
+        ("stintd.tokens", {**labels, "type": bucket}, getattr(tokens, bucket))
+        for bucket in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
+    ]
+    increases.append(("stintd.cost.usd", labels, event.cost_nano_usd or 0))
+    return [i for i in increases if i[2]]
+
+
+class Store:
+    def __init__(self, path, host, now_ns):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Create the file first, so SQLite never makes it readable by others.
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        self.host = host
+        self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode = WAL")
+        with self._transaction():
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                for statement in SCHEMA.split(";"):
+                    self.db.execute(statement)
+                self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                self.db.execute("INSERT INTO meta VALUES ('installed_ns', ?)", (now_ns,))
+                self.db.execute("INSERT INTO meta VALUES ('dropped_spans', 0)")
+        if version not in (0, SCHEMA_VERSION):
+            self.close()
+            raise ValueError(f"{path} was written by a different version of stintd")
+        self.installed_ns = self._meta("installed_ns")
+
+    def close(self):
+        self.db.close()
+
+    def _transaction(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        # A sqlite3 connection commits on success and rolls back on an exception.
+        return self.db
+
+    def _meta(self, key):
+        return self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0]
+
+    @property
+    def dropped_spans(self):
+        return self._meta("dropped_spans")
+
+    def needs_reading(self, path, stat):
+        row = self.db.execute("SELECT size, mtime_ns, unfinished FROM files WHERE path = ?", (str(path),)).fetchone()
+        return row is None or row[2] == 1 or row[:2] != (stat.st_size, stat.st_mtime_ns)
+
+    def record(self, files, now_ns):
+        """Save newly finished events. `files` holds (path, stat, events) tuples.
+
+        `stat` must be from before the file was read, so that a later write is
+        noticed next time.
+        """
+        fresh = []
+        with self._transaction():
+            for path, stat, events in files:
+                unfinished = False
+                for event in events:
+                    if not ready(event, now_ns):
+                        unfinished = True
+                        continue
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
+                    )
+                    if added.rowcount:
+                        fresh.append(event)
+                self.db.execute(
+                    "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
+                    (str(path), stat.st_size, stat.st_mtime_ns, unfinished),
+                )
+            self._count(fresh, now_ns)
+            self._queue(fresh)
+        return len(fresh)
+
+    def _count(self, events, now_ns):
+        for event in events:
+            # Older usage is sent as traces only, or it would appear as today's.
+            if event.end_ns < self.installed_ns:
+                continue
+            for name, labels, amount in counts(event):
+                self.db.execute(
+                    "INSERT INTO counters (name, labels, start_ns, value) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT DO UPDATE SET value = value + excluded.value",
+                    (name, json.dumps(labels, sort_keys=True), now_ns - SECOND, amount),
+                )
+
+    def _queue(self, events):
+        by_agent = {}
+        for event in events:
+            by_agent.setdefault(event.agent, []).append(event)
+        for group in by_agent.values():
+            for i in range(0, len(group), SPANS_PER_REQUEST):
+                part = group[i : i + SPANS_PER_REQUEST]
+                self.db.execute(
+                    "INSERT INTO outbox (body, spans) VALUES (?, ?)", (otlp.traces(part, self.host), len(part))
+                )
+        size = self.db.execute("SELECT coalesce(sum(length(body)), 0) FROM outbox").fetchone()[0]
+        for row_id, length, spans in self.db.execute(
+            "SELECT id, length(body), spans FROM outbox ORDER BY id"
+        ).fetchall():
+            if size <= MAX_OUTBOX_BYTES:
+                break
+            self._drop(row_id, spans)
+            size -= length
+
+    def _drop(self, row_id, spans):
+        self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+        self.db.execute("UPDATE meta SET value = value + ? WHERE key = 'dropped_spans'", (spans,))
+
+    def next_trace(self, now_ns):
+        """The next (id, body, spans, attempts) that is due, or None.
+
+        One that failed goes behind the others, so it cannot block them.
+        """
+        return self.db.execute(
+            "SELECT id, body, spans, attempts FROM outbox WHERE next_try_ns <= ? "
+            "ORDER BY attempts, id LIMIT 1", (now_ns,)
+        ).fetchone()
+
+    def waiting_spans(self):
+        return self.db.execute("SELECT coalesce(sum(spans), 0) FROM outbox").fetchone()[0]
+
+    def trace_sent(self, row_id):
+        self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+
+    def trace_refused(self, row_id, spans):
+        with self._transaction():
+            self._drop(row_id, spans)
+
+    def trace_failed(self, row_id, next_try_ns):
+        """Try nothing until then, because the others go to the same place."""
+        with self._transaction():
+            self.db.execute("UPDATE outbox SET attempts = attempts + 1 WHERE id = ?", (row_id,))
+            self.db.execute("UPDATE outbox SET next_try_ns = ?", (next_try_ns,))
+
+    def counters(self):
+        return [
+            Counter(name, json.loads(labels), start_ns, value, sent)
+            for name, labels, start_ns, value, sent in self.db.execute(
+                "SELECT name, labels, start_ns, value, sent FROM counters ORDER BY name, labels"
+            )
+        ]
+
+    def counters_sent(self, counters):
+        with self._transaction():
+            self.db.executemany(
+                "UPDATE counters SET sent = ? WHERE name = ? AND labels = ?",
+                [(c.value, c.name, json.dumps(c.labels, sort_keys=True)) for c in counters],
+            )

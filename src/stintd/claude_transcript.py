@@ -166,6 +166,11 @@ class _Parser:
         self.now = 0
         self.request_ns = 0
 
+    def made_up_id(self, number):
+        """An id for a row without one, unique across transcripts."""
+        helper = self.out.subagent.id if self.out.subagent else ""
+        return f"{self.out.session_id}/{helper}/{number}"
+
     def row(self, row, number):
         kind = row.get("type")
         if kind == "derived-from":
@@ -211,7 +216,7 @@ class _Parser:
             # one it names. Later rows name whatever turn the user has reached.
             self.turn_id = self.turn_id or _text(row.get("promptId"))
         elif self.starts_turn(row, prompt):
-            self.turn_id = _text(row.get("promptId")) or _text(row.get("uuid")) or f"line-{number}"
+            self.turn_id = _text(row.get("promptId")) or _text(row.get("uuid")) or self.made_up_id(number)
             origin = row.get("turnOrigin")
             origin = "unknown" if origin is None else ORIGINS.get(str(origin), "system")
             if self.turns:
@@ -241,7 +246,7 @@ class _Parser:
             if not failed:
                 return
             model = None
-        call_id = _text(message.get("id")) or _text(row.get("uuid")) or f"line-{number}"
+        call_id = _text(message.get("id")) or _text(row.get("uuid")) or self.made_up_id(number)
         call = self.calls.get(call_id)
         if call is None:
             # The line is written when output arrives. The request was sent after
@@ -392,10 +397,11 @@ def find(config):
 
 
 def remove_copies(transcripts):
-    """Keep each turn and model call once across files, and return the transcripts.
+    """Keep each turn and model call once across files.
 
     A forked or backgrounded session, and some subagents, begin with a copy of
-    another transcript, usage included. The original keeps the shared part.
+    another transcript, usage included. The original keeps the shared part. Returns
+    (transcript as read, transcript without copies) pairs.
     """
     ordered = sorted(
         transcripts, key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else "")
@@ -407,12 +413,8 @@ def remove_copies(transcripts):
         own_ids = {c.id for c in own_calls}
         turns.update(t.id for t in own_turns)
         calls.update(own_ids)
+        own_tools = [t for t in transcript.tool_calls if t.model_call_id in own_ids]
         kept.append(
-            replace(
-                transcript,
-                turns=own_turns,
-                model_calls=own_calls,
-                tool_calls=[t for t in transcript.tool_calls if t.model_call_id in own_ids],
-            )
+            (transcript, replace(transcript, turns=own_turns, model_calls=own_calls, tool_calls=own_tools))
         )
     return kept
