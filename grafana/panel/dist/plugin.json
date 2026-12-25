@@ -7,6 +7,10 @@
     "description": "One session of a coding agent, turn by turn, and where the time went",
     "keywords": ["agent", "tempo", "timeline", "traces"],
     "author": { "name": "Sam Don" },
+    "links": [
+      { "name": "Website", "url": "https://github.com/sam-don/stintd" },
+      { "name": "License", "url": "https://github.com/sam-don/stintd/blob/main/LICENSE" }
+    ],
     "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
     "version": "0.1.0",
     "updated": "2026-12-25"

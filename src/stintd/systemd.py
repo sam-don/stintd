@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 NAME = "stintd.service"
@@ -56,13 +57,35 @@ def _systemctl(*arguments):
         raise RuntimeError(done.stderr.strip() or f"systemctl {arguments[0]} failed")
 
 
-def install():
-    program = Path(sys.argv[0]).absolute()
+def _is_ephemeral(path):
+    """Whether a path lives in a temporary runner cache such as `uvx` or `pipx run`."""
+    resolved = path.resolve()
+    if any(resolved.is_relative_to(Path(folder).resolve()) for folder in ("/tmp", "/var/tmp", tempfile.gettempdir())):
+        return True
+    parts = resolved.parts
+    # What uv calls them, wherever its cache is.
+    if "archive-v0" in parts or "environments-v2" in parts:
+        return True
+    return "pipx" in parts and ".cache" in parts
+
+
+def resolve_program(argv0=None, which=shutil.which):
+    program = Path(sys.argv[0] if argv0 is None else argv0).absolute()
     if program.name != "stintd":
-        found = shutil.which("stintd")
+        found = which("stintd")
         if found is None:
             raise RuntimeError("install stintd first, for example with `uv tool install`")
         program = Path(found).absolute()
+    if _is_ephemeral(program):
+        raise RuntimeError(
+            "stintd is running from a temporary cache; install it first (for example `uv tool install`), "
+            "then run `stintd service install`"
+        )
+    return program
+
+
+def install():
+    program = resolve_program()
     path = unit_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(unit_text(program), encoding="utf-8")

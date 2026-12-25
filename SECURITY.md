@@ -1,0 +1,21 @@
+# Security
+
+To report a security issue privately, open a
+[GitHub security advisory](https://github.com/sam-don/stintd/security/advisories/new)
+or email `security@samdon.dev`.
+
+- **Never include real agent data, tokens, or passwords** in a report. Write a
+  made-up example with the same shape.
+
+## What counts as a security issue
+
+- Sending titles, prompts, replies, or tool data when the content mode does not
+  allow it.
+- Exposing saved credentials, logging them, or sending them to a different server.
+- A secret masking bypass for a pattern that `src/stintd/mask.py` aims to cover.
+- Making the state database, credentials file, or Unix socket readable by other
+  users.
+- Writing to an agent's own files or databases.
+
+Secret masking is best-effort and never perfect, which is why content stays off
+until you turn it on.

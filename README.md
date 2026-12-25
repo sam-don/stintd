@@ -5,7 +5,7 @@ Prometheus.
 
 > **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenCode 2, and the
 > CLI and desktop app of both Antigravity and Grok Build. It reads sessions on Linux and
-> sends them to Tempo and Prometheus, with [dashboards](grafana) for Grafana. The apps
+> sends them to Tempo and Prometheus, with [dashboards](https://github.com/sam-don/stintd/tree/main/grafana) for Grafana. The apps
 > described below are planned.
 
 ```console
@@ -47,7 +47,7 @@ an address.
 
 ## Send to your own backends
 
-No backends yet? The [Compose example](examples/compose) starts Tempo, Prometheus and
+No backends yet? The [Compose example](https://github.com/sam-don/stintd/tree/main/examples/compose) starts Tempo, Prometheus and
 Grafana with the dashboards on your computer.
 
 ```bash
@@ -82,8 +82,8 @@ Sending
                        The server is there, but not at this path. For Prometheus the path is /api/v1/otlp/v1/metrics, and it needs --web.enable-otlp-receiver.
 ```
 
-By default it sends models, tokens, prices, times, and tool names, never titles,
-prompts, replies, or tool data. To include content in traces, run
+By default it sends models, tokens, prices, times, tool names, ids, and the name of your
+computer, never titles, prompts, replies, or tool data. To include content in traces, run
 `stintd config set content no_tool_content` (titles, prompts, and replies) or
 `stintd config set content full` (also tool inputs and results). Secrets are masked
 before anything leaves the machine, though masking is never perfect. The first run sends
@@ -94,21 +94,21 @@ past sessions as traces. Metrics count from then on. Prometheus needs
 
 - **One small service** that reads several coding agents' local files, starting
   with Claude, Antigravity, Grok, and OpenCode.
-- **Traces and metrics** over OTLP to backends you run, with [Grafana dashboards](grafana).
+- **Traces and metrics** over OTLP to backends you run, with [Grafana dashboards](https://github.com/sam-don/stintd/tree/main/grafana).
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.
 - **Private by default.** Prompts, replies, and tool content stay on your machine
   unless you turn them on.
 
-See the [design](docs/design.md), the [event format](docs/events.md), the [roadmap](docs/roadmap.md), and the
-[decisions](docs/decisions/) behind them.
+See the [design](https://github.com/sam-don/stintd/blob/main/docs/design.md), the [event format](https://github.com/sam-don/stintd/blob/main/docs/events.md), the [roadmap](https://github.com/sam-don/stintd/blob/main/docs/roadmap.md), and the
+[decisions](https://github.com/sam-don/stintd/tree/main/docs/decisions) behind them.
 
 ## The Blood experiment
 
 stintd is written in Python. One part will also be written in
 [Blood](https://blood-lang.org/), a very new language, and measured against it in
-public. The [rules](docs/blood-experiment.md) are written before the results.
+public. The [rules](https://github.com/sam-don/stintd/blob/main/docs/blood-experiment.md) are written before the results.
 
 ## Licence
 
-[MIT](LICENSE). Borrowed code is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+[MIT](https://github.com/sam-don/stintd/blob/main/LICENSE). Borrowed code is listed in [THIRD_PARTY.md](https://github.com/sam-don/stintd/blob/main/THIRD_PARTY.md).
