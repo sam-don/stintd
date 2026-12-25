@@ -44,6 +44,8 @@ class Turn:
     end_ns: int
     # None while the turn may still be running.
     outcome: str | None = None
+    # The program it ran in, such as cli or claude-desktop, when the agent says.
+    client: str | None = None
     prompt: str | None = field(default=None, metadata={"content": True})
     type: str = "turn"
 
@@ -70,6 +72,9 @@ class ModelCall:
     subagent_name: str | None = None
     # The tool call that launched this subagent.
     parent_tool_id: str | None = None
+    # Who served the model, when the agent can use several.
+    provider: str | None = None
+    client: str | None = None
     output: str | None = field(default=None, metadata={"content": True})
     type: str = "model_call"
 

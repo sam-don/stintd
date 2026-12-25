@@ -7,6 +7,7 @@ module does not understand are skipped, not guessed at.
 
 import json
 import os
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -20,6 +21,9 @@ INTERRUPTED = "[Request interrupted by user"
 # Text the program itself adds as a user message, before versions that say so.
 NOT_A_PROMPT = ("<task-notification>", "<local-command-", "<bash-stdout>", "<bash-stderr>", INTERRUPTED)
 ORIGINS = {"human": "human", "peer": "agent"}
+# Checked because it becomes a metric label.
+CLIENT = re.compile(r"[a-z][a-z0-9-]{0,39}")
+COWORK = "local-agent-mode-sessions"
 FINAL_STOPS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
 
 
@@ -30,6 +34,7 @@ class _Turn:
     start_ns: int
     end_ns: int
     prompt: str
+    client: str | None = None
     finished: bool = False
     interrupted: bool = False
     last_call: "_Call | None" = None
@@ -41,6 +46,7 @@ class _Call:
     turn_id: str | None
     start_ns: int
     end_ns: int
+    client: str | None = None
     model: str | None = None
     stop_reason: str | None = None
     error: bool = False
@@ -105,9 +111,12 @@ def _tokens(usage):
 class _Parser:
     """Takes rows one at a time. snapshot() can be called at any point."""
 
-    def __init__(self, session_id, subagent, keep_content=True):
+    def __init__(self, session_id, subagent, client=None, keep_content=True):
         self.out = Transcript(session_id, subagent)
         self.keep_content = keep_content
+        # Fixed when the folder tells, or whatever the newest row says.
+        self.fixed_client = client
+        self.client = client
         self.number = 0
         self.turns = []
         self.calls = {}
@@ -151,6 +160,9 @@ class _Parser:
         elif row.get("isSidechain") is True:
             return
         self.now = parse_time(row.get("timestamp")) or self.now
+        client = _text(row.get("entrypoint"))
+        if client and not self.fixed_client:
+            self.client = client if CLIENT.fullmatch(client) else None
         if kind == "user":
             self.user(row, number)
         elif kind == "assistant":
@@ -186,7 +198,7 @@ class _Parser:
             if self.turns:
                 self.turns[-1].finished = True
             self.turns.append(
-                _Turn(self.turn_id, origin, self.now, self.now, prompt if self.keep_content else "")
+                _Turn(self.turn_id, origin, self.now, self.now, prompt if self.keep_content else "", self.client)
             )
 
     def starts_turn(self, row, prompt):
@@ -217,7 +229,7 @@ class _Parser:
         if call is None:
             # The line is written when output arrives. The request was sent after
             # the prompt or tool result before it.
-            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now)
+            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now, self.client)
             self.calls[call_id] = call
             if self.turns:
                 self.turns[-1].last_call = call
@@ -276,6 +288,7 @@ class _Parser:
                     subagent_id=helper.id if helper else None,
                     subagent_name=helper.name if helper else None,
                     parent_tool_id=helper.parent_tool_id if helper else None,
+                    client=call.client,
                     output="\n\n".join(call.texts) or None,
                 )
             )
@@ -329,13 +342,14 @@ class _Parser:
             start_ns=turn.start_ns,
             end_ns=max(turn.end_ns, last_ns),
             outcome=outcome,
+            client=turn.client,
             prompt=turn.prompt or None,
         )
 
 
-def parse(lines, session_id, subagent=None):
+def parse(lines, session_id, subagent=None, client=None):
     """Parse transcript lines, given as text or bytes."""
-    parser = _Parser(session_id, subagent)
+    parser = _Parser(session_id, subagent, client)
     for line in lines:
         parser.line(line)
     return parser.snapshot()
@@ -355,11 +369,12 @@ def _subagent(path):
 
 
 def _identity(path):
-    """The session id and subagent. A subagent takes its parent's session id."""
+    """The session id, subagent, and client. A subagent takes its parent's session id."""
+    client = "cowork" if COWORK in path.parts else None
     if "subagents" in path.parts and path.name.startswith("agent-"):
         last = len(path.parts) - 1 - path.parts[::-1].index("subagents")
-        return path.parts[last - 1], _subagent(path)
-    return path.stem, None
+        return path.parts[last - 1], _subagent(path), client
+    return path.stem, None, client
 
 
 def read(path):
@@ -371,6 +386,8 @@ def read(path):
 
 class Follower:
     """Reads a transcript as it grows, without its prompts, replies, or tool data."""
+
+    keep = False
 
     def __init__(self, path):
         self.path = Path(path)
@@ -428,6 +445,7 @@ def remove_copies(transcripts):
 
 class Claude:
     agent = AGENT
+    name = "claude"
 
     def __init__(self, config=None):
         self.config = Path(config or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -449,3 +467,28 @@ class Claude:
     follow = staticmethod(Follower)
     read = staticmethod(read)
     originals = staticmethod(remove_copies)
+
+
+class Cowork(Claude):
+    """Cowork sessions of Claude Desktop, each with a Claude folder of its own.
+
+    The Code tab of Claude Desktop uses the same folder as Claude Code.
+    """
+
+    name = "claude cowork"
+
+    def __init__(self, root=None):
+        config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+        self.root = Path(root or Path(config) / "Claude" / COWORK)
+
+    def watches(self, parts):
+        # account / organisation / session / .claude / projects / ...
+        # The same tree holds plugins and skills, which are not sessions.
+        return len(parts) <= 3 or (parts[3] == ".claude" and (len(parts) == 4 or parts[4] == "projects"))
+
+    def source_of(self, path):
+        parts = path.relative_to(self.root).parts if path.is_relative_to(self.root) else ()
+        return path if path.suffix == ".jsonl" and parts[3:5] == (".claude", "projects") else None
+
+    def find(self):
+        return [path for config in sorted(self.root.glob("*/*/*/.claude")) for path in find(config)]

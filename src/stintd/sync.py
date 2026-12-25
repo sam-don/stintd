@@ -49,7 +49,7 @@ class Collector:
         for source in self.sources:
             mine = source.find() if paths is None else sorted(p for p in paths if p.is_relative_to(source.root))
             new += self._collect(source, mine, now_ns, problems)
-        self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS}
+        self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS or f[0].keep}
         return new, problems
 
     def _collect(self, source, paths, now_ns, problems):

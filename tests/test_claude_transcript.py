@@ -131,7 +131,8 @@ class Prices(unittest.TestCase):
 class Commands(unittest.TestCase):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(FIXTURES), HOME="/nonexistent", GROK_HOME="/nonexistent"):
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(FIXTURES), HOME="/nonexistent", GROK_HOME="/nonexistent",
+                             XDG_DATA_HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent"):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 return cli.main(list(args)), out.getvalue(), err.getvalue()
 

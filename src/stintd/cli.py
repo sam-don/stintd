@@ -107,12 +107,12 @@ def usage_by_model(transcripts):
 
 
 def show_usage(args):
-    agents, complete = {}, True
+    found, complete = {}, True
     for source in all_sources():
         transcripts, all_read = read_transcripts(source, source.find())
         complete = complete and all_read
-        if models := usage_by_model(transcripts):
-            agents[source.agent] = models
+        found.setdefault(source.agent, []).extend(transcripts)
+    agents = {agent: models for agent, transcripts in found.items() if (models := usage_by_model(transcripts))}
     if args.json:
         plain = {a: {m: r | {"tokens": asdict(r["tokens"])} for m, r in models.items()} for a, models in agents.items()}
         print(json.dumps({"agents": plain}, indent=2))
@@ -218,7 +218,7 @@ def main(argv=None):
     usage.add_argument("--json", action="store_true", help="print JSON")
     usage.set_defaults(run=show_usage)
     events = commands.add_parser("events", help="print the events in transcripts, one per line")
-    events.add_argument("files", nargs="+", help="transcript files, or Grok session folders")
+    events.add_argument("files", nargs="+", help="transcript files, Grok session folders, or an OpenCode database")
     events.add_argument("--content", action="store_true", help="include prompts, replies, and tool data (Claude Code only)")
     events.set_defaults(run=show_events)
     once = commands.add_parser("sync", help="send new activity, without prompts or tool data, then exit")
