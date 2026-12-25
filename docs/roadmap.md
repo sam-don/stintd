@@ -28,6 +28,8 @@ Each step is useful by itself.
 - [ ] **4. Omarchy bar plugin.** In its own repository, `omarchy-stintd`, because
   Omarchy installs a plugin from the root of a repository.
   - [x] A socket that tells what every agent is doing, as it changes
+  - [x] The bar item, with live sessions and today's usage
+  - [ ] Going to the window of a session
 - [ ] **5. Settings app.** *Done when* a new user gets from install to first trace
   without editing a file.
 - [ ] **6. First release.**
