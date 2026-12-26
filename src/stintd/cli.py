@@ -110,10 +110,12 @@ def show_usage(args):
         transcripts, all_read = read_transcripts(source, source.find(), content=DEFAULT_CONTENT)
         complete = complete and all_read
         found.setdefault(source.agent, []).extend(transcripts)
-    unknown = sum(c.tokens is None for transcripts in found.values() for t in transcripts for c in t.model_calls)
-    if unknown:
-        print(f"stintd: {unknown:,} turns in the Grok Build app are not included, because it does not record tokens",
-              file=sys.stderr)
+    unknown = [(c.agent, c.client) for transcripts in found.values() for t in transcripts for c in t.model_calls
+               if c.tokens is None]
+    for key, about in ((("grok", "app"), "in the Grok Build app are not included, because it does not record tokens"),
+                       (("grok", "cli"), "that were cut off in the Grok CLI are not included, because it did not record their tokens")):
+        if count := unknown.count(key):
+            print(f"stintd: {count:,} turns {about}", file=sys.stderr)
     agents = {agent: models for agent, transcripts in found.items() if (models := usage_by_model(transcripts))}
     if args.json:
         plain = {a: {m: r | {"tokens": asdict(r["tokens"])} for m, r in models.items()} for a, models in agents.items()}
