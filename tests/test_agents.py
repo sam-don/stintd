@@ -1,15 +1,17 @@
 """Antigravity and Grok, with made-up sessions written the way they write them."""
 
 import hashlib
+import io
 import json
 import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from stintd import service
+from stintd import cli, service
 from stintd.antigravity import Antigravity
 from stintd.claude_transcript import Claude
 from stintd.events import Tokens
@@ -100,7 +102,7 @@ class GrokHome:
         self.source, self.root = Grok(root), Path(root) / "agent-host" / "sessions"
 
     def save(self, session, turns, messages=(), archived=(), usage=()):
-        """turns: (id, start ms, [(tool id, start ms, end ms)])."""
+        """turns: (id, start ms, [(tool id, start ms, end ms)]), or None if no model answered."""
         folder, blobs = self.root / session, {}
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -112,9 +114,10 @@ class GrokHome:
         built = []
         for turn_id, start, tools in turns:
             asked = put(proto(f1=b"SECRET", f25=BASE // MS + start, f26=BASE // MS + start))
-            steps = [put(proto(f1=proto(f1=b"SECRET", f2=BASE // MS + start + 1)))]
-            for tool_id, began, ended in tools:
-                tool = proto(f8=b"SECRET", f57=tool_id.encode(), f59=BASE // MS + began, f60=BASE // MS + ended)
+            steps = [] if tools is None else [put(proto(f1=proto(f1=b"SECRET", f2=BASE // MS + start + 1)))]
+            for tool_id, began, ended in tools or ():
+                tool = proto(f8=b"SECRET", f57=tool_id.encode(), f59=BASE // MS + began,
+                             **({"f60": BASE // MS + ended} if ended is not None else {}))
                 steps.append(put(proto(f2=tool)))
             built.append(put(proto(f1=proto(f1=asked, f2=steps, f3=turn_id.encode()))))
         names = [put(json.dumps(m).encode()) for m in messages]
@@ -279,7 +282,8 @@ class GrokCase(Case):
         })
         self.assertEqual((turns["t1"].start_ns - BASE, turns["t1"].end_ns - BASE), (SECOND, 10_500 * MS))
         self.assertEqual(turns["t2"].end_ns - BASE, 62 * SECOND)
-        first, undone = out.model_calls
+        first, cut_off, undone = out.model_calls
+        self.assertEqual((cut_off.turn_id, cut_off.model, cut_off.tokens, cut_off.complete), ("t2", None, None, True))
         self.assertEqual((first.calls, first.tokens), (3, Tokens(input=100, cache_read=900, output=50, reasoning=1)))
         self.assertEqual(first.cost_nano_usd, 100 * 2000 + 900 * 500 + 50 * 6000)
         self.assertEqual(undone.cost_nano_usd, 200_000 * 4000 + 12000)
@@ -291,10 +295,85 @@ class GrokCase(Case):
         tool_span = next(s for s in spans if s["name"] == "execute_tool Read")
         self.assertEqual(tool_span["parentSpanId"], turn_span["spanId"])
 
+    def test_a_turn_that_was_cut_off_ends_with_unknown_tokens(self):
+        turns = [("t1", 1000, [("a", 2000, 3000), ("b", 2500, None)])]
+        for prefix, outcome in (("unfinished", "interrupted"), ("failed", "error")):
+            with self.subTest(prefix):
+                folder = self.grok.save(prefix, turns, usage=[(f"{prefix}:t1", 10, 0, 0, 0, 0)])
+                out = self.grok.source.read(folder)
+                self.assertEqual([(t.id, t.outcome, t.origin, t.end_ns - BASE) for t in out.turns],
+                                 [("t1", outcome, "human", 10_500 * MS)])
+                self.assertEqual([(c.id, c.tokens, c.cost_nano_usd, c.error, c.client, c.output) for c in out.model_calls],
+                                 [("t1/unknown", None, None, outcome == "error", "cli", "SECRET")])
+                self.assertEqual([(t.id, t.end_ns - BASE) for t in out.tool_calls],
+                                 [("a", 3000 * MS), ("b", 10_500 * MS)])
+
+    def test_a_cut_off_turn_is_saved_once_without_waiting_for_another(self):
+        store = Store(self.temp / "state.db", "host", 0)
+        self.addCleanup(store.close)
+        collector = Collector(store, [self.grok.source])
+        first = ("t1", 1000, [("a", 2000, 3000), ("b", 2500, None)])
+        cut = ("unfinished:t1", 10, 0, 0, 0, 0)
+        folder = self.grok.save("s1", [first], usage=[cut])
+        self.assertEqual(collector.collect(BASE + 60 * SECOND), (4, []))
+        self.assertIn("t1", collector.followers[folder][0].saved)
+        self.assertEqual({(c.name, c.labels.get("outcome")) for c in store.counters()}, {("stintd.turns", "interrupted")})
+        self.grok.save("s1", [first, ("t2", 70_000, [])], usage=[cut, ("t2", 80, 1, 100, 20, 7)])
+        self.assertEqual(collector.collect(BASE + 120 * SECOND), (2, []))
+
+    def test_tokens_that_grok_adds_later_are_not_also_unknown(self):
+        for usage in (
+            [("unfinished:t1", 10, 0, 0, 0, 0), ("usage:t1", 10, 1, 100, 20, 7), ("t2", 70, 1, 100, 20, 7)],
+            [("usage:t1", 10, 1, 100, 20, 7), ("unfinished:t1", 10, 0, 0, 0, 0), ("t2", 70, 1, 100, 20, 7)],
+        ):
+            with self.subTest(first=usage[0][0]):
+                folder = self.grok.save("s1", [("t1", 1000, []), ("t2", 60_000, [])], usage=usage)
+                out = self.grok.source.read(folder)
+                self.assertEqual([(t.id, t.outcome, t.origin) for t in out.turns],
+                                 [("t1", "interrupted", "human"), ("t2", "completed", "human")])
+                self.assertEqual([(c.id, c.turn_id, c.start_ns - BASE, c.tokens.output, c.output) for c in out.model_calls],
+                                 [("t1/grok-4.7", "t1", SECOND, 7, "SECRET"), ("t2/grok-4.7", "t2", 60 * SECOND, 7, "SECRET")])
+        # When usage: arrives during the settle window, t1/unknown is never saved.
+        store = Store(self.temp / "late.db", "host", 0)
+        self.addCleanup(store.close)
+        collector = Collector(store, [self.grok.source])
+        late = self.grok.save("s2", [("t1", 1000, [])], usage=[("unfinished:t1", 10, 0, 0, 0, 0)])
+        self.assertEqual(collector.collect(BASE + 15 * SECOND, [late]), (0, []))
+        self.grok.usage("s2", [("unfinished:t1", 10, 0, 0, 0, 0), ("usage:t1", 10, 1, 100, 20, 7)])
+        self.assertEqual(collector.collect(BASE + 20 * SECOND, [late]), (1, []))
+        self.assertEqual(collector.collect(BASE + 60 * SECOND, [late]), (1, []))
+        self.assertEqual(sorted(store.db.execute("SELECT type, id FROM seen")),
+                         [("model_call", "t1/grok-4.7"), ("turn", "t1")])
+        # A completed entry beats an unfinished one, and failed with tokens marks the call as an error.
+        mixed = self.grok.save("s3", [("t1", 1000, []), ("t2", 2000, [])], usage=[
+            ("t1", 10, 1, 100, 20, 7), ("unfinished:t1", 10, 0, 0, 0, 0), ("failed:t2", 20, 1, 100, 20, 5)])
+        out = self.grok.source.read(mixed)
+        self.assertEqual([(t.id, t.outcome) for t in out.turns], [("t1", "completed"), ("t2", "error")])
+        self.assertEqual([(c.id, c.error) for c in out.model_calls], [("t1/grok-4.7", False), ("t2/grok-4.7", True)])
+        # A usage: entry without a database still ends cleanly.
+        solo = self.grok.save("s4", [], usage=[("usage:t1", 10, 1, 100, 20, 7)])
+        (solo / "session.sqlite").unlink()
+        out = self.grok.source.read(solo)
+        self.assertEqual([(t.id, t.outcome, t.origin) for t in out.turns], [("t1", "interrupted", "unknown")])
+        self.assertEqual([(c.id, c.turn_id, c.tokens.output) for c in out.model_calls], [("t1/grok-4.7", "t1", 7)])
+
+    def test_a_turn_that_failed_before_an_answer_used_nothing(self):
+        folder = self.grok.save("s1", [("t1", 1000, None)], usage=[("failed:t1", 10, 0, 0, 0, 0)])
+        out = self.grok.source.read(folder)
+        self.assertEqual(([t.outcome for t in out.turns], out.model_calls), (["error"], []))
+
+    def test_usage_says_which_turns_are_missing(self):
+        self.grok.save("s1", [("t1", 1000, [])], usage=[("unfinished:t1", 10, 0, 0, 0, 0)])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("stintd.cli.all_sources", return_value=[self.grok.source]), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(cli.main(["usage"]), 0)
+        self.assertIn("1 turns that were cut off in the Grok CLI are not included", err.getvalue())
+        self.assertNotIn("app", err.getvalue())
+
     def test_only_usage_or_only_a_database(self):
         folder = self.session()
         (folder / "usage.json").unlink()
-        self.assertEqual(self.grok.source.read(folder).model_calls, [])
+        self.assertEqual([(c.turn_id, c.tokens) for c in self.grok.source.read(folder).model_calls], [("t1", None), ("t2", None)])
         self.session()
         (folder / "session.sqlite").unlink()
         self.assertEqual(len(self.grok.source.read(folder).model_calls), 2)

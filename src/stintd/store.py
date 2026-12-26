@@ -64,7 +64,9 @@ def ready_at(event):
     if event.type == "turn":
         return None if event.outcome is None else event.end_ns + TURN_SETTLES_NS
     if event.type == "model_call":
-        return event.end_ns if event.complete else event.end_ns + CALL_GIVES_UP_NS
+        if not event.complete:
+            return event.end_ns + CALL_GIVES_UP_NS
+        return event.end_ns + TURN_SETTLES_NS if event.tokens is None else event.end_ns
     return event.end_ns
 
 
