@@ -78,6 +78,9 @@ agent does not say.
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
+- When a Grok CLI turn is cut off, by Ctrl+C or a closed terminal for example, Grok ends it
+  without writing down its tokens. Its `tokens` is `null`, so its usage is missing from the
+  totals. After a crash the turn has no end either, until another one begins.
 - An Antigravity summary of the conversation has tokens but no model.
 - Grok charges more for a prompt of 200,000 tokens or more. Single prompts are not
   recorded, so the average prompt of the turn decides, and the price is less certain.
