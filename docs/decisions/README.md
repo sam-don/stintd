@@ -9,3 +9,7 @@ old one. Add a new one that replaces it.
 4. [One trace per turn](0004-one-trace-per-turn.md)
 5. [Omarchy first](0005-omarchy-first.md)
 6. [Metrics are running totals](0006-metrics-are-running-totals.md)
+7. [Several directories per source, and one identity per machine](0007-several-directories-and-one-identity.md)
+8. [Keep history locally, and keep projects private](0008-local-history-and-project-privacy.md)
+9. [Keep OTLP JSON, and convert when sending](0009-otlp-json-convert-when-sending.md)
+10. [A cost is fixed when it is saved](0010-cost-fixed-when-saved.md)
