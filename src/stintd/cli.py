@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -84,6 +85,22 @@ def load_config():
 def configured_sources(config=None):
     config = config or load_config()
     return open_sources(config)
+
+
+def show_watch(args):
+    from stintd import watch
+
+    return watch.run(compact=args.compact, once_only=args.once, refresh=args.refresh)
+
+
+def refresh_seconds(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number of seconds") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than zero")
+    return value
 
 
 def show_status(args):
@@ -504,6 +521,11 @@ def main(argv=None):
     status = commands.add_parser("status", help="show running agent sessions")
     status.add_argument("--json", action="store_true", help="print JSON")
     status.set_defaults(run=show_status)
+    watching = commands.add_parser("watch", help="show a live dashboard of running sessions")
+    watching.add_argument("--compact", action="store_true", help="use a narrow layout")
+    watching.add_argument("--once", action="store_true", help="print one snapshot and exit")
+    watching.add_argument("--refresh", type=refresh_seconds, default=1.0, help="seconds between updates")
+    watching.set_defaults(run=show_watch)
     usage = commands.add_parser("usage", help="show tokens and API prices for every session")
     usage.add_argument("--json", action="store_true", help="print JSON")
     usage.set_defaults(run=show_usage)
