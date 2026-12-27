@@ -79,32 +79,85 @@ def traces_key(backend):
     return f"{parts.scheme}://{parts.hostname}:{port}{parts.path}|{encoding}|{compression}"
 
 
-def _secrets(backend):
-    found = list(getattr(backend, "secrets", ()) or ())
-    authorization = getattr(backend, "authorization", None)
-    if authorization and authorization not in found:
-        found.append(authorization)
-        scheme, _, token = authorization.partition(" ")
-        if scheme.lower() == "bearer" and token and token not in found:
-            found.append(token)
-        if scheme.lower() == "basic" and token:
+def authorization_secrets(authorization):
+    """The Authorization header, its bare token, and a Basic password."""
+    if not authorization:
+        return []
+    found = [authorization]
+    scheme, _, token = authorization.partition(" ")
+    if token:
+        found.append(token)
+        if scheme.lower() == "basic":
             try:
                 decoded = base64.b64decode(token.encode()).decode()
             except (ValueError, UnicodeDecodeError):
                 decoded = ""
             if ":" in decoded:
-                found.append(decoded.split(":", 1)[1])
-    for _, value in getattr(backend, "headers", ()) or ():
-        if value not in found:
-            found.append(value)
+                password = decoded.split(":", 1)[1]
+                if password and password not in found:
+                    found.append(password)
     return found
+
+
+def _secrets(backend):
+    found = []
+    for item in (*(getattr(backend, "secrets", ()) or ()), *authorization_secrets(getattr(backend, "authorization", None))):
+        if item and item not in found:
+            found.append(item)
+    return found
+
+
+def _secret_forms(secret):
+    forms = [secret]
+    escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
+    if escaped != secret:
+        forms.append(escaped)
+    return forms
+
+
+def _read_limit(secrets):
+    longest = 0
+    for secret in secrets:
+        for form in _secret_forms(secret):
+            longest = max(longest, len(form))
+    return max(ERROR_READ, longest + ERROR_READ)
+
+
+def _read_reply(handle, secrets, minimum=ERROR_READ):
+    limit = max(minimum, _read_limit(secrets))
+    raw = handle.read(limit + 1)
+    return raw[:limit], len(raw) > limit
 
 
 def _redact(text, secrets):
     if any(secret and len(secret) < 4 for secret in secrets):
         return ""
-    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+    forms = []
+    for secret in secrets:
+        if secret:
+            forms.extend(_secret_forms(secret))
+    for secret in sorted(forms, key=len, reverse=True):
         text = text.replace(secret, "[redacted]")
+    return text
+
+
+def _redact_tail(text, secrets):
+    """Hide a secret prefix left at the end of a truncated reply."""
+    forms = []
+    for secret in secrets:
+        if secret and len(secret) >= 4:
+            forms.extend(_secret_forms(secret))
+    for secret in sorted(set(forms), key=len, reverse=True):
+        for size in range(min(len(secret) - 1, len(text)), 3, -1):
+            if text.endswith(secret[:size]):
+                return text[:-size] + "[redacted]"
+    return text
+
+
+def _shown(text, secrets, truncated=False):
+    text = _redact(_plain(text), secrets)
+    if truncated and text:
+        text = _redact_tail(text, secrets)
     return text
 
 
@@ -116,7 +169,7 @@ def _plain(text):
     return "".join(c if c.isprintable() else " " for c in text)
 
 
-def _error_text(raw, content_type, secrets):
+def _error_text(raw, content_type, secrets, truncated=False):
     """What the server says is wrong, if that is short enough to show."""
     if _protobuf(content_type):
         try:
@@ -127,7 +180,7 @@ def _error_text(raw, content_type, secrets):
         text = raw.decode("utf-8", "replace").strip()
         if text[:1] in ("", "<") or text == "{}":
             return ""
-    text = _redact(_plain(text), secrets)
+    text = _shown(text, secrets, truncated)
     if not text:
         return ""
     return ": " + text[:ERROR_SHOW]
@@ -135,11 +188,11 @@ def _error_text(raw, content_type, secrets):
 
 def _reason(error, secrets):
     try:
-        raw = error.read(ERROR_READ)
+        raw, truncated = _read_reply(error, secrets)
     except (OSError, http.client.HTTPException):
         return ""
     content_type = error.headers.get("Content-Type", "") if error.headers else ""
-    return _error_text(raw, content_type, secrets)
+    return _error_text(raw, content_type, secrets, truncated)
 
 
 def _tls_context(path):
@@ -198,8 +251,15 @@ def _safe_warning(text, secrets):
     """Redact a backend warning and keep it short enough to log."""
     if not text:
         return None
-    text = _redact(_plain(text), secrets)
-    return text[:ERROR_SHOW] or None
+    plain = _plain(text)
+    redacted = _redact(plain, secrets)
+    if redacted:
+        return redacted[:ERROR_SHOW] or None
+    # A short secret hides the server's words, not that data was rejected.
+    head, sep, _ = plain.partition(" rejected")
+    if sep and head.isdigit():
+        return f"{head} rejected"
+    return None
 
 
 def _success(answer, content_type):
@@ -243,11 +303,12 @@ def post(backend, body):
     request = urllib.request.Request(backend.url, data=body, headers=headers)
     try:
         with _open(request, backend) as response:
-            answer = response.read(65536)
+            answer, _ = _read_reply(response, secrets, minimum=65536)
             reply_type = response.headers.get("Content-Type", "")
     except urllib.error.HTTPError as error:
         with error:
-            message = f"HTTP {error.code} {error.reason}{_reason(error, secrets)}"
+            reason = _shown(str(error.reason or ""), secrets)
+            message = f"HTTP {error.code} {reason}{_reason(error, secrets)}"
         # These say the data itself is bad. Anything else, such as a wrong
         # address or password, can be fixed, so the data is kept.
         if error.code == 413:

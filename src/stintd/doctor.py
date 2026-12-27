@@ -164,7 +164,7 @@ def _tls_hint(signal, error):
 def advice(signal, error, url="", accepted=False):
     text = str(error).lower()
     status = getattr(error, "status", None)
-    tls = _tls_hint(signal, error)
+    tls = _tls_hint(signal, error) if status is None else None
     if tls:
         return tls
     if status in (401, 403):

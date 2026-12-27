@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.mask import _SECRET_FIELD, mask
-from stintd.sender import check_url
+from stintd.sender import authorization_secrets, check_url
 
 SIGNALS = ("traces", "metrics")
 SETTINGS = "config.json"
@@ -387,24 +387,14 @@ def _check_authorization(authorization, signal):
     return authorization
 
 
-def _basic_password(authorization):
-    if not authorization.startswith("Basic "):
-        return None
-    try:
-        decoded = base64.b64decode(authorization[6:].encode(), validate=False).decode()
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if ":" not in decoded:
-        return None
-    return decoded.split(":", 1)[1]
-
-
-def _forgotten(saved):
+def _forgotten(saved, public=False):
     bits = []
     if isinstance(saved, dict) and saved.get("authorization"):
         bits.append("password")
     if isinstance(saved, dict) and saved.get("headers"):
         bits.append("headers")
+    if public:
+        bits.append("public headers")
     if not bits:
         return None
     return f"Forgot the saved {' and '.join(bits)} for another server."
@@ -640,8 +630,8 @@ class Settings:
         data = _load(self.directory / SETTINGS)
         data.pop(f"{signal}_ca_file", None)
         if path is not None:
-            resolved = str(Path(path).expanduser().resolve())
-            data[f"{signal}_ca_file"] = check_ca_file(resolved)
+            saved = os.path.abspath(Path(path).expanduser())
+            data[f"{signal}_ca_file"] = check_ca_file(saved)
         _save(self.directory / SETTINGS, data)
 
     def listed_headers(self, signal):
@@ -679,9 +669,14 @@ class Settings:
         config = _load(self.directory / SETTINGS)
         credentials = _load(self.directory / CREDENTIALS)
         public_server, public_values = _public_block(config.get(f"{signal}_headers"), signal)
+        dropped_public = bool(public_values) and public_server != here
         if public_server != here:
             public_values = {}
         entry, warning = _entry(credentials, signal, here)
+        if dropped_public:
+            saved = credentials.get(signal)
+            stale = saved if isinstance(saved, dict) and saved.get("server") != here else None
+            warning = _forgotten(stale, public=True)
         secret_values = _secret_headers(entry, signal) if entry.get("server") == here else {}
         combined = {**public_values, **secret_values, name: value}
         if len(combined) > MAX_HEADERS:
@@ -783,13 +778,7 @@ class Settings:
         if isinstance(saved, dict) and saved.get("server") == here:
             if saved.get("authorization") is not None:
                 authorization = _check_authorization(saved.get("authorization"), signal)
-                secrets.append(authorization)
-                scheme, _, token = authorization.partition(" ")
-                if scheme.lower() == "bearer" and token:
-                    secrets.append(token)
-                password = _basic_password(authorization)
-                if password:
-                    secrets.append(password)
+                secrets.extend(authorization_secrets(authorization))
             secret = _secret_headers(saved, signal)
             secrets.extend(secret.values())
         merged = {**public, **secret}

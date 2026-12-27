@@ -30,7 +30,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - run: pip install 'opentelemetry-proto==1.46.2'
+      - run: pip install . 'opentelemetry-proto==1.46.2'
+      - run: python -c "from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest; from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest"
       - run: python -m unittest tests.test_otlp_official -v
   panel:
     runs-on: ubuntu-24.04
