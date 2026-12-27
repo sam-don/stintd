@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from stintd import claude_state, grok_app
+from stintd.sources import is_dir
 from stintd.antigravity import Antigravity, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
@@ -350,7 +351,10 @@ def _live_folders(source):
         return [source.directory / "conversations", source.directory / "presence"]
     if source.id == "grok":
         found = [source.root, source.directory / "session-writers"]
-        found += [source.root / lock.stem for lock in (source.directory / "session-writers").glob("*.lock")]
+        try:
+            found += [source.root / lock.stem for lock in (source.directory / "session-writers").glob("*.lock")]
+        except OSError:
+            pass
         return found
     if source.id in ("grok-app", "opencode"):
         return [source.root]
@@ -364,14 +368,17 @@ def folders(sources=None):
         found = [claude_state.config_dir() / "sessions", grok_root, grok_root.parent / "session-writers",
                  grok_app.GrokApp().root, OpenCode().root]
         # Grok keeps each session in a folder of its own.
-        found += [grok_root / lock.stem for lock in (grok_root.parent / "session-writers").glob("*.lock")]
+        try:
+            found += [grok_root / lock.stem for lock in (grok_root.parent / "session-writers").glob("*.lock")]
+        except OSError:
+            pass
         for source in (Antigravity(), AntigravityApp()):
             found += [source.root.parent / "conversations", source.root.parent / "presence"]
-        return [folder for folder in found if folder.is_dir()]
+        return [folder for folder in found if is_dir(folder)]
     found = []
     for source in sources:
         found += _live_folders(source)
-    return [folder for folder in found if folder.is_dir()]
+    return [folder for folder in found if is_dir(folder)]
 
 
 def read_all(readers=None, sources=None):

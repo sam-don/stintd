@@ -67,6 +67,10 @@ class Counter:
     sent: int
 
 
+def better(new, old):
+    return _better(new, old)
+
+
 def _better(new, old):
     """Whether `new` should replace `old` when both copies are read together."""
     if new.type == "model_call" and old.type == "model_call" and new.complete != old.complete:
@@ -78,6 +82,8 @@ def _better(new, old):
         old_tokens = old.tokens.total if old.tokens else -1
         if new_tokens != old_tokens:
             return new_tokens > old_tokens
+    if new.end_ns is None or old.end_ns is None:
+        return old.end_ns is None and new.end_ns is not None
     return new.end_ns >= old.end_ns
 
 
@@ -315,10 +321,13 @@ class Store:
             if not ready:
                 self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
 
-    def since_ns(self, path):
+    def _root_times(self):
+        return list(self.db.execute("SELECT path, since_ns FROM roots"))
+
+    def since_ns(self, path, roots=None):
         """When metrics from this file start counting. Unknown files use installation."""
         path = Path(path)
-        rows = list(self.db.execute("SELECT path, since_ns FROM roots"))
+        rows = self._root_times() if roots is None else roots
         owned = [(root, since) for root, since in rows if path == Path(root) or path.is_relative_to(root)]
         if not owned:
             return self.installed_ns
@@ -361,14 +370,15 @@ class Store:
                     (start, left, name, labels),
                 )
 
-    def record(self, files, now_ns, content=DEFAULT_CONTENT):
+    def record(self, files, now_ns, content=DEFAULT_CONTENT, copies=None):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
 
         `stat` is (size, time). It must be from before the file was read, so that a later write is
-        noticed next time.
+        noticed next time. `copies` maps (agent, type, id) to every path that held that event.
         """
         fresh = []
         chosen = {}
+        paths_for = {key: list(paths) for key, paths in (copies or {}).items()}
         with self._transaction():
             for path, stat, events in files:
                 due = None
@@ -380,28 +390,40 @@ class Store:
                         due = min(when, due or when)
                         continue
                     key = (event.agent, event.type, event.id)
+                    paths_for.setdefault(key, [])
+                    if path not in paths_for[key]:
+                        paths_for[key].append(path)
                     previous = chosen.get(key)
-                    if previous is None or _better(event, previous[0]):
-                        chosen[key] = (event, path)
+                    if previous is None or _better(event, previous):
+                        chosen[key] = event
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
                     (str(path), *stat, due),
                 )
-            for event, path in chosen.values():
+            for key, event in chosen.items():
                 added = self.db.execute(
                     "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
                 )
                 if added.rowcount:
-                    fresh.append((event, path))
+                    fresh.append((event, paths_for.get(key) or []))
             self._count(fresh, now_ns)
             self._count_days([event for event, _ in fresh])
             self._queue([event for event, _ in fresh], content)
         return len(fresh)
 
     def _count(self, events, now_ns):
-        for event, path in events:
-            # Older usage is sent as traces only, or it would appear as today's.
-            if event.end_ns < self.since_ns(path):
+        roots = self._root_times()
+        since_for = {}
+        for event, paths in events:
+            # Count the event if any copy belongs to a root where it already counts.
+            times = []
+            for path in paths:
+                key = str(path)
+                if key not in since_for:
+                    since_for[key] = self.since_ns(path, roots)
+                times.append(since_for[key])
+            since = min(times, default=self.installed_ns)
+            if event.end_ns < since:
                 continue
             for name, labels, amount in counts(event):
                 self.db.execute(

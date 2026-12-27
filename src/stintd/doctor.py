@@ -11,10 +11,10 @@ from urllib.parse import urlsplit
 from stintd.events import DEFAULT_CONTENT
 from stintd.sender import Refused, Unavailable, post
 from stintd.settings import SIGNALS, SOURCE_IDS
-from stintd.sources import open_sources
+from stintd.sources import folder_problem, open_sources
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
-from stintd.systemd import PASSED_ON, unit_path
+from stintd.systemd import PASSED_ON, unit_path, unquote
 
 # How many of an agent's newest sessions to try.
 SAMPLE = 5
@@ -54,8 +54,11 @@ def check_agent(source, now_ns, enabled=True, explicit=False):
         return result("off", "disabled in settings")
     if getattr(source, "duplicate", False):
         return result("off", "same folder as another directory")
-    if not source.root.is_dir():
+    problem = folder_problem(source.root)
+    if problem == "not found":
         return result("warn" if explicit else "off", "not found")
+    if problem:
+        return result("fail", problem)
     found = []
     try:
         for path in source.find():
@@ -196,7 +199,7 @@ def _unit_environment():
     found = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("Environment="):
-            value = line.removeprefix("Environment=").strip('"')
+            value = unquote(line.removeprefix("Environment="))
             if "=" in value:
                 name, _, text = value.partition("=")
                 found[name] = text
@@ -208,13 +211,16 @@ def check_environment(config):
     unit = _unit_environment()
     if not unit:
         return checks
-    using_default = any("default" in config.sources[source_id].directories for source_id in SOURCE_IDS)
-    if not using_default:
-        for name in ("CLAUDE_CONFIG_DIR", "GROK_HOME"):
-            if os.environ.get(name):
-                checks.append(Check("settings", name, "warn", f"{name} is set, but no source uses default"))
-        return checks
+    uses_default = {
+        "CLAUDE_CONFIG_DIR": ("claude", "default" in config.sources["claude"].directories),
+        "GROK_HOME": ("grok", "default" in config.sources["grok"].directories),
+    }
+    for name, (source_id, default) in uses_default.items():
+        if os.environ.get(name) and not default:
+            checks.append(Check("settings", name, "warn", f"{name} is set, but {source_id} uses only explicit directories"))
     for name in PASSED_ON:
+        if name in uses_default and not uses_default[name][1]:
+            continue
         shell, saved = os.environ.get(name), unit.get(name)
         if shell != saved and (shell or saved):
             checks.append(Check("settings", name, "warn", "the service and this shell disagree",

@@ -15,7 +15,8 @@ from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, witho
 from stintd import doctor, live, service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
-from stintd.sources import TYPES, _realpath, inner_folder_hint, open_sources, resolved_directories, source_for
+from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
+from stintd.store import better
 from stintd.settings import SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_host_name
 from stintd.sync import state_dir, sync
 
@@ -129,7 +130,13 @@ def show_usage(args):
         transcripts = []
         for source in group:
             read, all_read = [], True
-            for path in source.find():
+            try:
+                paths = source.find()
+            except OSError as error:
+                print(f"stintd: cannot read {source.directory}: {error.strerror}", file=sys.stderr)
+                complete = False
+                continue
+            for path in paths:
                 try:
                     read.append(source.read(path, content=DEFAULT_CONTENT))
                 except (OSError, ValueError) as error:
@@ -138,6 +145,12 @@ def show_usage(args):
                     all_read = False
             complete = complete and all_read
             transcripts.extend(read)
+        best = {}
+        for transcript in transcripts:
+            for call in transcript.model_calls:
+                key = (call.agent, "model_call", call.id)
+                if key not in best or better(call, best[key]):
+                    best[key] = call
         kept = [item for _, item in group[0].originals(transcripts)]
         unique = []
         for transcript in kept:
@@ -147,7 +160,10 @@ def show_usage(args):
                 if key in seen:
                     continue
                 seen.add(key)
-                calls.append(call)
+                chosen = best.get(key, call)
+                if chosen is not call and chosen.session_id != call.session_id:
+                    chosen = replace(chosen, session_id=call.session_id)
+                calls.append(chosen)
             unique.append(replace(transcript, model_calls=calls))
         found.setdefault(group[0].agent, []).extend(unique)
     unknown = [(c.agent, c.client) for transcripts in found.values() for t in transcripts for c in t.model_calls
@@ -249,8 +265,11 @@ def list_sources(args):
             marks = []
             if entry == "default":
                 marks.append("default")
-            if not path.exists():
+            problem = folder_problem(path)
+            if problem == "not found":
                 marks.append("not found")
+            elif problem:
+                marks.append("unreadable")
             duplicate = real_dir in seen_dirs or real_root in seen_roots
             if duplicate:
                 marks.append("same folder")
@@ -259,7 +278,7 @@ def list_sources(args):
             extra = f"  ({', '.join(marks)})" if marks else ""
             rows.append((source_id, state, f"{path}{extra}"))
             payload.append({"source": source_id, "enabled": source.enabled, "directory": str(path),
-                            "default": entry == "default", "found": path.exists(), "duplicate": duplicate})
+                            "default": entry == "default", "found": exists(path), "duplicate": duplicate})
     for source_id in config.unknown_sources:
         rows.append((source_id, "unknown", ""))
         payload.append({"source": source_id, "enabled": None, "directory": None})
@@ -292,7 +311,7 @@ def source_command(args):
                 hint = inner_folder_hint(args.source, directory)
                 if hint:
                     print(f"stintd: {directory} looks like an inner folder; use {hint} instead?", file=sys.stderr)
-                if not Path(directory).exists():
+                if not exists(directory):
                     print(f"stintd: {directory} was not found, and was saved anyway", file=sys.stderr)
         if args.verb == "add-dir":
             settings.add_source_directory(args.source, directories[0])

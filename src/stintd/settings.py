@@ -105,9 +105,27 @@ def _reject_constant(name):
 def loads(text, path="JSON"):
     try:
         data = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant)
+    except RecursionError:
+        raise ValueError(f"{path} is nested too deeply") from None
     except ValueError as error:
         raise ValueError(f"{path} is not valid JSON: {error}") from None
     return data
+
+
+def expanded_directory(entry, environ=os.environ):
+    """The path a saved directory entry names, keeping `default` as it is."""
+    if entry == "default":
+        return entry
+    home = Path(environ.get("HOME") or Path.home())
+    if entry == "~":
+        return str(home)
+    if entry.startswith("~/"):
+        return str(home / entry[2:])
+    return str(Path(entry))
+
+
+def same_directory(left, right, environ=os.environ):
+    return left == right or expanded_directory(left, environ) == expanded_directory(right, environ)
 
 
 def _load(path):
@@ -400,7 +418,7 @@ class Settings:
         directories = list(parsed.directories)
         if current is None or "directories" not in (current or {}):
             directories = ["default"]
-        if directory not in directories:
+        if not any(same_directory(directory, saved) for saved in directories):
             directories.append(directory)
         self.set_source_directories(source_id, directories)
 
@@ -411,9 +429,10 @@ class Settings:
             if not isinstance(current, dict):
                 raise ValueError(f"unknown source {source_id}")
             directories = list(current.get("directories") or [])
-            if directory not in directories:
+            match = next((saved for saved in directories if same_directory(directory, saved)), None)
+            if match is None:
                 raise ValueError(f"{directory} is not a directory of {source_id}")
-            directories.remove(directory)
+            directories.remove(match)
 
             def change_unknown(parsed, entry):
                 updated = dict(entry)
@@ -427,20 +446,21 @@ class Settings:
             return
         parsed = check_source(source_id, current or {})
         directories = list(parsed.directories)
-        if directory not in directories:
+        match = next((saved for saved in directories if same_directory(directory, saved)), None)
+        if match is None:
             raise ValueError(f"{directory} is not a directory of {source_id}")
         if len(directories) == 1:
             raise ValueError("cannot remove the last directory; disable the source instead")
-        directories.remove(directory)
+        directories.remove(match)
         self.set_source_directories(source_id, directories)
 
     def reset_source(self, source_id):
-        def change(parsed, current):
-            return None
-
-        if source_id not in SOURCE_IDS and self.source_entry(source_id) is None:
+        data = _load(self.directory / SETTINGS)
+        sources = dict(data.get("sources") or {})
+        if source_id not in SOURCE_IDS and source_id not in sources:
             raise ValueError(f"unknown source {source_id}")
-        self._edit_source(source_id, change)
+        sources.pop(source_id, None)
+        self._save_sources(data, sources)
 
     def set_authorization(self, signal, authorization):
         """Save a password for the server now configured, or forget it with None."""

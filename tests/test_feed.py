@@ -140,6 +140,17 @@ class Feeding(unittest.TestCase):
         self.start()
         self.assertEqual(self.connect()[1]()["number"], 1)
 
+    def test_use_keeps_a_connected_client(self):
+        self.start()
+        client, read = self.connect()
+        self.assertEqual(read()["number"], 1)
+        self.feed.use([])
+        self.until(lambda: self.feed.is_alive() and self.feed.clients)
+        self.assertGreaterEqual(client.fileno(), 0)
+        self.used = 3
+        self.feed.nudge()
+        self.assertEqual(read()["today"], 3)
+
     def test_a_fault_is_logged_and_ends_only_the_view(self):
         self.start()
         self.sessions = RuntimeError("odd")

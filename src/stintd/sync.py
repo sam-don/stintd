@@ -5,12 +5,13 @@ import os
 import socket
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from stintd import sender
 from stintd.events import DEFAULT_CONTENT
 from stintd.sources import owner_of
-from stintd.store import SECOND, Store, ready_at
+from stintd.store import SECOND, Store, better, ready_at
 
 # A file quiet for this long is forgotten, and read from the start if it changes.
 FOLLOW_NS = 3600 * SECOND
@@ -74,7 +75,12 @@ class Collector:
                 mine = []
                 seen = set()
                 for source in group:
-                    for path in source.find():
+                    try:
+                        found = source.find()
+                    except OSError as error:
+                        problems.append(f"cannot read {source.directory}: {error.strerror}")
+                        continue
+                    for path in found:
                         owner = owner_of(path, group) or source
                         if path not in seen and not getattr(owner, "duplicate", False):
                             seen.add(path)
@@ -110,18 +116,33 @@ class Collector:
                 self.store.postpone_file(path, now_ns + RETRY_READ_NS)
         if not read:
             return 0
+        transcripts = [transcript for _, _, transcript, _ in read]
+        best, copies = {}, {}
+        for path, _, transcript, _ in read:
+            for event in transcript.events():
+                key = (event.agent, event.type, event.id)
+                copies.setdefault(key, [])
+                if path not in copies[key]:
+                    copies[key].append(path)
+                if key not in best or better(event, best[key]):
+                    best[key] = event
         by_transcript = {id(transcript): (path, stat) for path, stat, transcript, _ in read}
-        files = [
-            (*by_transcript[id(original)], kept.events())
-            for original, kept in source.originals([t for _, _, t, _ in read])
-        ]
+        files = []
+        for original, kept in source.originals(transcripts):
+            events = []
+            for event in kept.events():
+                chosen = best.get((event.agent, event.type, event.id), event)
+                if chosen is not event and getattr(chosen, "session_id", None) != event.session_id:
+                    chosen = replace(chosen, session_id=event.session_id)
+                events.append(chosen)
+            files.append((*by_transcript[id(original)], events))
         # Originals come first, so a copy saved later still counts as seen.
         new, group, size = 0, [], 0
         for number, file in enumerate(files, 1):
             group.append(file)
             size += len(file[2])
             if size >= GROUP_EVENTS or number == len(files):
-                new += self.store.record(group, now_ns, content=self.content)
+                new += self.store.record(group, now_ns, content=self.content, copies=copies)
                 group, size = [], 0
                 if number < len(files):
                     send()

@@ -96,8 +96,35 @@ def resolved_directories(source_id, config=None, environ=os.environ):
 def _realpath(path):
     try:
         return Path(path).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return Path(path).absolute()
+
+
+def is_dir(path):
+    """Whether path is a directory. An unreadable parent counts as no."""
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
+def exists(path):
+    """Whether path exists. An unreadable parent counts as no."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return False
+
+
+def folder_problem(path):
+    """None if the folder can be searched, otherwise a short reason."""
+    try:
+        if Path(path).is_dir():
+            next(Path(path).iterdir(), None)
+            return None
+        return "not found"
+    except OSError as error:
+        return f"cannot read its folder: {error.strerror}"
 
 
 def default_sources(environ=os.environ):

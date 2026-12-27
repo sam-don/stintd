@@ -11,7 +11,7 @@ from pathlib import Path
 from stintd import feed, sender
 from stintd.pricing import use as use_prices
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS
-from stintd.sources import known_sources, owner_of, open_sources
+from stintd.sources import folder_problem, is_dir, known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
 from stintd.sync import STATE, Collector, only_one, open_store
 from stintd.watcher import Watcher
@@ -28,6 +28,11 @@ WATCHED = {SETTINGS, CREDENTIALS, PRICES}
 
 def log(message):
     print(message, file=sys.stderr, flush=True)
+
+
+def _where(source):
+    problem = folder_problem(source.directory)
+    return source.directory if problem is None else problem
 
 
 class Problems:
@@ -111,33 +116,40 @@ class Service:
             self.metrics_at = 0
         if not self.pinned and not startup:
             for source in self.sources:
-                where = source.directory if source.directory.is_dir() else "not found"
-                self.problems.log(f"{source.name}: {where}")
+                self.problems.log(f"{source.name}: {_where(source)}")
 
     def _swap_sources(self, sources):
         old = {(getattr(s, "id", s.agent), str(getattr(s, "directory", s.root))): s for s in self.sources}
         kept, added, removed = [], [], []
+        duplicate_changed = False
         for source in sources:
             key = (getattr(source, "id", source.agent), str(getattr(source, "directory", source.root)))
             if key in old:
                 previous = old.pop(key)
-                previous.duplicate = getattr(source, "duplicate", False)
+                duplicate = getattr(source, "duplicate", False)
+                if getattr(previous, "duplicate", False) != duplicate:
+                    duplicate_changed = True
+                previous.duplicate = duplicate
                 kept.append(previous)
             else:
                 added.append(source)
         removed = list(old.values())
         remaining = [*kept, *added]
-        if removed:
-            keep = [self.settings.directory, *(source.root for source in remaining)]
-            self.watcher.remove([source.root for source in removed], keep=keep)
+        readable = [source for source in remaining if not getattr(source, "duplicate", False)]
+        if removed or duplicate_changed:
+            keep = [self.settings.directory, *(source.root for source in readable)]
+            drop = [source.root for source in removed]
+            if duplicate_changed:
+                drop += [source.root for source in remaining if getattr(source, "duplicate", False)]
+            self.watcher.remove(drop, keep=keep)
             self.collector.followers = {
                 path: follower for path, follower in self.collector.followers.items()
-                if owner_of(path, remaining) is not None
+                if owner_of(path, readable) is not None
             }
-            self.changed = {path for path in self.changed if owner_of(path, remaining) is not None}
+            self.changed = {path for path in self.changed if owner_of(path, readable) is not None}
         self.sources = remaining
         self.collector.sources = self.sources
-        if added or removed:
+        if added or removed or duplicate_changed:
             self.look_at = 0
         if self.view:
             self.view.use(self.sources)
@@ -174,7 +186,15 @@ class Service:
     def watch(self, source):
         """Watch an agent's folders. One that is not installed is not a problem."""
         root = source.root
-        return self.watcher.add_tree(root, lambda p: source.watches(p.relative_to(root).parts)) or not root.is_dir()
+        problem = folder_problem(root)
+        if problem == "not found":
+            return True
+        if problem:
+            return False
+        try:
+            return self.watcher.add_tree(root, lambda p: source.watches(p.relative_to(root).parts)) or not is_dir(root)
+        except OSError:
+            return False
 
     def work(self):
         now = self.clock()
@@ -279,7 +299,7 @@ def run(sources, settings, directory):
                 saved=view.nudge if view else lambda: None, view=view,
             )
             for source in service.sources:
-                log(f"{source.name}: {source.directory if source.directory.is_dir() else 'not found'}")
+                log(f"{source.name}: {_where(source)}")
             for name, backend in service.backends.items():
                 log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
             log(f"content: {service.collector.content}")

@@ -17,10 +17,12 @@ from stintd.events import ModelCall, Tokens, Turn
 from stintd.grok import Grok
 from stintd.pricing import load_user
 from stintd.settings import Settings
-from stintd.sources import open_sources, source_for
+from stintd.sources import _realpath, open_sources, source_for
 from stintd.store import SCHEMA_VERSION, Store
 from stintd.sync import Collector, sync
 from stintd.watcher import Watcher
+from stintd import settings as settings_mod
+from stintd import systemd
 from test_sync import AFTER, BEFORE, HOUR, SyncCase, attributes
 
 
@@ -80,6 +82,11 @@ class SettingsLoad(unittest.TestCase):
                 write_config(self.directory, data)
                 with self.assertRaises(ValueError):
                     self.settings.load()
+
+    def test_deeply_nested_json_is_invalid(self):
+        with self.assertRaises(ValueError) as raised:
+            settings_mod.loads("[" * 10000 + "]" * 10000)
+        self.assertIn("nested too deeply", str(raised.exception))
 
     def test_unknown_keys_are_kept(self):
         write_config(self.directory, {"future": 1, "sources": {"plugin": {"enabled": True}}})
@@ -146,6 +153,24 @@ class Commands(SyncCase):
         self.assertEqual(code, 0)
         self.assertIn("Saved totals are kept", output)
         self.assertEqual(self.cli("source", "remove-dir", "claude", "default")[0], 1)
+
+    def test_tilde_directory_can_be_removed_and_is_not_duplicated(self):
+        home = self.state / "home"
+        work = home / "claude-work"
+        work.mkdir(parents=True)
+        write_config(self.state / "stintd", {"sources": {"claude": {"directories": ["default", "~/claude-work"]}}})
+        self.assertEqual(self.cli("source", "add-dir", "claude", "~/claude-work")[0], 0)
+        saved = json.loads((self.state / "stintd" / "config.json").read_text())
+        self.assertEqual(saved["sources"]["claude"]["directories"], ["default", "~/claude-work"])
+        self.assertEqual(self.cli("source", "remove-dir", "claude", "~/claude-work")[0], 0)
+        saved = json.loads((self.state / "stintd" / "config.json").read_text() or "{}")
+        self.assertNotIn("~/claude-work", saved.get("sources", {}).get("claude", {}).get("directories", []))
+
+    def test_reset_removes_a_broken_entry(self):
+        write_config(self.state / "stintd", {"sources": {"claude": {"directories": []}}})
+        self.assertEqual(self.cli("source", "reset", "claude")[0], 0)
+        saved = json.loads((self.state / "stintd" / "config.json").read_text() or "{}")
+        self.assertNotIn("claude", saved.get("sources", {}))
 
     def test_host_and_resources(self):
         code, output = self.cli("set", "host-name", "work-laptop")
@@ -428,6 +453,69 @@ class Collection(SyncCase):
         output = next(c.value for c in store.counters() if c.labels.get("type") == "output")
         self.assertEqual(output, 4)
 
+    def write_copy(self, root, name, call_id, finished, tokens):
+        path = root / "projects" / "demo" / f"{name}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stop = ',"stop_reason":"end_turn"' if finished else ""
+        path.write_text(
+            f'{{"type":"user","timestamp":"2026-01-02T12:00:00Z","promptId":"{name}","turnOrigin":"human",'
+            f'"message":{{"content":"hi"}}}}\n'
+            f'{{"type":"assistant","timestamp":"2026-01-02T12:00:01Z","message":{{"id":"{call_id}","model":"claude-opus-5-6"'
+            f'{stop},"content":[],"usage":{{"input_tokens":{tokens},"output_tokens":{tokens}}}}}}}\n'
+        )
+        return path
+
+    def test_stale_copy_loses_to_finished_copy(self):
+        stale, finished = self.state / "stale", self.state / "finished"
+        self.write_copy(stale, "shared", "shared-call", False, 1)
+        self.write_copy(finished, "shared", "shared-call", True, 4)
+        for order in ([stale, finished], [finished, stale]):
+            with self.subTest(order=[path.name for path in order]):
+                store = Store(self.state / f"{order[0].name}.db", "host", BEFORE)
+                self.addCleanup(store.close)
+                with mock.patch("stintd.sync.GROUP_EVENTS", 1):
+                    Collector(store, [Claude(path) for path in order]).collect(AFTER)
+                output = next(c.value for c in store.counters() if c.labels.get("type") == "output")
+                self.assertEqual(output, 4)
+                env = self.only_claude(order)
+                env["XDG_CONFIG_HOME"] = str(self.state / f"cfg-{order[0].name}")
+                write_config(self.state / f"cfg-{order[0].name}" / "stintd", {
+                    "sources": {"claude": {"directories": [str(path) for path in order]},
+                                **{name: {"enabled": False} for name in
+                                   ("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app", "opencode")}},
+                })
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.main(["usage", "--json"]), 0)
+                usage = json.loads(out.getvalue())
+                self.assertEqual(usage["agents"]["claude"]["claude-opus-5-6"]["tokens"]["output"], 4)
+
+    def token_total(self, store):
+        return sum(c.value for c in store.counters() if c.name == "stintd.tokens")
+
+    def test_copy_in_a_new_directory_still_counts(self):
+        for index, names in enumerate((("old", "new"), ("new", "old"))):
+            with self.subTest(order=names):
+                old, new = self.state / f"old-{index}", self.state / f"new-{index}"
+                shutil.copytree(self.config, old)
+                fresh = Store(self.state / f"count-{index}.db", "host", BEFORE)
+                self.addCleanup(fresh.close)
+                Collector(fresh, [Claude(old)]).collect(AFTER)
+                before = self.token_total(fresh)
+                self.write_copy(old, "copied", f"copied-call-{index}", True, 3)
+                self.write_copy(new, "copied", f"copied-call-{index}", True, 3)
+                fresh.ensure_roots([Claude(old), Claude(new)], AFTER)
+                order = [old, new] if names[0] == "old" else [new, old]
+                Collector(fresh, [Claude(path) for path in order]).collect(AFTER + HOUR)
+                self.assertEqual(self.token_total(fresh) - before, 6)
+
+    def test_symlink_loop_does_not_crash_realpath(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        left, right = self.state / "loop-a", self.state / "loop-b"
+        left.symlink_to(right.name)
+        right.symlink_to(left.name)
+        self.assertIsInstance(_realpath(left), Path)
+
 
 class Identity(unittest.TestCase):
     def setUp(self):
@@ -655,6 +743,49 @@ class Reload(SyncCase):
                             for folder in watched))
         self.assertEqual(self.service.look_at, 0)
 
+    def test_unpinned_startup_collects(self):
+        self.only_claude(True)
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        env = {"XDG_CONFIG_HOME": str(self.settings.directory.parent), "HOME": str(self.state / "home"),
+               "CLAUDE_CONFIG_DIR": str(self.config)}
+        with mock.patch.dict(os.environ, env):
+            started = service.Service(
+                None, self.settings, self.store, watcher, lambda: self.now, self.logged.append
+            )
+        self.assertFalse(started.pinned)
+        self.assertTrue(any(source.id == "claude" for source in started.sources))
+        started.work()
+        self.assertGreater(self.store.db.execute("SELECT count(*) FROM seen").fetchone()[0], 0)
+
+    def test_reordering_a_symlink_looks_again(self):
+        other = self.state / "claude-alias"
+        other.mkdir(parents=True)
+        (other / "projects").symlink_to(self.config / "projects")
+        self.service.pinned = False
+        write_config(self.settings.directory, {
+            "traces_url": f"{self.backend.url}/v1/traces",
+            "metrics_url": f"{self.backend.url}/v1/metrics",
+            "sources": {"claude": {"directories": [str(self.config), str(other)]},
+                        **{name: {"enabled": False} for name in
+                           ("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app", "opencode")}},
+        })
+        env = {"XDG_CONFIG_HOME": str(self.settings.directory.parent), "HOME": str(self.state / "home")}
+        with mock.patch.dict(os.environ, env):
+            self.service.load_settings()
+            self.service.work()
+            self.assertGreater(self.service.look_at, 0)
+            write_config(self.settings.directory, {
+                "traces_url": f"{self.backend.url}/v1/traces",
+                "metrics_url": f"{self.backend.url}/v1/metrics",
+                "sources": {"claude": {"directories": [str(other), str(self.config)]},
+                            **{name: {"enabled": False} for name in
+                               ("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app", "opencode")}},
+            })
+            self.service.load_settings()
+        self.assertEqual(self.service.look_at, 0)
+        self.assertEqual([source.duplicate for source in self.service.sources if source.id == "claude"], [False, True])
+
 
 class LiveAndDoctor(SyncCase):
     def test_disabled_source_is_absent_from_live(self):
@@ -768,6 +899,71 @@ class LiveAndDoctor(SyncCase):
         for command in (["status"], ["usage"], ["sync"], ["run"]):
             with self.subTest(command=command), mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main(command), 1)
+
+    def lock(self, path):
+        path.chmod(0)
+        self.addCleanup(lambda: path.chmod(0o700))
+        try:
+            next(path.iterdir(), None)
+        except PermissionError:
+            return
+        self.skipTest("permissions are not enforced")
+
+    def test_unreadable_directory_is_isolated(self):
+        blocked = self.state / "blocked-parent" / "claude-blocked"
+        blocked.mkdir(parents=True)
+        self.lock(blocked.parent)
+        other = self.state / "readable-claude"
+        shutil.copytree(self.config, other)
+        write_config(self.state / "stintd", {
+            "sources": {"claude": {"directories": [str(blocked), str(other)]},
+                        **{name: {"enabled": False} for name in
+                           ("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app", "opencode")}},
+        })
+        env = {"XDG_CONFIG_HOME": str(self.state), "HOME": str(self.state / "home")}
+        settings = Settings(self.state / "stintd")
+        store = Store(self.state / "unread.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        logged = []
+        with mock.patch.dict(os.environ, env):
+            started = service.Service(None, settings, store, watcher, lambda: self.now, logged.append)
+            started.work()
+            self.assertGreater(store.db.execute("SELECT count(*) FROM seen").fetchone()[0], 0)
+            started.load_settings()
+            checks = doctor.examine(None, settings, self.state, False, self.now)
+            self.assertTrue(any(c.status == "fail" and "cannot read" in c.message for c in checks))
+            sources = open_sources(settings.load())
+            live.folders(sources)
+            listed = io.StringIO()
+            with contextlib.redirect_stdout(listed):
+                self.assertEqual(cli.main(["config", "source", "list"]), 0)
+            self.assertIn("unreadable", listed.getvalue())
+        self.assertTrue(any("cannot read" in str(message) for message in logged))
+
+    def test_doctor_environment_warnings(self):
+        settings = Settings(self.state / "settings")
+        unit = self.state / "settings" / "systemd" / "user" / "stintd.service"
+        unit.parent.mkdir(parents=True)
+        quoted = systemd.quote('CLAUDE_CONFIG_DIR=/tmp/a%b\\c"d')
+        unit.write_text(f"[Service]\nEnvironment={quoted}\n", encoding="utf-8")
+        write_config(settings.directory, {
+            "sources": {"claude": {"directories": [str(self.config)]},
+                        "grok": {"directories": ["default"]}},
+        })
+        env = {"XDG_CONFIG_HOME": str(self.state / "settings"), "HOME": str(self.state / "home"),
+               "CLAUDE_CONFIG_DIR": '/tmp/a%b\\c"d', "GROK_HOME": "/tmp/grok"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            checks = doctor.examine(None, settings, self.state, False, self.now)
+        messages = {(c.name, c.message) for c in checks}
+        self.assertIn(("CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR is set, but claude uses only explicit directories"), messages)
+        self.assertNotIn(("GROK_HOME", "GROK_HOME is set, but grok uses only explicit directories"), messages)
+        self.assertFalse(any(c.name == "CLAUDE_CONFIG_DIR" and "disagree" in c.message for c in checks))
+        write_config(settings.directory, {"sources": {"claude": {"directories": ["default"]}}})
+        with mock.patch.dict(os.environ, env, clear=False):
+            checks = doctor.examine(None, settings, self.state, False, self.now)
+        self.assertFalse(any(c.name == "CLAUDE_CONFIG_DIR" and "disagree" in c.message for c in checks))
 
     def test_watcher_can_remove_a_folder(self):
         watcher = Watcher()
