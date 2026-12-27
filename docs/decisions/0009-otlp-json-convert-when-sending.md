@@ -1,6 +1,6 @@
 # 9. Keep OTLP JSON, and convert when sending
 
-2026-12-27. Proposed.
+2026-12-27. Accepted.
 
 Most OTLP backends accept JSON over HTTP. VictoriaMetrics accepts only protobuf, and
 Grafana Cloud recommends protobuf. Some backends need custom headers or a private

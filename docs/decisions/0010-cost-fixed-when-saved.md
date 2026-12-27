@@ -1,6 +1,6 @@
 # 10. A cost is fixed when it is saved
 
-2026-12-27. Proposed.
+2026-12-27. Accepted.
 
 Users need their own prices for local, routed, new, and discounted models. Prices also
 change after calls were counted. Metrics are running totals

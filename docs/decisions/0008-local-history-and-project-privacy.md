@@ -1,6 +1,6 @@
 # 8. Keep history locally, and keep projects private
 
-2026-12-27. Proposed.
+2026-12-27. Accepted.
 
 Usage reports read every transcript each time, and agents delete old transcripts. People
 want usage by project, but a path can hold a username, a customer, or an unannounced

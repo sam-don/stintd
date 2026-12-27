@@ -1,6 +1,6 @@
 # 7. Several directories per source, and one identity per machine
 
-2026-12-27. Proposed.
+2026-12-27. Accepted.
 
 People keep separate work and personal profiles, and install agents in unusual places.
 Environment variables name only one directory, and a service may not see the ones set in
