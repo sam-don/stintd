@@ -10,7 +10,7 @@ from stintd import cli, doctor
 from stintd.claude_transcript import Claude
 from stintd.grok import Grok
 from stintd.settings import Settings
-from stintd.store import SECOND
+from stintd.store import SECOND, Store
 from stintd.sync import only_one
 from test_agents import files_under
 from test_sync import SyncCase
@@ -58,13 +58,17 @@ class Doctor(SyncCase):
     def test_answers_and_what_to_do(self):
         self.connect()
         for status, expected, hint in ((401, "fail", "config login"), (404, "fail", "path"), (302, "fail", "redirects"),
-                                       (503, "fail", None), (400, "warn", "normal")):
+                                       (503, "fail", None), (400, "warn", None)):
             with self.subTest(status=status):
-                self.backend.answers = [status] * 2
+                # A 400 also tries the other encoding once for each signal.
+                self.backend.answers = [status] * 4
                 found = self.examine()
                 for name in ("traces", "metrics"):
                     self.assertEqual(found[name].status, expected)
                     self.assertIn(hint or "", found[name].hint or "")
+                if status == 400:
+                    self.assertIn("kept until", found["traces"].hint)
+                    self.assertIn("normal", found["metrics"].hint)
         self.assertNotIn("GET /elsewhere", self.backend.paths)
 
     def test_nothing_is_listening(self):
@@ -110,6 +114,14 @@ class Doctor(SyncCase):
         self.sync(metrics=False)
         self.assertIn("1 failed", self.examine()["saved"].message)
         self.now += 3600 * SECOND
+        # After a successful send, a 400 is treated as bad data and dropped.
+        self.sync(metrics=False)
+        saved = Store(self.state / "state.db", "host", self.now)
+        saved.db.execute(
+            "INSERT INTO outbox (body, spans) VALUES (?, 1)",
+            (b'{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"made-up"}]}]}]}',),
+        )
+        saved.close()
         self.backend.answers = [400]
         self.sync(metrics=False)
         self.assertIn("dropped", self.examine()["saved"].message)

@@ -75,9 +75,17 @@ to these buckets, so nothing later needs to know which agent it came from.
 - After a failure everything waits, longer each time up to five minutes. A batch that
   fails goes behind the others. Only data the backend calls invalid is dropped. A wrong
   address or password keeps it.
-- A web page in reply means the address is wrong, so the data is kept.
+- JSON is the default and the only format in the queue. Traces and metrics can each
+  use protobuf, converted just before sending. Gzip is a separate choice and comes
+  last. Size limits apply to the JSON.
+- Until a traces address, path, encoding and compression have accepted a request,
+  HTTP 400 or 422 keeps the batch and retries. After that, a batch the backend calls
+  invalid is dropped and counted.
+- A web page in reply means the address is wrong, so the data is kept. A protobuf
+  reply is read as protobuf.
 - `stintd doctor` tests each backend with a valid request that has nothing in it, so
-  checking never stores anything.
+  checking never stores anything. After HTTP 400 or 415 it can try the other encoding
+  once and say which setting to change. It never changes settings by itself.
 - Span ids are derived from the source data, so a retry cannot create duplicates.
 - The first run sends old sessions as traces only. Metrics start at installation,
   or old usage would appear as today's. A directory added later counts metrics from
@@ -174,6 +182,9 @@ client connects and reads. Each message is one line of JSON:
   nothing is planned. Prompts, replies, and tool data can still contain paths.
 - No product telemetry. Incoming telemetry, once it is built, will be accepted from this
   machine only.
-- Passwords and tokens are kept in their own file that only the user can read. They are
-  never logged or accepted as a command argument, and are sent only to the server they
-  were saved for. Redirects are not followed.
+- Passwords, tokens, and secret headers are kept in their own file that only the user
+  can read. They are never logged or accepted as a command argument, and are sent only
+  to the server they were saved for. A public header is kept in `config.json`, also
+  tied to that server. Redirects are not followed.
+- Each signal can use a custom CA file. Certificates and host names are always
+  verified.

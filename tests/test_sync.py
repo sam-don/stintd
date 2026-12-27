@@ -1,3 +1,4 @@
+import gzip
 import json
 import shutil
 import sqlite3
@@ -10,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import otlp_decode
 from stintd import cli, sender, store
 from stintd.claude_transcript import Claude, parse_time
 from stintd.settings import Backend as Address
@@ -27,19 +29,33 @@ class Backend:
     def __init__(self):
         self.answers, self.traces, self.metrics, self.paths = [], [], [], []
         self.reason = b"{}"
+        self.requests = []
         backend = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
                 backend.paths.append(self.path)
+                encoding = self.headers.get("Content-Encoding", "")
+                kind = self.headers.get("Content-Type", "")
+                raw = gzip.decompress(body) if encoding == "gzip" else body
+                if "protobuf" in kind:
+                    decoded = otlp_decode.metrics(raw) if "metrics" in self.path else otlp_decode.traces(raw)
+                else:
+                    decoded = json.loads(raw or b"{}")
+                backend.requests.append({
+                    "path": self.path, "headers": dict(self.headers), "body": body,
+                    "decoded": decoded, "encoding": encoding, "type": kind,
+                })
                 status = backend.answers.pop(0) if backend.answers else 200
                 if status == 200:
-                    (backend.metrics if "metrics" in self.path else backend.traces).append(json.loads(body))
+                    (backend.metrics if "metrics" in self.path else backend.traces).append(decoded)
                 self.send_response(status)
                 if status == 302:
                     self.send_header("Location", "/elsewhere")
                 answer = b"{}" if status == 200 else backend.reason
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
                 self.wfile.write(answer)
@@ -183,11 +199,28 @@ class Delivery(SyncCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(self.backend.totals()[("stintd.tokens", "claude", "claude-opus-5-6", "output")], 155)
 
+    def _queue(self, spans=1):
+        saved = store.Store(self.state / "state.db", "host", self.now)
+        self.addCleanup(saved.close)
+        body = b'{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"made-up"}]}]}]}'
+        saved.db.execute("INSERT INTO outbox (body, spans) VALUES (?, ?)", (body, spans))
+        return saved
+
     def test_refused_data_is_dropped_and_reported(self):
+        # A 400 is treated as bad data only after this address and format have worked.
+        self.assertEqual(self.sync(metrics=False)[1], 0)
+        saved = self._queue()
+        self.backend.answers = [400]
+        problems = sender.send_traces(saved, Address(f"{self.backend.url}/v1/traces"), lambda: self.now)
+        self.assertEqual(saved.waiting_spans(), 0)
+        self.assertIn("dropped", problems[0])
+
+    def test_http_400_before_success_keeps_the_data(self):
         self.backend.answers = [400]
         _, waiting, problems = self.sync(metrics=False)
-        self.assertEqual(waiting, 0)
-        self.assertIn("dropped", problems[0])
+        self.assertGreater(waiting, 0)
+        self.assertIn("will retry", problems[0])
+        self.assertNotIn("dropped", problems[0])
 
     def test_wrong_address_or_password_keeps_the_data(self):
         for status in (401, 404, 302):

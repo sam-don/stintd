@@ -1,18 +1,28 @@
 """Send waiting traces and metrics to OTLP/HTTP backends."""
 
+import base64
+import gzip
 import http.client
 import json
+import os
 import random
+import ssl
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from stintd import __version__, otlp
+from stintd import __version__, otlp, otlp_proto, wire
 
 TIMEOUT_SECONDS = 10
 FIRST_WAIT_SECONDS = 5
 LONGEST_WAIT_SECONDS = 300
+# Read this much of an error, then redact, then keep a short piece.
+ERROR_READ = 4096
+ERROR_SHOW = 200
+
+# path -> ((path, size, mtime), context)
+_tls_cache = {}
 
 
 class Unavailable(Exception):
@@ -26,6 +36,10 @@ class Unavailable(Exception):
 
 class Refused(Exception):
     """The backend will never accept this data."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class TooLarge(Refused):
@@ -56,47 +70,197 @@ def check_url(url):
     return url
 
 
-def _reason(error):
+def traces_key(backend):
+    """The server, path, encoding and compression a successful trace send is tied to."""
+    parts = urlsplit(backend.url)
+    port = parts.port or {"http": 80, "https": 443}[parts.scheme]
+    encoding = getattr(backend, "encoding", "json")
+    compression = getattr(backend, "compression", "none")
+    return f"{parts.scheme}://{parts.hostname}:{port}{parts.path}|{encoding}|{compression}"
+
+
+def _secrets(backend):
+    found = list(getattr(backend, "secrets", ()) or ())
+    authorization = getattr(backend, "authorization", None)
+    if authorization and authorization not in found:
+        found.append(authorization)
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer" and token and token not in found:
+            found.append(token)
+        if scheme.lower() == "basic" and token:
+            try:
+                decoded = base64.b64decode(token.encode()).decode()
+            except (ValueError, UnicodeDecodeError):
+                decoded = ""
+            if ":" in decoded:
+                found.append(decoded.split(":", 1)[1])
+    for _, value in getattr(backend, "headers", ()) or ():
+        if value not in found:
+            found.append(value)
+    return found
+
+
+def _redact(text, secrets):
+    if any(secret and len(secret) < 4 for secret in secrets):
+        return ""
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def _protobuf(content_type):
+    return "application/x-protobuf" in (content_type or "").split(";")[0].strip().lower()
+
+
+def _plain(text):
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
+def _error_text(raw, content_type, secrets):
     """What the server says is wrong, if that is short enough to show."""
+    if _protobuf(content_type):
+        try:
+            text = wire.message(wire.fields(raw), 2).decode("utf-8", "replace").strip()
+        except ValueError:
+            text = ""
+    else:
+        text = raw.decode("utf-8", "replace").strip()
+        if text[:1] in ("", "<") or text == "{}":
+            return ""
+    text = _redact(_plain(text), secrets)
+    if not text:
+        return ""
+    return ": " + text[:ERROR_SHOW]
+
+
+def _reason(error, secrets):
     try:
-        text = error.read(200).decode("utf-8", "replace").strip()
+        raw = error.read(ERROR_READ)
     except (OSError, http.client.HTTPException):
         return ""
-    if text[:1] in ("", "<") or text == "{}":
-        return ""
-    return ": " + "".join(c if c.isprintable() else " " for c in text)
+    content_type = error.headers.get("Content-Type", "") if error.headers else ""
+    return _error_text(raw, content_type, secrets)
 
 
-def post(backend, body):
-    """Send one request. Return a warning from the backend, or None."""
-    headers = {"Content-Type": "application/json", "User-Agent": f"stintd/{__version__}"}
-    if backend.authorization:
-        headers["Authorization"] = backend.authorization
-    request = urllib.request.Request(backend.url, data=body, headers=headers)
+def _tls_context(path):
     try:
-        with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-            answer = response.read(65536)
-    except urllib.error.HTTPError as error:
-        with error:
-            message = f"HTTP {error.code} {error.reason}{_reason(error)}"
-        # These say the data itself is bad. Anything else, such as a wrong
-        # address or password, can be fixed, so the data is kept.
-        if error.code == 413:
-            raise TooLarge(message) from None
-        if error.code in (400, 422):
-            raise Refused(message) from None
-        raise Unavailable(message, error.code) from None
-    except (OSError, http.client.HTTPException) as error:
-        raise Unavailable(str(getattr(error, "reason", error)) or type(error).__name__) from None
+        info = os.stat(path)
+    except OSError as error:
+        raise Unavailable(f"cannot read the CA file: {error.strerror}") from None
+    key = (path, info.st_size, info.st_mtime_ns)
+    cached = _tls_cache.get(path)
+    if cached and cached[0] == key:
+        return cached[1]
+    try:
+        # Hostname and certificate checks stay on. A custom file replaces the system CAs.
+        context = ssl.create_default_context(cafile=path)
+    except (OSError, ssl.SSLError):
+        raise Unavailable("cannot load the CA file") from None
+    _tls_cache[path] = (key, context)
+    return context
+
+
+def _open(request, backend):
+    ca_file = getattr(backend, "ca_file", None)
+    if ca_file and urlsplit(backend.url).scheme == "https":
+        opener = urllib.request.build_opener(_NoRedirects, urllib.request.HTTPSHandler(context=_tls_context(ca_file)))
+        return opener.open(request, timeout=TIMEOUT_SECONDS)
+    return _opener.open(request, timeout=TIMEOUT_SECONDS)
+
+
+def _prepare(backend, body):
+    encoding = getattr(backend, "encoding", "json")
+    compression = getattr(backend, "compression", "none")
+    content_type = "application/json"
+    if encoding == "protobuf":
+        try:
+            payload = json.loads(body)
+            if "resourceSpans" in payload:
+                body = otlp_proto.traces(body)
+            elif "resourceMetrics" in payload:
+                body = otlp_proto.metrics(body)
+            else:
+                raise ValueError("not an OTLP request")
+        except (ValueError, TypeError, KeyError) as error:
+            raise Refused(f"cannot encode protobuf: {error}") from None
+        content_type = "application/x-protobuf"
+    elif encoding != "json":
+        raise Unavailable(f"unknown encoding {encoding}")
+    if compression == "gzip":
+        # Level 6 and a fixed mtime keep probes and retries identical.
+        body = gzip.compress(body, compresslevel=6, mtime=0)
+    elif compression != "none":
+        raise Unavailable(f"unknown compression {compression}")
+    return body, content_type, compression
+
+
+def _safe_warning(text, secrets):
+    """Redact a backend warning and keep it short enough to log."""
+    if not text:
+        return None
+    text = _redact(_plain(text), secrets)
+    return text[:ERROR_SHOW] or None
+
+
+def _success(answer, content_type):
+    if _protobuf(content_type):
+        try:
+            partial = wire.fields(wire.message(wire.fields(answer), 1))
+            rejected = wire.whole(partial, 1)
+            message = wire.message(partial, 2).decode("utf-8", "replace")
+        except ValueError:
+            return None
+        if rejected:
+            return f"{rejected} rejected: {message}"
+        return message or None
     if answer.lstrip()[:1] == b"<":
         # Something else lives at this address, and it did not keep the data.
         raise Unavailable("answered with a web page", 404)
     try:
         partial = json.loads(answer or b"{}").get("partialSuccess") or {}
         rejected = int(partial.get("rejectedSpans") or partial.get("rejectedDataPoints") or 0)
-        return f"{rejected} rejected: {partial.get('errorMessage', '')}" if rejected else None
+        message = partial.get("errorMessage") or ""
+        if rejected:
+            return f"{rejected} rejected: {message}"
+        return message or None
     except (ValueError, TypeError, AttributeError):
         return None
+
+
+def post(backend, body):
+    """Send one request. Return a warning from the backend, or None."""
+    secrets = _secrets(backend)
+    body, content_type, compression = _prepare(backend, body)
+    headers = {}
+    for name, value in getattr(backend, "headers", ()) or ():
+        headers[name] = value
+    headers["Content-Type"] = content_type
+    headers["User-Agent"] = f"stintd/{__version__}"
+    if compression == "gzip":
+        headers["Content-Encoding"] = "gzip"
+    if backend.authorization:
+        headers["Authorization"] = backend.authorization
+    request = urllib.request.Request(backend.url, data=body, headers=headers)
+    try:
+        with _open(request, backend) as response:
+            answer = response.read(65536)
+            reply_type = response.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as error:
+        with error:
+            message = f"HTTP {error.code} {error.reason}{_reason(error, secrets)}"
+        # These say the data itself is bad. Anything else, such as a wrong
+        # address or password, can be fixed, so the data is kept.
+        if error.code == 413:
+            raise TooLarge(message, error.code) from None
+        if error.code in (400, 422):
+            raise Refused(message, error.code) from None
+        raise Unavailable(message, error.code) from None
+    except ValueError:
+        # http.client puts a damaged header value in this error. Do not repeat it.
+        raise Unavailable("a saved header or password is not valid") from None
+    except (OSError, http.client.HTTPException) as error:
+        raise Unavailable(str(getattr(error, "reason", error)) or type(error).__name__) from None
+    return _safe_warning(_success(answer, reply_type), secrets)
 
 
 def wait_ns(attempts):
@@ -108,6 +272,7 @@ def wait_ns(attempts):
 def send_traces(store, backend, clock=time.time_ns):
     """Send everything that is due. Return a list of problems."""
     problems = []
+    accepted = traces_key(backend)
     while waiting := store.next_trace(clock()):
         row_id, body, spans, attempts = waiting
         try:
@@ -115,6 +280,12 @@ def send_traces(store, backend, clock=time.time_ns):
         except Refused as error:
             if isinstance(error, TooLarge) and store.trace_too_large(row_id, body):
                 continue
+            # Until this address and format have worked, a 400 may be a setting,
+            # not bad data. Keep the batch and try again later.
+            if error.status in (400, 422) and not store.traces_accepted(accepted):
+                store.trace_failed(row_id, clock() + wait_ns(attempts))
+                problems.append(f"traces: will retry: {error}")
+                break
             store.trace_refused(row_id, spans)
             problems.append(f"traces: dropped {spans} spans: {error}")
         except Unavailable as error:
@@ -123,7 +294,7 @@ def send_traces(store, backend, clock=time.time_ns):
             # The rest would fail in the same way.
             break
         else:
-            store.trace_sent(row_id, clock())
+            store.trace_sent(row_id, clock(), accepted)
             if warning:
                 problems.append(f"traces: {warning}")
     return problems

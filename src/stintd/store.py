@@ -518,10 +518,17 @@ class Store:
         row = self.db.execute("SELECT value FROM meta WHERE key = 'metrics_sent_ns'").fetchone()
         return row[0] if row else 0
 
-    def trace_sent(self, row_id, now_ns):
+    def traces_accepted(self, identity):
+        """Whether this server, path, encoding and compression have accepted a trace request."""
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'traces_accepted'").fetchone()
+        return bool(row and row[0] == identity)
+
+    def trace_sent(self, row_id, now_ns, accepted=None):
         with self._transaction():
             self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
             self._sent("traces", now_ns)
+            if accepted:
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('traces_accepted', ?)", (accepted,))
 
     def trace_too_large(self, row_id, body):
         """Replace a request with smaller ones. Return whether that was possible."""

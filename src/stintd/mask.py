@@ -86,6 +86,10 @@ _HEADERS = (
         rf"""((?:[^\s"',;}}{{\\]|{_BACKSLASH}){{8,}})"""
     ),
     re.compile(
+        rf"""(?i)(\b(?:x-honeycomb-team|signoz-ingestion-key)(?:{_QUOTE})?\s*[:=]\s*(?:{_QUOTE})?)"""
+        rf"""((?:[^\s"',;}}{{\\]|{_BACKSLASH}){{4,}})"""
+    ),
+    re.compile(
         rf"""(?i)(\b(?:set-)?cookie(?:{_QUOTE})?\s*:\s*(?:{_QUOTE})?)([^\s=;"'\\]{{1,128}}=[^\r\n"'\\]{{4,}})"""
     ),
     # curl -u user:password
@@ -96,7 +100,8 @@ _HEADERS = (
 )
 
 _HEADER_WORDS = (
-    ("authorization",), ("bearer",), ("x-api-key", "x-auth-token", "x-access-token"), ("cookie",), ("curl",),
+    ("authorization",), ("bearer",), ("x-api-key", "x-auth-token", "x-access-token"),
+    ("x-honeycomb-team", "signoz-ingestion-key"), ("cookie",), ("curl",),
 )
 
 _SECRET_KEY = (
@@ -108,7 +113,8 @@ _SECRET_KEY = (
 _BASIC = re.compile(r"(?i)(\bBasic\s+)([A-Za-z0-9+/]{8,}={0,2})")
 # The name of a JSON field whose whole value is secret.
 _SECRET_FIELD = re.compile(
-    rf"(?i)(?:.{{0,64}}(?:{_SECRET_KEY}|token)|(?:proxy-)?authorization|(?:set-)?cookie)"
+    rf"(?i)(?:.{{0,64}}(?:{_SECRET_KEY}|token)|(?:proxy-)?authorization|(?:set-)?cookie|"
+    rf"x-honeycomb-team|signoz-ingestion-key)"
 )
 
 # Key-value pairs in JSON, .env, YAML, TOML, and shell commands.

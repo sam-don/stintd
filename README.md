@@ -62,6 +62,21 @@ The service starts at every login and sleeps until something happens. `stintd sy
 sends once instead, and `stintd run` stays in the foreground. If a backend needs a token
 or a password, use `stintd config login traces`, with `--user NAME` for a password.
 
+JSON is the default. A backend that wants protobuf, gzip, a custom header, or a private
+certificate authority can be set for traces and metrics separately:
+
+```bash
+stintd config set metrics-encoding protobuf
+stintd config set traces-compression gzip
+stintd config header set traces x-honeycomb-team
+stintd config header set traces x-scope-orgid --public team-a
+stintd config set traces-ca-file /etc/ssl/homelab-ca.pem
+```
+
+Header values are secret unless you pass `--public`. They are read from a prompt or
+standard input, kept for the configured server, and never logged. Certificates and
+host names are always verified.
+
 If something does not arrive, `stintd doctor` checks each step and says what to fix:
 
 ```console
