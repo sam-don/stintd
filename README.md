@@ -25,8 +25,13 @@ permission, so in its CLI that shows as `working`.
 finish. It uses the service when that is running, and reads the agents itself when it
 is not. `--compact` fits a narrow pane, and a narrow terminal uses that layout anyway.
 `--refresh SECONDS` sets how often the dashboard redraws and, without the service, how
-often it looks at the agents. `--once` prints one snapshot and exits. Press `q` or
-Ctrl-C to leave.
+often it looks at the agents. The interval must be from 0.1 to 3600 seconds. `--once`
+prints one snapshot and exits. Press `q` or Ctrl-C to leave.
+
+The cost shown for today is the known API price. Calls whose price is not known are
+left out of that figure, so it can be lower than the full cost. Without the service,
+usage comes from the last saved totals and is marked as saved usage. If nothing is
+saved for today, usage is unknown.
 
 ```console
 $ stintd usage

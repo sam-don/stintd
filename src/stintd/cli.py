@@ -98,8 +98,8 @@ def refresh_seconds(text):
         value = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError("must be a number of seconds") from None
-    if not math.isfinite(value) or value <= 0:
-        raise argparse.ArgumentTypeError("must be a finite number greater than zero")
+    if not math.isfinite(value) or value < 0.1 or value > 3600:
+        raise argparse.ArgumentTypeError("must be a finite number from 0.1 to 3600 seconds")
     return value
 
 
@@ -524,7 +524,7 @@ def main(argv=None):
     watching = commands.add_parser("watch", help="show a live dashboard of running sessions")
     watching.add_argument("--compact", action="store_true", help="use a narrow layout")
     watching.add_argument("--once", action="store_true", help="print one snapshot and exit")
-    watching.add_argument("--refresh", type=refresh_seconds, default=1.0, help="seconds between updates")
+    watching.add_argument("--refresh", type=refresh_seconds, default=1.0, help="seconds between updates, from 0.1 to 3600")
     watching.set_defaults(run=show_watch)
     usage = commands.add_parser("usage", help="show tokens and API prices for every session")
     usage.add_argument("--json", action="store_true", help="print JSON")

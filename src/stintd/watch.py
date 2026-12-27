@@ -168,7 +168,8 @@ def compact_layout(forced, width):
 
 def format_cost(cost):
     number = finite_number(cost)
-    return "unknown" if number is None else f"${number:,.2f}"
+    # The store leaves unpriced calls out of cost_usd, so a number is only the known part.
+    return "unknown" if number is None else f"known ${number:,.2f}"
 
 
 def format_count(value, noun, plural=None):
@@ -178,16 +179,21 @@ def format_count(value, noun, plural=None):
     return f"{value:,} {word}"
 
 
-def today_lines(today, compact):
+def today_lines(today, compact, source=None):
     """Today's usage and cost. A missing or broken summary stays unknown."""
+    saved = source == "standalone"
+    kind = "saved usage" if saved else "today"
     if not isinstance(today, dict):
-        return ["today  unknown"]
+        return [f"{kind}  unknown"]
     agents = today.get("agents")
     day = printable(today.get("day") or "")
     if not isinstance(agents, dict):
-        return ["today  unknown"]
+        return [f"{kind}  unknown"]
     if not agents:
-        label = f"today  {day}".rstrip() if day and not compact else "today"
+        # An empty saved day may mean the daemon has not collected today's usage.
+        if saved:
+            return [f"{kind}  unknown"]
+        label = f"{kind}  {day}".rstrip() if day and not compact else kind
         return [f"{label}  none"]
     rows, costs, turns, tokens = [], [], 0, 0
     known_turns = known_tokens = True
@@ -217,16 +223,15 @@ def today_lines(today, compact):
             )
     numbers = [finite_number(cost) for cost in costs]
     total = None if any(number is None for number in numbers) else sum(numbers)
-    summary = "  ".join(
-        (
-            format_count(turns if known_turns else None, "turn"),
-            format_count(tokens if known_tokens else None, "token"),
-            format_cost(total),
-        )
+    counts = (
+        format_count(turns if known_turns else None, "turn"),
+        format_count(tokens if known_tokens else None, "token"),
     )
+    cost = format_cost(total)
     if compact:
-        return [f"today  {summary}"]
-    heading = f"today  {day}  {summary}" if day else f"today  {summary}"
+        return [f"{kind}  {cost}  {'  '.join(counts)}"]
+    summary = "  ".join((*counts, cost))
+    heading = f"{kind}  {day}  {summary}" if day else f"{kind}  {summary}"
     return [heading, *rows]
 
 
@@ -270,28 +275,35 @@ def render(snapshot, width=80, height=24, compact=False, now_ms=None, source=Non
     ordered = order_sessions(sessions)
     body = [session_line(session, now_ms, compact) for session in ordered]
     blocked = [known_state(session) == "blocked" for session in ordered]
-    if not body:
-        body, blocked = ["No running agent sessions."], [False]
-    footer = today_lines(snapshot.get("today"), compact)
     notes = [printable(problem) for problem in problems if problem]
+    if not body:
+        body, blocked = (["Sessions unknown."] if notes else ["No running agent sessions."]), [False]
+    footer = today_lines(snapshot.get("today"), compact, source)
     today = footer[0] if footer else None
     pinned_index = next((index for index, flag in enumerate(blocked) if flag), 0)
     pinned_session, pinned_blocked = body[pinned_index], blocked[pinned_index]
 
     if height == 1:
-        lines, flags = [pinned_session], [pinned_blocked]
+        lines, flags = ([notes[0]], [False]) if notes and not ordered else ([pinned_session], [pinned_blocked])
     elif height == 2:
-        lines = [pinned_session] + ([today] if today else [header])
-        flags = [pinned_blocked, False]
+        if notes:
+            lines = [pinned_session, notes[0]]
+            flags = [pinned_blocked, False]
+        else:
+            lines = [pinned_session] + ([today] if today else [header])
+            flags = [pinned_blocked, False]
     else:
-        show_header = True
-        show_today = today is not None
-        show_columns = columns is not None and height >= 5
-        overhead = (1 if show_header else 0) + (1 if show_today else 0) + (1 if show_columns else 0)
-        if height - overhead < 1:
-            show_columns = False
-            overhead = (1 if show_header else 0) + (1 if show_today else 0)
-        session_room = max(1, height - overhead)
+        show_problem = bool(notes)
+        room = height - (1 if show_problem else 0)
+        show_today = today is not None and room >= 2
+        used = 1 + (1 if show_today else 0)
+        show_header = room - used >= 1
+        if show_header:
+            used += 1
+        show_columns = columns is not None and height >= 5 and room - used >= 1
+        if show_columns:
+            used += 1
+        session_room = max(1, room - (used - 1))
         if len(body) <= session_room:
             shown, shown_flags = list(body), list(blocked)
         elif session_room == 1:
@@ -313,14 +325,17 @@ def render(snapshot, width=80, height=24, compact=False, now_ms=None, source=Non
             flags.append(False)
         lines.extend(shown)
         flags.extend(shown_flags)
-        leftover = height - len(lines)
+        leftover = height - len(lines) - (1 if show_problem else 0)
         for line in footer[1:]:
             if leftover <= 0:
                 break
             lines.append(line)
             flags.append(False)
             leftover -= 1
-        for line in notes:
+        if show_problem:
+            lines.append(notes[0])
+            flags.append(False)
+        for line in notes[1:]:
             if leftover <= 0:
                 break
             lines.append(line)
@@ -550,22 +565,24 @@ def terminal_size(stdout, fallback=(80, 24)):
 
 
 def draw(stdout, text, height=None):
-    """Redraw without a trailing newline, which would scroll a full terminal."""
-    stdout.write(HOME)
+    """Redraw each line in place. Avoid ESC[J, which can erase a full-width last cell."""
     lines = text.split("\n")
     if height is not None:
         lines = lines[: max(1, int(height))]
-    for index, line in enumerate(lines):
-        stdout.write(CLEAR_LINE + line)
-        if index < len(lines) - 1:
-            stdout.write("\n")
-    stdout.write(CLEAR_DOWN)
+    rows = max(len(lines), height or len(lines))
+    for index in range(rows):
+        stdout.write(f"\x1b[{index + 1};1H")
+        stdout.write(CLEAR_LINE)
+        if index < len(lines):
+            stdout.write(lines[index])
     stdout.flush()
 
 
-def _read_key(stdin, timeout, extra=()):
-    fd = _fileno(stdin)
+def _read_key(stdin, timeout, extra=(), wake=None):
+    fd = _fileno(stdin) if stdin is not None and _istty(stdin) else None
     waiting = ([fd] if fd is not None else []) + list(extra)
+    if wake is not None:
+        waiting.append(wake)
     timeout = max(0.0, timeout)
     if not waiting:
         time.sleep(timeout or 0.05)
@@ -575,6 +592,11 @@ def _read_key(stdin, timeout, extra=()):
     except (OSError, ValueError):
         time.sleep(timeout or 0.05)
         return None
+    if wake is not None and wake in ready:
+        try:
+            os.read(wake, 4096)
+        except OSError:
+            pass
     if fd is not None and fd in ready:
         try:
             data = os.read(fd, 1)
@@ -697,11 +719,15 @@ def once(stdout, compact=False, poll=None, path=None, now_ms=None, size=None):
         snapshot = (poll or poll_snapshot)()
         source = "standalone"
     if size is None:
-        size = terminal_size(stdout) if _istty(stdout) else (80, 10_000)
+        if _istty(stdout):
+            size = (terminal_size(stdout)[0], 10_000)
+        else:
+            size = (10_000, 10_000)
     text = render(snapshot, width=size[0], height=size[1], compact=compact, now_ms=now_ms, source=source, hint=False)
     stdout.write(text + "\n")
     stdout.flush()
-    return 0
+    problems = snapshot.get("problems") if isinstance(snapshot, dict) else []
+    return 1 if problems else 0
 
 
 def _signals():
@@ -710,6 +736,8 @@ def _signals():
         names.append("SIGHUP")
     if hasattr(signal, "SIGWINCH"):
         names.append("SIGWINCH")
+    if hasattr(signal, "SIGTSTP"):
+        names.append("SIGTSTP")
     return [getattr(signal, name) for name in names]
 
 
@@ -729,6 +757,9 @@ def run(compact=False, once_only=False, refresh=1.0, stdin=None, stdout=None, st
     stopping = []
     resized = []
     previous = {}
+    previous_wakeup = None
+    wake = waker = None
+    keys = stdin if _istty(stdin) else None
 
     def stop(*_):
         stopping.append(True)
@@ -736,10 +767,26 @@ def run(compact=False, once_only=False, refresh=1.0, stdin=None, stdout=None, st
     def resize(*_):
         resized.append(True)
 
+    def suspend(*_):
+        screen.leave()
+        if hasattr(signal, "SIGTSTP"):
+            signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTSTP)
+            signal.signal(signal.SIGTSTP, suspend)
+        screen.enter()
+        resized.append(True)
+
     try:
+        wake, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        previous_wakeup = signal.set_wakeup_fd(waker)
         for number in _signals():
             previous[number] = signal.getsignal(number)
-            signal.signal(number, resize if number == getattr(signal, "SIGWINCH", None) else stop)
+            if number == getattr(signal, "SIGWINCH", None):
+                signal.signal(number, resize)
+            elif number == getattr(signal, "SIGTSTP", None):
+                signal.signal(number, suspend)
+            else:
+                signal.signal(number, stop)
         screen.enter()
         snapshot, source = watcher.update(wait_for_feed=True)
         color = use_color(stdout)
@@ -747,7 +794,7 @@ def run(compact=False, once_only=False, refresh=1.0, stdin=None, stdout=None, st
             width, height = terminal_size(stdout)
             stamp = now_ms() if callable(now_ms) else now_ms
             draw(stdout, render(snapshot, width, height, compact, stamp, source, color=color), height)
-            key = _read_key(stdin, refresh, watcher.wait_fds())
+            key = _read_key(keys, refresh, watcher.wait_fds(), wake)
             if stopping or key in ("q", "Q"):
                 return 0
             if resized:
@@ -762,3 +809,14 @@ def run(compact=False, once_only=False, refresh=1.0, stdin=None, stdout=None, st
             screen.leave()
             for number, handler in previous.items():
                 signal.signal(number, handler)
+            if previous_wakeup is not None:
+                try:
+                    signal.set_wakeup_fd(previous_wakeup)
+                except (ValueError, OSError):
+                    pass
+            for descriptor in (wake, waker):
+                if descriptor is not None:
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass

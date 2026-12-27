@@ -1,6 +1,7 @@
 """The live dashboard. Every record here is made up."""
 
 import contextlib
+import fcntl
 import io
 import json
 import math
@@ -8,6 +9,7 @@ import os
 import pty
 import signal
 import socket
+import struct
 import tempfile
 import termios
 import threading
@@ -75,6 +77,23 @@ class Timed(unittest.TestCase):
     def _timeout(self, *_):
         raise TimeoutError("test timed out")
 
+    def tty_pair(self, size=(80, 24)):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        # A fresh pty is 0x0, which would clip every dashboard line to one cell.
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
+        stdin = os.fdopen(slave, "r", buffering=1)
+        self.addCleanup(stdin.close)
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+
+            def fileno(self):
+                return slave
+
+        return master, slave, stdin, Tty
+
 
 class Render(Timed):
     def text(self, snapshot=None, **options):
@@ -117,7 +136,22 @@ class Render(Timed):
             "today": {"day": "2026-01-02", "agents": {"claude": {"turns": 2, "tokens": 9, "cost_usd": 1.5}}},
             "problems": [],
         }
-        self.assertIn("$1.50", self.text(known))
+        self.assertIn("known $1.50", self.text(known))
+        self.assertIn("known $", self.text(known, compact=True))
+        compact_unknown = self.text({
+            "sessions": [session(state="blocked", reason="permission", cwd="/work/website")],
+            "today": {"day": "2026-01-02", "agents": {"claude": {"turns": 5, "tokens": 2000, "cost_usd": None}}},
+            "problems": [],
+        }, width=40, source="standalone")
+        self.assertRegex(compact_unknown, r"saved usage  unknown\b")
+        self.assertTrue(all(watch.cell_width(line) <= 40 for line in compact_unknown.splitlines()))
+        compact_known = self.text({
+            "sessions": [session(state="idle", cwd="/work/notes")],
+            "today": {"day": "2026-01-02", "agents": {"claude": {"turns": 5, "tokens": 2000, "cost_usd": 1.5}}},
+            "problems": [],
+        }, width=40, source="standalone")
+        self.assertIn("saved usage", compact_known)
+        self.assertIn("known $1.50", compact_known)
 
     def test_non_finite_and_boolean_numbers_stay_unknown(self):
         text = self.text({
@@ -236,8 +270,55 @@ class Render(Timed):
         out = io.StringIO()
         watch.draw(out, "one\ntwo\nthree", height=3)
         drawn = out.getvalue()
-        self.assertTrue(drawn.endswith("three" + watch.CLEAR_DOWN))
+        self.assertIn("three", drawn)
+        self.assertNotIn(watch.CLEAR_DOWN, drawn)
         self.assertNotIn("three\n", drawn)
+
+    def test_draw_keeps_a_full_width_last_character(self):
+        out = io.StringIO()
+        line = "x" * 20
+        watch.draw(out, line, height=1)
+        self.assertIn(line, out.getvalue())
+        self.assertNotIn(watch.CLEAR_DOWN, out.getvalue())
+
+    def test_standalone_empty_usage_is_unknown_and_saved_rows_are_labelled(self):
+        empty = self.text({"sessions": [], "today": {"day": "2026-01-02", "agents": {}}, "problems": []},
+                          source="standalone")
+        self.assertIn("saved usage  unknown", empty)
+        self.assertNotIn("none", empty)
+        feed = self.text({"sessions": [], "today": {"day": "2026-01-02", "agents": {}}, "problems": []},
+                         source="feed")
+        self.assertIn("none", feed)
+        saved = self.text({
+            "sessions": [],
+            "today": {"day": "2026-01-02", "agents": {"claude": {"turns": 2, "tokens": 9, "cost_usd": 1.5}}},
+            "problems": [],
+        }, source="standalone")
+        self.assertIn("saved usage", saved)
+        self.assertIn("known $1.50", saved)
+
+    def test_problems_stay_visible_and_unknown_sessions(self):
+        crowded = dict(SNAPSHOT)
+        crowded["problems"] = ["cannot read grok sessions"]
+        crowded["sessions"] = SNAPSHOT["sessions"] * 6
+        text = self.text(crowded, width=80, height=6)
+        self.assertIn("cannot read grok sessions", text)
+        unknown = self.text({"sessions": [], "today": None, "problems": ["cannot read grok sessions"]},
+                            width=80, height=5)
+        self.assertNotIn("No running agent sessions.", unknown)
+        self.assertIn("cannot read grok sessions", unknown)
+        self.assertIn("Sessions unknown.", unknown)
+        short = self.text({
+            "sessions": [session(state="blocked", reason="permission", cwd="/work/website")],
+            "today": SNAPSHOT["today"],
+            "problems": ["cannot read grok sessions"],
+        }, width=80, height=3)
+        self.assertLessEqual(len(short.splitlines()), 3)
+        self.assertIn("blocked (permission)", short)
+        self.assertIn("cannot read grok sessions", short)
+        for height in range(2, 7):
+            text = self.text(SNAPSHOT | {"problems": ["cannot read grok sessions"]}, width=80, height=height)
+            self.assertIn("cannot read grok sessions", text, height)
 
 
 class Protocol(Timed):
@@ -393,6 +474,28 @@ class FeedAndPoll(Timed):
         self.assertEqual(snapshot["today"]["agents"], {})
         self.assertEqual(files_under(self.temp), before)
         self.assertIsNone(watch.today_usage(self.temp / "missing"))
+        text = watch.render(snapshot, source="standalone", now_ms=NOW)
+        self.assertIn("saved usage  unknown", text)
+
+    def test_real_stored_usage_is_shown_as_saved(self):
+        from stintd.events import ModelCall, Tokens, Turn
+
+        state = self.temp / "saved"
+        state.mkdir()
+        now = time.time_ns()
+        store = Store(state / STATE, "host", 0)
+        self.addCleanup(store.close)
+        call = ModelCall(agent="claude", session_id="s", turn_id="t", id="c1", model="m", start_ns=now,
+                         end_ns=now, complete=True, error=False, stop_reason=None,
+                         tokens=Tokens(input=3, output=2), cost_nano_usd=1_500_000_000)
+        turn = Turn(agent="claude", session_id="s", id="t", origin="human", start_ns=now, end_ns=now,
+                    outcome="completed")
+        store.record([(Path("made-up.jsonl"), (1, 1), [call, turn])], now)
+        today = watch.today_usage(state, now_ns=now)
+        self.assertEqual(today["agents"]["claude"]["tokens"], 5)
+        text = watch.render({"sessions": [], "today": today, "problems": []}, source="standalone", now_ms=NOW)
+        self.assertIn("saved usage", text)
+        self.assertIn("known $1.50", text)
 
     def test_once_uses_feed_then_poll(self):
         out = io.StringIO()
@@ -403,11 +506,58 @@ class FeedAndPoll(Timed):
         self.assertIn("feed", out.getvalue())
         self.feed.stop()
         out = io.StringIO()
-        watch.once(out, path=self.path, now_ms=NOW, poll=lambda: {
+        code = watch.once(out, path=self.path, now_ms=NOW, poll=lambda: {
             "sessions": [session(state="idle", cwd="/work/notes")], "today": None, "problems": [],
         })
+        self.assertEqual(code, 0)
         self.assertIn("standalone", out.getvalue())
         self.assertIn("idle", out.getvalue())
+
+    def test_once_prints_every_session_and_reports_problems(self):
+        sessions = [session(session_id=str(n), cwd=f"/work/project-{n:02d}", state="idle") for n in range(30)]
+        long_project = "p" * 120
+        out = io.StringIO()
+        code = watch.once(
+            out,
+            path=self.path,
+            now_ms=NOW,
+            poll=lambda: {
+                "sessions": sessions + [session(session_id="long", cwd="/work/" + long_project, state="working")],
+                "today": None,
+                "problems": ["cannot read grok sessions"],
+            },
+        )
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        self.assertIn("project-29", text)
+        self.assertIn(long_project, text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("more", text)
+
+    def test_feed_update_redraws_before_refresh(self):
+        master, slave, stdin, Tty = self.tty_pair()
+        out = Tty()
+        self.sessions = [Session("claude", "s", "idle", "native", cwd="/work/notes")]
+        self.start()
+
+        def later():
+            deadline = time.monotonic() + 2
+            while "idle" not in out.getvalue() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.sessions = [Session("claude", "s", "blocked", "native", "permission", 1000, 1, "/work/website")]
+            (self.files / "change.json").write_text("{}")
+            deadline = time.monotonic() + 2
+            while "blocked (permission)" not in out.getvalue() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.write(master, b"q")
+
+        threading.Thread(target=later, daemon=True).start()
+        began = time.monotonic()
+        code = watch.run(stdin=stdin, stdout=out, stderr=io.StringIO(), poll=lambda: SNAPSHOT,
+                         path=self.path, refresh=5, now_ms=NOW)
+        self.assertEqual(code, 0)
+        self.assertLess(time.monotonic() - began, 4)
+        self.assertIn("blocked (permission)", out.getvalue())
 
 
 class Terminal(Timed):
@@ -537,13 +687,92 @@ class Terminal(Timed):
             err = io.StringIO()
             with self.subTest(value=value), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
                 cli.main(["watch", f"--refresh={value}"])
-            self.assertIn("finite number greater than zero", err.getvalue())
+            self.assertIn("finite number from 0.1 to 3600 seconds", err.getvalue())
+        for value in ("0.05", "3600.1", "1e300"):
+            err = io.StringIO()
+            with self.subTest(value=value), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                cli.main(["watch", f"--refresh={value}"])
+            self.assertIn("0.1 to 3600", err.getvalue())
+        self.assertEqual(cli.refresh_seconds("0.1"), 0.1)
+        self.assertEqual(cli.refresh_seconds("3600"), 3600.0)
 
     def test_read_key_error_does_not_spin(self):
         began = time.monotonic()
+        fake = type("S", (), {"fileno": lambda self: 0, "isatty": lambda self: True})()
         with mock.patch("stintd.watch.select.select", side_effect=OSError("bad")):
-            self.assertIsNone(watch._read_key(type("S", (), {"fileno": lambda self: 0})(), 0.1))
+            self.assertIsNone(watch._read_key(fake, 0.1))
         self.assertGreaterEqual(time.monotonic() - began, 0.09)
+
+    def test_stdin_eof_does_not_quit(self):
+        master, slave, stdin, Tty = self.tty_pair()
+        out = Tty()
+        ended = []
+
+        def stop():
+            time.sleep(0.4)
+            ended.append(time.monotonic())
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        threading.Thread(target=stop, daemon=True).start()
+        began = time.monotonic()
+        with open(os.devnull) as empty:
+            code = watch.run(stdin=empty, stdout=out, stderr=io.StringIO(), poll=lambda: SNAPSHOT,
+                             path=self._missing(), refresh=0.2, now_ms=NOW)
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
+        self.assertTrue(ended)
+
+    def test_resize_and_sigterm_wake_before_refresh(self):
+        master, slave, stdin, Tty = self.tty_pair()
+        out = Tty()
+        sizes = [(80, 24)]
+
+        def size(_stdout, fallback=(80, 24)):
+            return sizes[0]
+
+        def later():
+            time.sleep(0.3)
+            sizes[0] = (40, 12)
+            os.kill(os.getpid(), signal.SIGWINCH)
+            time.sleep(0.4)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        threading.Thread(target=later, daemon=True).start()
+        began = time.monotonic()
+        with mock.patch("stintd.watch.terminal_size", side_effect=size):
+            code = watch.run(stdin=stdin, stdout=out, stderr=io.StringIO(), poll=lambda: SNAPSHOT,
+                             path=self._missing(), refresh=30, now_ms=NOW)
+        self.assertEqual(code, 0)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertIn("blocked (permission)", out.getvalue())
+        self.assertIn("!blocked (permission)", out.getvalue())
+
+    def test_sigtstp_restores_and_reenters(self):
+        master, slave, stdin, Tty = self.tty_pair()
+        out = Tty()
+        killed = []
+        real_kill = os.kill
+
+        def kill(pid, sig):
+            if sig == signal.SIGTSTP and signal.getsignal(signal.SIGTSTP) == signal.SIG_DFL:
+                killed.append(sig)
+                return None
+            return real_kill(pid, sig)
+
+        def later():
+            time.sleep(0.3)
+            real_kill(os.getpid(), signal.SIGTSTP)
+            time.sleep(0.3)
+            os.write(master, b"q")
+
+        threading.Thread(target=later, daemon=True).start()
+        with mock.patch("stintd.watch.os.kill", side_effect=kill):
+            code = watch.run(stdin=stdin, stdout=out, stderr=io.StringIO(), poll=lambda: SNAPSHOT,
+                             path=self._missing(), refresh=0.2, now_ms=NOW)
+        self.assertEqual(code, 0)
+        self.assertIn(signal.SIGTSTP, killed)
+        self.assertGreaterEqual(out.getvalue().count(watch.ALT_OFF), 2)
+        self.assertGreaterEqual(out.getvalue().count(watch.ALT_ON), 2)
 
 
 if __name__ == "__main__":
