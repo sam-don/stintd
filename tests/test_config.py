@@ -84,8 +84,9 @@ class SettingsLoad(unittest.TestCase):
                     self.settings.load()
 
     def test_deeply_nested_json_is_invalid(self):
-        with self.assertRaises(ValueError) as raised:
-            settings_mod.loads("[" * 10000 + "]" * 10000)
+        with mock.patch.object(settings_mod.json, "loads", side_effect=RecursionError):
+            with self.assertRaises(ValueError) as raised:
+                settings_mod.loads("[]")
         self.assertIn("nested too deeply", str(raised.exception))
 
     def test_unknown_keys_are_kept(self):

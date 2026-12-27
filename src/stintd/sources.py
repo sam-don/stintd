@@ -19,6 +19,7 @@ A source has:
 """
 
 import os
+import stat
 from pathlib import Path
 
 from stintd.antigravity import LOG, Antigravity, AntigravityApp
@@ -103,7 +104,7 @@ def _realpath(path):
 def is_dir(path):
     """Whether path is a directory. An unreadable parent counts as no."""
     try:
-        return Path(path).is_dir()
+        return stat.S_ISDIR(os.stat(path).st_mode)
     except OSError:
         return False
 
@@ -111,7 +112,8 @@ def is_dir(path):
 def exists(path):
     """Whether path exists. An unreadable parent counts as no."""
     try:
-        return Path(path).exists()
+        os.stat(path)
+        return True
     except OSError:
         return False
 
@@ -119,12 +121,19 @@ def exists(path):
 def folder_problem(path):
     """None if the folder can be searched, otherwise a short reason."""
     try:
-        if Path(path).is_dir():
-            next(Path(path).iterdir(), None)
-            return None
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return "not found"
     except OSError as error:
         return f"cannot read its folder: {error.strerror}"
+    if not stat.S_ISDIR(info.st_mode):
+        return "not found"
+    try:
+        with os.scandir(path) as entries:
+            next(entries, None)
+    except OSError as error:
+        return f"cannot read its folder: {error.strerror}"
+    return None
 
 
 def default_sources(environ=os.environ):
