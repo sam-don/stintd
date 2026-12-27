@@ -3,17 +3,34 @@
 import base64
 import json
 import os
+import re
+import socket
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
+from stintd.mask import mask
 from stintd.sender import check_url
 
 SIGNALS = ("traces", "metrics")
 SETTINGS = "config.json"
 CREDENTIALS = "credentials.json"
+PRICES = "prices.json"
+SOURCE_IDS = (
+    "claude", "claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app", "opencode",
+)
+SOURCE_KEYS = {"enabled", "directories"}
+KNOWN_TOP = {
+    "content", "host_name", "metrics_url", "resource_attributes", "sources", "traces_url",
+}
+ATTRIBUTE_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
+PROTECTED_KEYS = {
+    "host.name", "agent", "client", "host", "model", "type", "origin", "outcome", "job", "instance", "le",
+}
+PROTECTED_PREFIXES = ("service.", "stintd.", "gen_ai.", "telemetry.")
+MAX_ATTRIBUTES = 16
 
 
 def settings_dir(environ=os.environ):
@@ -25,6 +42,26 @@ class Backend:
     url: str
     # The whole Authorization header. Left out of repr so it cannot reach a log.
     authorization: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class SourceConfig:
+    enabled: bool = True
+    directories: tuple[str, ...] = ("default",)
+
+
+@dataclass(frozen=True)
+class Config:
+    backends: dict
+    content: str
+    host: str
+    attributes: dict
+    sources: dict
+    unknown_sources: dict
+    prices: dict
+    price_warnings: tuple = ()
+    warnings: tuple = ()
+    raw: dict = field(default_factory=dict, repr=False)
 
 
 def server(url):
@@ -52,13 +89,33 @@ def basic(user, password):
     return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
-def _load(path):
+def _no_duplicates(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"duplicate key {key!r}")
+        data[key] = value
+    return data
+
+
+def _reject_constant(name):
+    raise ValueError(f"{name} is not allowed")
+
+
+def loads(text, path="JSON"):
     try:
-        data = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return {}
+        data = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant)
     except ValueError as error:
         raise ValueError(f"{path} is not valid JSON: {error}") from None
+    return data
+
+
+def _load(path):
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    data = loads(raw, path)
     if not isinstance(data, dict):
         raise ValueError(f"{path} must hold a JSON object")
     return data
@@ -80,9 +137,143 @@ def _save(path, data):
         raise
 
 
+def check_host_name(name):
+    if not isinstance(name, str) or not name or name != name.strip():
+        raise ValueError("host-name must be 1 to 255 printable characters, with no space at either end")
+    if len(name) > 255 or not name.isprintable():
+        raise ValueError("host-name must be 1 to 255 printable characters, with no space at either end")
+    return name
+
+
+def _prometheus_label(key):
+    return key.replace(".", "_").replace("-", "_")
+
+
+PROTECTED_LABELS = {_prometheus_label(key) for key in PROTECTED_KEYS}
+PROTECTED_LABEL_PREFIXES = tuple(_prometheus_label(prefix) for prefix in PROTECTED_PREFIXES)
+
+
+def _reserved_attribute(key):
+    if key in PROTECTED_KEYS or key.startswith(PROTECTED_PREFIXES):
+        return True
+    label = _prometheus_label(key)
+    return label in PROTECTED_LABELS or label.startswith(PROTECTED_LABEL_PREFIXES)
+
+
+def check_attribute(key, value):
+    if not isinstance(key, str) or not ATTRIBUTE_KEY.fullmatch(key):
+        raise ValueError(f"resource attribute {key!r} is not a valid key")
+    if _reserved_attribute(key):
+        raise ValueError(f"resource attribute {key} is reserved")
+    if not isinstance(value, str) or not value or len(value) > 255 or not value.isprintable():
+        raise ValueError(f"resource attribute {key} must be 1 to 255 printable characters")
+    if mask(value) != value:
+        raise ValueError(f"resource attribute {key} looks like a secret")
+    return value
+
+
+def check_attributes(attributes):
+    if attributes is None:
+        return {}
+    if not isinstance(attributes, dict):
+        raise ValueError("resource_attributes must be an object")
+    if len(attributes) > MAX_ATTRIBUTES:
+        raise ValueError(f"at most {MAX_ATTRIBUTES} resource attributes")
+    checked, labels = {}, {}
+    for key, value in attributes.items():
+        checked[key] = check_attribute(key, value)
+        label = _prometheus_label(key)
+        if label in labels:
+            raise ValueError(f"resource attributes {labels[label]} and {key} become the same Prometheus label")
+        labels[label] = key
+    return checked
+
+
+def check_directory(entry):
+    if not isinstance(entry, str) or not entry:
+        raise ValueError("each directory must be text")
+    if entry == "default" or entry.startswith("/") or entry.startswith("~/") or entry == "~":
+        return entry
+    raise ValueError(f"directory {entry!r} must be \"default\", an absolute path, or start with ~/")
+
+
+def check_source(source_id, value):
+    if not isinstance(value, dict):
+        raise ValueError(f"sources.{source_id} must be an object")
+    unknown = set(value) - SOURCE_KEYS
+    if unknown:
+        extra = next(iter(sorted(unknown)))
+        if extra == "options":
+            raise ValueError(f"sources.{source_id}.options is reserved")
+        raise ValueError(f"sources.{source_id} has unknown key {extra}")
+    enabled = value.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"sources.{source_id}.enabled must be true or false")
+    directories = value.get("directories", ["default"])
+    if not isinstance(directories, list) or not directories:
+        raise ValueError(f"sources.{source_id}.directories must not be empty; use enabled: false to stop reading")
+    return SourceConfig(enabled, tuple(check_directory(entry) for entry in directories))
+
+
+def default_host():
+    return socket.gethostname()
+
+
+def parse_config(data, credentials, prices, price_warnings=()):
+    """Validate already-loaded files and return one Config."""
+    warnings = []
+    for key in data:
+        if key not in KNOWN_TOP:
+            warnings.append(f"unknown setting {key}")
+    content = DEFAULT_CONTENT if data.get("content") is None else check_content(data.get("content"))
+    host = default_host() if data.get("host_name") is None else check_host_name(data.get("host_name"))
+    attributes = check_attributes(data.get("resource_attributes"))
+    raw_sources = data.get("sources", {})
+    if raw_sources is None:
+        raw_sources = {}
+    if not isinstance(raw_sources, dict):
+        raise ValueError("sources must be an object")
+    sources, unknown_sources = {}, {}
+    for source_id, value in raw_sources.items():
+        if source_id not in SOURCE_IDS:
+            warnings.append(f"unknown source {source_id}")
+            unknown_sources[source_id] = value
+            continue
+        sources[source_id] = check_source(source_id, value)
+    for source_id in SOURCE_IDS:
+        sources.setdefault(source_id, SourceConfig())
+    backends = {}
+    for signal in SIGNALS:
+        url = data.get(f"{signal}_url")
+        if url is None:
+            backends[signal] = None
+            continue
+        if not isinstance(url, str):
+            raise ValueError(f"{signal}_url must be text")
+        url = check_signal(signal, check_url(url))
+        saved = credentials.get(signal)
+        authorization = None
+        if isinstance(saved, dict) and saved.get("server") == server(url):
+            authorization = saved.get("authorization")
+        backends[signal] = Backend(url, authorization)
+    return Config(
+        backends, content, host, attributes, sources, unknown_sources, prices,
+        tuple(price_warnings), tuple(warnings), data,
+    )
+
+
 class Settings:
     def __init__(self, directory=None):
         self.directory = directory or settings_dir()
+
+    def load(self):
+        """Read settings, credentials and prices once, and return one validated snapshot."""
+        from stintd.pricing import load_user
+
+        data = _load(self.directory / SETTINGS)
+        credentials = _load(self.directory / CREDENTIALS)
+        prices, price_warnings = load_user(self.directory)
+        return parse_config(data, credentials, prices, price_warnings)
 
     def url(self, signal):
         url = _load(self.directory / SETTINGS).get(f"{signal}_url")
@@ -109,6 +300,147 @@ class Settings:
         if mode is not None:
             data["content"] = check_content(mode)
         _save(self.directory / SETTINGS, data)
+
+    def host_name(self):
+        name = _load(self.directory / SETTINGS).get("host_name")
+        return default_host() if name is None else check_host_name(name)
+
+    def set_host_name(self, name):
+        data = _load(self.directory / SETTINGS)
+        data.pop("host_name", None)
+        if name is not None:
+            data["host_name"] = check_host_name(name)
+        _save(self.directory / SETTINGS, data)
+
+    def attributes(self):
+        return check_attributes(_load(self.directory / SETTINGS).get("resource_attributes"))
+
+    def set_attribute(self, key, value):
+        data = _load(self.directory / SETTINGS)
+        attributes = dict(data.get("resource_attributes") or {})
+        if value is None:
+            attributes.pop(key, None)
+        else:
+            attributes[key] = check_attribute(key, value)
+            check_attributes(attributes)
+        if attributes:
+            data["resource_attributes"] = attributes
+        else:
+            data.pop("resource_attributes", None)
+        _save(self.directory / SETTINGS, data)
+
+    def source_entry(self, source_id):
+        sources = _load(self.directory / SETTINGS).get("sources") or {}
+        if not isinstance(sources, dict):
+            raise ValueError("sources must be an object")
+        return sources.get(source_id)
+
+    def _save_sources(self, data, sources):
+        if sources:
+            data["sources"] = sources
+        else:
+            data.pop("sources", None)
+        _save(self.directory / SETTINGS, data)
+
+    def _edit_source(self, source_id, change):
+        data = _load(self.directory / SETTINGS)
+        sources = dict(data.get("sources") or {})
+        current = sources.get(source_id)
+        if source_id in SOURCE_IDS:
+            parsed = check_source(source_id, current or {})
+        else:
+            parsed = current
+        updated = change(parsed, current)
+        if updated is None:
+            sources.pop(source_id, None)
+        else:
+            sources[source_id] = updated
+        self._save_sources(data, sources)
+
+    def set_source_enabled(self, source_id, enabled):
+        if source_id not in SOURCE_IDS:
+            raise ValueError(f"unknown source {source_id}")
+
+        def change(parsed, current):
+            entry = dict(current) if isinstance(current, dict) else {}
+            if enabled:
+                entry.pop("enabled", None)
+            else:
+                entry["enabled"] = False
+            if source_id in SOURCE_IDS:
+                check_source(source_id, entry)
+            return entry or None
+
+        self._edit_source(source_id, change)
+
+    def set_source_directories(self, source_id, directories):
+        if source_id not in SOURCE_IDS:
+            raise ValueError(f"unknown source {source_id}")
+        directories = [check_directory(entry) for entry in directories]
+        if not directories:
+            raise ValueError("directories must not be empty; use disable to stop reading")
+
+        def change(parsed, current):
+            entry = dict(current) if isinstance(current, dict) else {}
+            if directories == ["default"]:
+                entry.pop("directories", None)
+            else:
+                entry["directories"] = directories
+            check_source(source_id, entry)
+            return entry or None
+
+        self._edit_source(source_id, change)
+
+    def add_source_directory(self, source_id, directory):
+        if source_id not in SOURCE_IDS:
+            raise ValueError(f"unknown source {source_id}")
+        directory = check_directory(directory)
+        current = self.source_entry(source_id)
+        parsed = check_source(source_id, current or {})
+        directories = list(parsed.directories)
+        if current is None or "directories" not in (current or {}):
+            directories = ["default"]
+        if directory not in directories:
+            directories.append(directory)
+        self.set_source_directories(source_id, directories)
+
+    def remove_source_directory(self, source_id, directory):
+        directory = check_directory(directory) if source_id in SOURCE_IDS else directory
+        current = self.source_entry(source_id)
+        if source_id not in SOURCE_IDS:
+            if not isinstance(current, dict):
+                raise ValueError(f"unknown source {source_id}")
+            directories = list(current.get("directories") or [])
+            if directory not in directories:
+                raise ValueError(f"{directory} is not a directory of {source_id}")
+            directories.remove(directory)
+
+            def change_unknown(parsed, entry):
+                updated = dict(entry)
+                if directories:
+                    updated["directories"] = directories
+                else:
+                    updated.pop("directories", None)
+                return updated or None
+
+            self._edit_source(source_id, change_unknown)
+            return
+        parsed = check_source(source_id, current or {})
+        directories = list(parsed.directories)
+        if directory not in directories:
+            raise ValueError(f"{directory} is not a directory of {source_id}")
+        if len(directories) == 1:
+            raise ValueError("cannot remove the last directory; disable the source instead")
+        directories.remove(directory)
+        self.set_source_directories(source_id, directories)
+
+    def reset_source(self, source_id):
+        def change(parsed, current):
+            return None
+
+        if source_id not in SOURCE_IDS and self.source_entry(source_id) is None:
+            raise ValueError(f"unknown source {source_id}")
+        self._edit_source(source_id, change)
 
     def set_authorization(self, signal, authorization):
         """Save a password for the server now configured, or forget it with None."""

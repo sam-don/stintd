@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 
 from stintd import feed, sender
-from stintd.settings import CREDENTIALS, SETTINGS, SIGNALS
+from stintd.pricing import use as use_prices
+from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS
+from stintd.sources import known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
 from stintd.sync import STATE, Collector, only_one, open_store
 from stintd.watcher import Watcher
@@ -21,6 +23,7 @@ METRICS_EVERY_NS = 60 * SECOND
 LOOK_EVERY_NS = 300 * SECOND
 # Used instead when Linux will not watch every folder.
 POLL_EVERY_NS = 10 * SECOND
+WATCHED = {SETTINGS, CREDENTIALS, PRICES}
 
 
 def log(message):
@@ -45,45 +48,110 @@ class Problems:
         self.current[area] = messages
 
 
+def _same_source(left, right):
+    return (
+        getattr(left, "id", None) == getattr(right, "id", None)
+        and getattr(left, "directory", left.root) == getattr(right, "directory", right.root)
+    )
+
+
 class Service:
-    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log, saved=lambda: None):
-        self.sources, self.settings, self.store = sources, settings, store
+    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log, saved=lambda: None, view=None):
+        self.settings, self.store = settings, store
         self.watcher, self.clock = watcher, clock
         # Called when there is new usage to show.
         self.saved = saved
+        self.view = view
         self.problems = Problems(log)
-        self.collector = Collector(store, sources)
+        self.pinned = sources is not None
+        self.sources = sources or []
+        self.config = None
+        self.collector = Collector(store, self.sources)
         self.backends = dict.fromkeys(SIGNALS)
         self.changed = set()
         self.gather_until = None
         self.look_at = 0
         self.metrics_at = 0
         self.watch_settings()
-        self.load_settings()
+        self.load_settings(startup=True)
 
     def watch_settings(self):
         self.settings.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.watcher.add(self.settings.directory)
 
-    def load_settings(self):
+    def load_settings(self, startup=False):
         try:
-            backends = {signal: self.settings.backend(signal) for signal in SIGNALS}
-            content = self.settings.content()
+            config = self.settings.load()
+            sources = self.sources if self.pinned else open_sources(config)
         except (OSError, ValueError) as error:
+            if startup or self.config is None:
+                raise
             # Keep using the last good settings.
             self.problems.update("settings", [f"settings: {error}"])
             return
+        backends_changed = config.backends != self.backends
+        identity_changed = self.config is None or config.host != self.config.host or config.attributes != self.config.attributes
+        prices_changed = self.config is None or config.prices != self.config.prices
         # Before anything can be sent, because content may just have been turned off.
-        self.store.limit_content(content)
-        self.backends = backends
-        self.collector.set_content(content)
+        self.store.limit_content(config.content)
+        self.store.apply_identity(config.host, config.attributes, self.clock())
+        if not self.pinned:
+            self._swap_sources(sources)
+        self.backends = config.backends
+        self.collector.set_content(config.content)
+        self.config = config
+        use_prices(config.prices or None)
         self.problems.update("settings", [])
-        self.store.try_now()
-        self.metrics_at = 0
+        warnings = [*config.warnings, *config.price_warnings]
+        if warnings or self.problems.current.get("settings warnings"):
+            self.problems.update("settings warnings", warnings)
+        if backends_changed and not startup:
+            self.store.try_now()
+        if identity_changed or backends_changed:
+            self.metrics_at = 0
+        if not self.pinned and not startup:
+            for source in self.sources:
+                where = source.directory if source.directory.is_dir() else "not found"
+                self.problems.log(f"{source.name}: {where}")
+
+    def _swap_sources(self, sources):
+        old = {(getattr(s, "id", s.agent), str(getattr(s, "directory", s.root))): s for s in self.sources}
+        kept, added, removed = [], [], []
+        for source in sources:
+            key = (getattr(source, "id", source.agent), str(getattr(source, "directory", source.root)))
+            if key in old:
+                previous = old.pop(key)
+                previous.duplicate = getattr(source, "duplicate", False)
+                kept.append(previous)
+            else:
+                added.append(source)
+        removed = list(old.values())
+        remaining = [*kept, *added]
+        if removed:
+            keep = [self.settings.directory, *(source.root for source in remaining)]
+            self.watcher.remove([source.root for source in removed], keep=keep)
+            self.collector.followers = {
+                path: follower for path, follower in self.collector.followers.items()
+                if owner_of(path, remaining) is not None
+            }
+            self.changed = {path for path in self.changed if owner_of(path, remaining) is not None}
+        self.sources = remaining
+        self.collector.sources = self.sources
+        if added or removed:
+            self.look_at = 0
+        if self.view:
+            self.view.use(self.sources)
+
+    def _owned_due(self):
+        due = {}
+        for path, when in self.store.due().items():
+            if owner_of(path, [s for s in self.sources if not getattr(s, "duplicate", False)]):
+                due[path] = when
+        return due
 
     def next_ns(self):
         """When there is something to do, unless a file changes first."""
-        times = [self.look_at, *self.store.due().values()]
+        times = [self.look_at, *self._owned_due().values()]
         if self.gather_until is not None:
             times.append(self.gather_until)
         if self.backends["metrics"]:
@@ -94,7 +162,7 @@ class Service:
 
     def file_events(self):
         changed, look_again = self.watcher.read()
-        if changed & {self.settings.directory / SETTINGS, self.settings.directory / CREDENTIALS}:
+        if changed & {self.settings.directory / name for name in WATCHED}:
             self.load_settings()
         files = {found for p in changed for s in self.sources if (found := s.source_of(p))}
         self.changed |= files
@@ -110,10 +178,10 @@ class Service:
 
     def work(self):
         now = self.clock()
-        due = {Path(path) for path, when in self.store.due().items() if when <= now}
+        due = {Path(path) for path, when in self._owned_due().items() if when <= now}
         gathered = self.gather_until is not None and self.gather_until <= now
         if self.look_at <= now:
-            watched = all([self.watch(source) for source in self.sources])
+            watched = all([self.watch(source) for source in self.sources if not getattr(source, "duplicate", False)])
             self.problems.update("watching", [] if watched else ["cannot watch every folder, so checking often"])
             self.collect(now)
             self.look_at = now + (LOOK_EVERY_NS if watched else POLL_EVERY_NS)
@@ -159,7 +227,7 @@ class Service:
         self.work()
 
 
-def start_feed(directory):
+def start_feed(directory, sources=None):
     """Start the live view, or return None if this computer cannot have one."""
     path = feed.socket_path()
     if path is None:
@@ -174,7 +242,14 @@ def start_feed(directory):
             return None
 
     try:
-        started = feed.Feed(path, usage, log)
+        if sources is None:
+            started = feed.Feed(path, usage, log)
+        else:
+            started = feed.Feed(
+                path, usage, log,
+                read=lambda: feed.live.read_all(sources=sources),
+                folders=lambda: feed.live.folders(sources),
+            )
     except OSError as error:
         log(f"live view: off: {error}")
         return None
@@ -185,6 +260,9 @@ def start_feed(directory):
 
 def run(sources, settings, directory):
     """Run until told to stop by SIGTERM or SIGINT."""
+    config = settings.load()
+    if sources is None:
+        sources = open_sources(config)
     # A signal writes to this pipe, which wakes select() without a race.
     wake, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     stopping = []
@@ -192,13 +270,16 @@ def run(sources, settings, directory):
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stopping.append(True))
     with only_one(directory):
-        store = open_store(directory, time.time_ns())
+        store = open_store(directory, time.time_ns(), known_sources(config, extra=sources))
         watcher = Watcher()
-        view = start_feed(directory)
+        view = start_feed(directory, sources)
         try:
-            service = Service(sources, settings, store, watcher, saved=view.nudge if view else lambda: None)
-            for source in sources:
-                log(f"{source.name}: {source.root if source.root.is_dir() else 'not found'}")
+            service = Service(
+                None, settings, store, watcher,
+                saved=view.nudge if view else lambda: None, view=view,
+            )
+            for source in service.sources:
+                log(f"{source.name}: {source.directory if source.directory.is_dir() else 'not found'}")
             for name, backend in service.backends.items():
                 log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
             log(f"content: {service.collector.content}")

@@ -267,11 +267,13 @@ class Follower:
 
 class GrokApp:
     agent = AGENT
+    id = "grok-app"
     name = "grok app"
 
     def __init__(self, home=None):
         config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        self.root = Path(home or Path(config) / "Cursor") / "User" / "globalStorage"
+        self.directory = Path(home or Path(config) / "Cursor")
+        self.root = self.directory / "User" / "globalStorage"
 
     def watches(self, parts):
         return not parts

@@ -7,16 +7,16 @@ import os
 import sqlite3
 import sys
 import time
-from dataclasses import asdict, astuple
-from pathlib import PurePath
+from dataclasses import asdict, astuple, replace
+from pathlib import Path, PurePath
 
 from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
 from stintd import doctor, live, service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
-from stintd.sources import all_sources, source_for
-from stintd.settings import SIGNALS, Settings, basic, check_content
+from stintd.sources import TYPES, _realpath, inner_folder_hint, open_sources, resolved_directories, source_for
+from stintd.settings import SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_host_name
 from stintd.sync import state_dir, sync
 
 
@@ -50,8 +50,17 @@ def format_status(sessions, now_ms):
     )
 
 
+def load_config():
+    return Settings().load()
+
+
+def configured_sources(config=None):
+    config = config or load_config()
+    return open_sources(config)
+
+
 def show_status(args):
-    sessions, problems = live.read_all()
+    sessions, problems = live.read_all(sources=configured_sources())
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     if args.json:
@@ -76,9 +85,13 @@ def read_transcripts(source, paths, content="full"):
 
 def show_events(args):
     groups = {}
+    try:
+        sources = configured_sources()
+    except (OSError, ValueError):
+        sources = None
     for name in args.files:
-        source, path = source_for(name)
-        groups.setdefault(source.agent, (source, []))[1].append(path)
+        source, path = source_for(name, sources)
+        groups.setdefault(getattr(source, "id", source.agent), (source, []))[1].append(path)
     complete = True
     mode = "full" if args.content else DEFAULT_CONTENT
     for source, paths in groups.values():
@@ -106,10 +119,37 @@ def usage_by_model(transcripts):
 
 def show_usage(args):
     found, complete = {}, True
-    for source in all_sources():
-        transcripts, all_read = read_transcripts(source, source.find(), content=DEFAULT_CONTENT)
-        complete = complete and all_read
-        found.setdefault(source.agent, []).extend(transcripts)
+    seen = set()
+    grouped = {}
+    for source in configured_sources():
+        if getattr(source, "duplicate", False):
+            continue
+        grouped.setdefault(source.id, []).append(source)
+    for group in grouped.values():
+        transcripts = []
+        for source in group:
+            read, all_read = [], True
+            for path in source.find():
+                try:
+                    read.append(source.read(path, content=DEFAULT_CONTENT))
+                except (OSError, ValueError) as error:
+                    reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
+                    print(f"stintd: {printable(reason)}", file=sys.stderr)
+                    all_read = False
+            complete = complete and all_read
+            transcripts.extend(read)
+        kept = [item for _, item in group[0].originals(transcripts)]
+        unique = []
+        for transcript in kept:
+            calls = []
+            for call in transcript.model_calls:
+                key = (call.agent, "model_call", call.id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                calls.append(call)
+            unique.append(replace(transcript, model_calls=calls))
+        found.setdefault(group[0].agent, []).extend(unique)
     unknown = [(c.agent, c.client) for transcripts in found.values() for t in transcripts for c in t.model_calls
                if c.tokens is None]
     for key, about in ((("grok", "app"), "in the Grok Build app are not included, because it does not record tokens"),
@@ -145,12 +185,15 @@ def web_address(text):
 
 def run_sync(args):
     settings = Settings()
-    traces = settings.backend("traces", args.traces_url)
-    metrics = settings.backend("metrics", args.metrics_url)
+    config = settings.load()
+    traces = settings.backend("traces", args.traces_url) if args.traces_url else config.backends["traces"]
+    metrics = settings.backend("metrics", args.metrics_url) if args.metrics_url else config.backends["metrics"]
     if not (traces or metrics):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
-    new, waiting, problems = sync(all_sources(), traces, metrics, content=settings.content())
+    new, waiting, problems = sync(
+        open_sources(config), traces, metrics, content=config.content, host=config.host, attributes=config.attributes
+    )
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
@@ -158,12 +201,12 @@ def run_sync(args):
 
 
 def run_service(args):
-    service.run(all_sources(), Settings(), state_dir())
+    service.run(None, Settings(), state_dir())
     return 0
 
 
 def run_doctor(args):
-    checks = doctor.examine(all_sources(), Settings(), state_dir(), systemd.unit_path().exists(), time.time_ns())
+    checks = doctor.examine(None, Settings(), state_dir(), systemd.unit_path().exists(), time.time_ns())
     print(doctor.to_json(checks) if args.json else "\n".join(map(printable, doctor.to_text(checks).split("\n"))))
     return 0 if doctor.healthy(checks) else 1
 
@@ -175,11 +218,123 @@ def show_config(args):
         password = "  (with a password)" if backend and backend.authorization else ""
         print(f"{signal}-url  {backend.url if backend else 'not set'}{password}")
     print(f"content      {settings.content()}")
+    print(f"host-name    {settings.host_name()}")
+    return 0
+
+
+def directory_argument(text):
+    if text == "default":
+        return "default"
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = path.absolute()
+    return str(path)
+
+
+def list_sources(args):
+    config = load_config()
+    rows = [("SOURCE", "STATE", "DIRECTORY")]
+    payload = []
+    try:
+        open_sources(config, include_disabled=True)
+    except ValueError as error:
+        print(f"stintd: {error}", file=sys.stderr)
+    for source_id in SOURCE_IDS:
+        source = config.sources[source_id]
+        state = "on" if source.enabled else "disabled"
+        seen_dirs, seen_roots = set(), set()
+        for entry, path in resolved_directories(source_id, config):
+            real_dir = _realpath(path)
+            real_root = _realpath(TYPES[source_id](path).root)
+            marks = []
+            if entry == "default":
+                marks.append("default")
+            if not path.exists():
+                marks.append("not found")
+            duplicate = real_dir in seen_dirs or real_root in seen_roots
+            if duplicate:
+                marks.append("same folder")
+            seen_dirs.add(real_dir)
+            seen_roots.add(real_root)
+            extra = f"  ({', '.join(marks)})" if marks else ""
+            rows.append((source_id, state, f"{path}{extra}"))
+            payload.append({"source": source_id, "enabled": source.enabled, "directory": str(path),
+                            "default": entry == "default", "found": path.exists(), "duplicate": duplicate})
+    for source_id in config.unknown_sources:
+        rows.append((source_id, "unknown", ""))
+        payload.append({"source": source_id, "enabled": None, "directory": None})
+    if args.json:
+        print(json.dumps({"sources": payload}, indent=2))
+    else:
+        widths = [max(len(row[i]) for row in rows) for i in range(2)]
+        for row in rows:
+            print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]}")
+    return 0
+
+
+def source_command(args):
+    settings = Settings()
+    if args.verb == "list":
+        return list_sources(args)
+    if args.source not in SOURCE_IDS and args.verb not in ("reset", "remove-dir"):
+        raise ValueError(f"unknown source {args.source}")
+    if args.verb == "enable":
+        settings.set_source_enabled(args.source, True)
+    elif args.verb == "disable":
+        settings.set_source_enabled(args.source, False)
+        print("Saved totals are kept, and traces already waiting will still be sent. Enabling it again also reads what happened meanwhile.")
+    elif args.verb == "reset":
+        settings.reset_source(args.source)
+    elif args.verb in ("add-dir", "remove-dir", "set-dirs"):
+        directories = [directory_argument(item) for item in args.directories]
+        for directory in directories:
+            if directory != "default":
+                hint = inner_folder_hint(args.source, directory)
+                if hint:
+                    print(f"stintd: {directory} looks like an inner folder; use {hint} instead?", file=sys.stderr)
+                if not Path(directory).exists():
+                    print(f"stintd: {directory} was not found, and was saved anyway", file=sys.stderr)
+        if args.verb == "add-dir":
+            settings.add_source_directory(args.source, directories[0])
+        elif args.verb == "remove-dir":
+            settings.remove_source_directory(args.source, directories[0])
+        else:
+            settings.set_source_directories(args.source, directories)
+    return 0
+
+
+def list_resources(args):
+    attributes = Settings().attributes()
+    if args.json:
+        print(json.dumps({"resource_attributes": attributes}, indent=2))
+    elif not attributes:
+        print("No resource attributes.")
+    else:
+        for key, value in sorted(attributes.items()):
+            print(f"{key}  {value}")
+    return 0
+
+
+def resource_command(args):
+    settings = Settings()
+    if args.verb == "list":
+        return list_resources(args)
+    if args.verb == "set":
+        settings.set_attribute(args.key, args.value)
+    else:
+        settings.set_attribute(args.key, None)
     return 0
 
 
 def set_config(args):
     settings = Settings()
+    if args.name == "host-name":
+        if args.value is not None:
+            settings.set_host_name(check_host_name(args.value))
+            print("Use a different name on each computer, or their totals will be mixed.")
+        else:
+            settings.set_host_name(None)
+        return 0
     if args.name == "content":
         mode = check_content(args.value) if args.value is not None else None
         settings.set_content(mode)
@@ -260,14 +415,48 @@ def main(argv=None):
     config = commands.add_parser("config", help="show or change where and what activity is sent")
     config.set_defaults(run=show_config)
     changes = config.add_subparsers(dest="change")
-    names = [*(f"{signal}-url" for signal in SIGNALS), "content"]
-    change = changes.add_parser("set", help="save an address or content mode")
+    names = [*(f"{signal}-url" for signal in SIGNALS), "content", "host-name"]
+    change = changes.add_parser("set", help="save an address, content mode, or host name")
     change.add_argument("name", choices=names)
-    change.add_argument("value", help=f"an address, or one of: {', '.join(CONTENT_MODES)}")
+    change.add_argument("value", help=f"an address, a host name, or one of: {', '.join(CONTENT_MODES)}")
     change.set_defaults(run=set_config)
-    change = changes.add_parser("unset", help="stop sending to an address, or reset content mode")
+    change = changes.add_parser("unset", help="stop sending to an address, or reset content mode or host name")
     change.add_argument("name", choices=names)
     change.set_defaults(run=set_config, value=None)
+    source = changes.add_parser("source", help="choose which agents to read, and from where")
+    source.set_defaults(run=source_command, verb=None)
+    verbs = source.add_subparsers(dest="verb", required=True)
+    listed = verbs.add_parser("list", help="show each source and its directories")
+    listed.add_argument("--json", action="store_true", help="print JSON")
+    listed.set_defaults(run=source_command)
+    for verb, extra in (("enable", False), ("disable", False), ("reset", False)):
+        item = verbs.add_parser(verb, help=f"{verb} a source")
+        item.add_argument("source")
+        item.set_defaults(run=source_command)
+    add = verbs.add_parser("add-dir", help="also read another directory")
+    add.add_argument("source")
+    add.add_argument("directories", nargs=1, metavar="DIRECTORY")
+    add.set_defaults(run=source_command)
+    remove = verbs.add_parser("remove-dir", help="stop reading one directory")
+    remove.add_argument("source")
+    remove.add_argument("directories", nargs=1, metavar="DIRECTORY")
+    remove.set_defaults(run=source_command)
+    replace = verbs.add_parser("set-dirs", help="replace the directory list")
+    replace.add_argument("source")
+    replace.add_argument("directories", nargs="+", metavar="DIRECTORY")
+    replace.set_defaults(run=source_command)
+    resource = changes.add_parser("resource", help="add labels sent with every trace and metric")
+    resource_verbs = resource.add_subparsers(dest="verb", required=True)
+    listed = resource_verbs.add_parser("list", help="show resource attributes")
+    listed.add_argument("--json", action="store_true", help="print JSON")
+    listed.set_defaults(run=resource_command)
+    item = resource_verbs.add_parser("set", help="save one resource attribute")
+    item.add_argument("key")
+    item.add_argument("value")
+    item.set_defaults(run=resource_command)
+    item = resource_verbs.add_parser("unset", help="remove one resource attribute")
+    item.add_argument("key")
+    item.set_defaults(run=resource_command)
     change = changes.add_parser("login", help="save a token, or a password with --user. It asks, or reads stdin")
     change.add_argument("signal", choices=SIGNALS)
     change.add_argument("--user", help="use a user name and password")

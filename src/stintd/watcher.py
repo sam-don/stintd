@@ -20,6 +20,8 @@ class Watcher:
         self.libc.inotify_init1.restype = ctypes.c_int
         self.libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
         self.libc.inotify_add_watch.restype = ctypes.c_int
+        self.libc.inotify_rm_watch.argtypes = [ctypes.c_int, ctypes.c_int]
+        self.libc.inotify_rm_watch.restype = ctypes.c_int
         self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "cannot watch files")
@@ -51,6 +53,17 @@ class Watcher:
             results.append(self.add(folder, wanted))
             below[:] = [name for name in below if wanted(Path(folder, name))]
         return bool(results) and all(results)
+
+    def remove(self, unwanted, keep=()):
+        """Stop watching these folders and those below them, unless a kept root still needs them."""
+        unwanted = [Path(folder) for folder in unwanted]
+        keep = [Path(folder) for folder in keep]
+        for number, (folder, _) in list(self.folders.items()):
+            if any(folder == top or folder.is_relative_to(top) for top in keep):
+                continue
+            if any(folder == top or folder.is_relative_to(top) for top in unwanted):
+                self.libc.inotify_rm_watch(self.fd, number)
+                self.folders.pop(number, None)
 
     def read(self):
         """Return (changed files, whether to look at everything again)."""

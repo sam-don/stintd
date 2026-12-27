@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -9,9 +10,11 @@ from urllib.parse import urlsplit
 
 from stintd.events import DEFAULT_CONTENT
 from stintd.sender import Refused, Unavailable, post
-from stintd.settings import SIGNALS
+from stintd.settings import SIGNALS, SOURCE_IDS
+from stintd.sources import open_sources
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
+from stintd.systemd import PASSED_ON, unit_path
 
 # How many of an agent's newest sessions to try.
 SAMPLE = 5
@@ -31,6 +34,7 @@ class Check:
     status: str
     message: str
     hint: str | None = None
+    directory: str | None = None
 
 
 def ago(then_ns, now_ns):
@@ -41,12 +45,17 @@ def ago(then_ns, now_ns):
     return f"{seconds}s ago"
 
 
-def check_agent(source, now_ns):
+def check_agent(source, now_ns, enabled=True, explicit=False):
     def result(status, message, hint=None):
-        return Check("agents", source.name, status, message, hint)
+        directory = str(getattr(source, "directory", source.root))
+        return Check("agents", source.name, status, message, hint, directory)
 
+    if not enabled:
+        return result("off", "disabled in settings")
+    if getattr(source, "duplicate", False):
+        return result("off", "same folder as another directory")
     if not source.root.is_dir():
-        return result("off", "not found")
+        return result("warn" if explicit else "off", "not found")
     found = []
     try:
         for path in source.find():
@@ -169,9 +178,74 @@ def check_backend(signal, settings, state, now_ns):
     return result("ok", f"{address} works, " + (f"last sent {ago(sent, now_ns)}" if sent else "no send recorded yet") + extra)
 
 
+def check_settings(settings):
+    try:
+        config = settings.load()
+    except (OSError, ValueError) as error:
+        return [Check("settings", "settings", "fail", str(error))], None
+    checks = [Check("settings", "settings", "ok", "valid")]
+    for warning in (*config.warnings, *config.price_warnings):
+        checks.append(Check("settings", "settings", "warn", warning))
+    return checks, config
+
+
+def _unit_environment():
+    path = unit_path()
+    if not path.exists():
+        return {}
+    found = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("Environment="):
+            value = line.removeprefix("Environment=").strip('"')
+            if "=" in value:
+                name, _, text = value.partition("=")
+                found[name] = text
+    return found
+
+
+def check_environment(config):
+    checks = []
+    unit = _unit_environment()
+    if not unit:
+        return checks
+    using_default = any("default" in config.sources[source_id].directories for source_id in SOURCE_IDS)
+    if not using_default:
+        for name in ("CLAUDE_CONFIG_DIR", "GROK_HOME"):
+            if os.environ.get(name):
+                checks.append(Check("settings", name, "warn", f"{name} is set, but no source uses default"))
+        return checks
+    for name in PASSED_ON:
+        shell, saved = os.environ.get(name), unit.get(name)
+        if shell != saved and (shell or saved):
+            checks.append(Check("settings", name, "warn", "the service and this shell disagree",
+                                "Reinstall the service after changing this variable."))
+    return checks
+
+
 def examine(sources, settings, directory, installed, now_ns):
     """Run every check. Nothing is changed, and no activity is sent."""
-    checks = [check_agent(source, now_ns) for source in sources]
+    setting_checks, config = check_settings(settings)
+    checks = list(setting_checks)
+    if config is not None:
+        checks += check_environment(config)
+    if sources is not None:
+        checks += [check_agent(source, now_ns) for source in sources]
+    elif config is not None:
+        try:
+            opened = open_sources(config, include_disabled=True)
+        except ValueError as error:
+            checks.append(Check("settings", "sources", "fail", str(error)))
+            opened = []
+        by_id = {}
+        for source in opened:
+            by_id.setdefault(source.id, []).append(source)
+        for source_id in SOURCE_IDS:
+            source_config = config.sources[source_id]
+            for source in by_id.get(source_id, []):
+                entry = getattr(source, "configured", "default")
+                checks.append(check_agent(source, now_ns, source_config.enabled, entry != "default"))
+            if not source_config.enabled and source_id not in by_id:
+                checks.append(Check("agents", source_id, "off", "disabled in settings"))
     checks.append(check_service(directory, installed))
     state = None
     try:
@@ -198,7 +272,8 @@ def to_text(checks):
         if check.area != area:
             area = check.area
             lines += [*([""] if lines else []), area.capitalize()]
-        lines.append(f"  {check.status:<4}  {check.name:<{width}}  {check.message}")
+        message = f"{check.directory}: {check.message}" if check.directory else check.message
+        lines.append(f"  {check.status:<4}  {check.name:<{width}}  {message}")
         if check.hint:
             lines.append(f"  {'':<4}  {'':<{width}}  {check.hint}")
     return "\n".join(lines)

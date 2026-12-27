@@ -16,7 +16,7 @@ from urllib.parse import quote
 from stintd import otlp
 from stintd.events import DEFAULT_CONTENT
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DAYS = """
 CREATE TABLE days (
     day TEXT, agent TEXT, turns INTEGER DEFAULT 0, tokens INTEGER DEFAULT 0, cost_nano_usd INTEGER DEFAULT 0,
@@ -37,7 +37,15 @@ CREATE TABLE outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT, body BLOB, spans INTEGER,
     attempts INTEGER DEFAULT 0, next_try_ns INTEGER DEFAULT 0
 );
+CREATE TABLE roots (
+    source TEXT, path TEXT, since_ns INTEGER, PRIMARY KEY (source, path)
+) WITHOUT ROWID;
 """ + DAYS
+ROOTS = """
+CREATE TABLE roots (
+    source TEXT, path TEXT, since_ns INTEGER, PRIMARY KEY (source, path)
+) WITHOUT ROWID;
+"""
 SPANS_PER_REQUEST = 200
 # Many web servers refuse more than 1 MB unless told otherwise.
 BYTES_PER_REQUEST = 900_000
@@ -57,6 +65,20 @@ class Counter:
     value: int
     # The value the backend last accepted, or 0.
     sent: int
+
+
+def _better(new, old):
+    """Whether `new` should replace `old` when both copies are read together."""
+    if new.type == "model_call" and old.type == "model_call" and new.complete != old.complete:
+        return new.complete
+    if new.type == "turn" and old.type == "turn" and (new.outcome is None) != (old.outcome is None):
+        return new.outcome is not None
+    if new.type == "model_call" and old.type == "model_call":
+        new_tokens = new.tokens.total if new.tokens else -1
+        old_tokens = old.tokens.total if old.tokens else -1
+        if new_tokens != old_tokens:
+            return new_tokens > old_tokens
+    return new.end_ns >= old.end_ns
 
 
 def ready_at(event):
@@ -101,13 +123,46 @@ def day_usage(path, day):
         db.close()
 
 
+def _holds(path, root):
+    path, root = Path(path), Path(root)
+    return path == root or path.is_relative_to(root)
+
+
+def _guess_root(path):
+    """The data root a saved file belonged to, when no configured source owns it."""
+    path = Path(path)
+    parts = path.parts
+    if "projects" in parts:
+        index = max(i for i, part in enumerate(parts) if part == "projects")
+        root = Path(*parts[: index + 1])
+        source = "claude-cowork" if "local-agent-mode-sessions" in parts else "claude"
+        return source, root
+    if "brain" in parts:
+        index = max(i for i, part in enumerate(parts) if part == "brain")
+        root = Path(*parts[: index + 1])
+        source = "antigravity-app" if "antigravity" in parts and "antigravity-cli" not in parts else "antigravity"
+        return source, root
+    if "agent-host" in parts and "sessions" in parts:
+        index = max(i for i, part in enumerate(parts) if part == "sessions")
+        return "grok", Path(*parts[: index + 1])
+    if path.name in ("state.vscdb", "state.vscdb-wal") or "globalStorage" in parts:
+        if "globalStorage" in parts:
+            index = max(i for i, part in enumerate(parts) if part == "globalStorage")
+            return "grok-app", Path(*parts[: index + 1])
+    if path.name in ("opencode.db", "opencode.db-wal"):
+        return "opencode", path.parent
+    return None
+
+
 class Store:
-    def __init__(self, path, host, now_ns):
+    def __init__(self, path, host, now_ns, sources=None):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Create the file first, so SQLite never makes it readable by others.
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self.host = host
+        self.attributes = {}
+        self.sources = list(sources or [])
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
         self.db.execute("PRAGMA journal_mode = WAL")
         with self._transaction():
@@ -118,14 +173,17 @@ class Store:
                 self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 self.db.execute("INSERT INTO meta VALUES ('installed_ns', ?)", (now_ns,))
                 self.db.execute("INSERT INTO meta VALUES ('dropped_spans', 0)")
-            elif version == 1:
-                # Usage from before this is missing from its days.
-                self.db.execute(DAYS)
-                self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        if version not in (0, 1, SCHEMA_VERSION):
+                self.db.execute("INSERT INTO meta VALUES ('roots_ready', 0)")
+            elif version in (1, 2):
+                if version == 1:
+                    # Usage from before this is missing from its days.
+                    self.db.execute(DAYS)
+                self._upgrade_to_v3()
+        if version not in (0, 1, 2, SCHEMA_VERSION):
             self.close()
             raise ValueError(f"{path} was written by a different version of stintd")
         self.installed_ns = self._meta("installed_ns")
+        self._load_identity(host)
 
     def close(self):
         self.db.close()
@@ -135,8 +193,87 @@ class Store:
         # A sqlite3 connection commits on success and rolls back on an exception.
         return self.db
 
+    def _upgrade_to_v3(self):
+        """Add roots and identity. Leave files in place so a later upgrade can rebuild history."""
+        exists = self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'roots'").fetchone()
+        if not exists:
+            self.db.execute(ROOTS)
+        if self.db.execute("SELECT 1 FROM meta WHERE key = 'identity'").fetchone() is None:
+            self.db.execute(
+                "INSERT INTO meta VALUES ('identity', ?)",
+                (json.dumps({"host": self.host, "attributes": {}}, sort_keys=True),),
+            )
+        self._fill_roots_from_files()
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
+        self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _fill_roots_from_files(self):
+        """Record roots the previous version was already reading.
+
+        Default locations keep installation time even when they have no files.
+        A configured custom directory is recorded only when saved files belong to it.
+        """
+        from stintd.sources import default_sources
+
+        installed = self.db.execute("SELECT value FROM meta WHERE key = 'installed_ns'").fetchone()[0]
+        known = {(source, path) for source, path in self.db.execute("SELECT source, path FROM roots")}
+        files = [Path(path) for (path,) in self.db.execute("SELECT path FROM files")]
+        defaults = default_sources()
+        default_roots = {str(source.root) for source in defaults}
+        customs = [
+            source for source in self.sources
+            if str(getattr(source, "root", "")) not in default_roots
+        ]
+
+        def remember(source, root):
+            key = (source, str(root))
+            if key not in known:
+                self.db.execute("INSERT INTO roots VALUES (?, ?, ?)", (*key, installed))
+                known.add(key)
+
+        def deepest(path, sources):
+            owned = [source for source in sources if _holds(path, source.root)]
+            return max(owned, key=lambda source: len(Path(source.root).parts)) if owned else None
+
+        for source in defaults:
+            remember(source.id, source.root)
+        unmatched = []
+        for path in files:
+            owner = deepest(path, defaults)
+            if owner:
+                remember(owner.id, owner.root)
+            else:
+                unmatched.append(path)
+        for path in unmatched:
+            guessed = _guess_root(path)
+            owner = deepest(path, customs)
+            # A new parent must not claim files that belong to a deeper existing root.
+            if guessed and owner and len(Path(guessed[1]).parts) >= len(Path(owner.root).parts):
+                remember(*guessed)
+            elif owner:
+                remember(getattr(owner, "id", owner.agent), owner.root)
+            elif guessed:
+                remember(*guessed)
+
+    def _load_identity(self, fallback):
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'identity'").fetchone()
+        if row is None:
+            self.host, self.attributes = fallback, {}
+            self.db.execute(
+                "INSERT INTO meta VALUES ('identity', ?)",
+                (json.dumps({"host": fallback, "attributes": {}}, sort_keys=True),),
+            )
+            return
+        saved = json.loads(row[0])
+        self.host = saved.get("host") or fallback
+        self.attributes = dict(saved.get("attributes") or {})
+
     def _meta(self, key):
         return self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0]
+
+    def _roots_ready(self):
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'roots_ready'").fetchone()
+        return bool(row and row[0])
 
     @property
     def dropped_spans(self):
@@ -160,6 +297,70 @@ class Store:
         """Unchanged files that will have something ready, as {path: time}."""
         return dict(self.db.execute("SELECT path, due_ns FROM files WHERE due_ns IS NOT NULL"))
 
+    def ensure_roots(self, sources, now_ns):
+        """Record when each data root was first seen. Existing roots keep their time."""
+        known = {(source, path): since for source, path, since in self.db.execute("SELECT source, path, since_ns FROM roots")}
+        ready = self._roots_ready()
+        with self._transaction():
+            for source in sources:
+                key = (getattr(source, "id", source.agent), str(source.root))
+                if key in known:
+                    continue
+                # The first look of a fresh database keeps installation time. After that,
+                # a directory that was not already recorded starts counting now, even if
+                # an older nested root has files under it.
+                since = self.installed_ns if not ready else now_ns
+                self.db.execute("INSERT INTO roots VALUES (?, ?, ?)", (*key, since))
+                known[key] = since
+            if not ready:
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
+
+    def since_ns(self, path):
+        """When metrics from this file start counting. Unknown files use installation."""
+        path = Path(path)
+        rows = list(self.db.execute("SELECT path, since_ns FROM roots"))
+        owned = [(root, since) for root, since in rows if path == Path(root) or path.is_relative_to(root)]
+        if not owned:
+            return self.installed_ns
+        return max(owned, key=lambda item: len(Path(item[0]).parts))[1]
+
+    def apply_identity(self, host, attributes, now_ns):
+        """Give waiting traces the new identity. Restart counters when the host changes."""
+        attributes = dict(attributes or {})
+        if host == self.host and attributes == self.attributes:
+            return False
+        host_changed = host != self.host
+        with self._transaction():
+            self._rewrite_identity(host, attributes)
+            if host_changed:
+                self._restart_counters(now_ns)
+            self.db.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('identity', ?)",
+                (json.dumps({"host": host, "attributes": attributes}, sort_keys=True),),
+            )
+        self.host, self.attributes = host, attributes
+        return True
+
+    def _rewrite_identity(self, host, attributes):
+        for row_id, body in self.db.execute("SELECT id, body FROM outbox").fetchall():
+            rewritten = otlp.reidentify(body, host, attributes)
+            if rewritten != body:
+                self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (rewritten, row_id))
+
+    def _restart_counters(self, now_ns):
+        sent_ns = self.metrics_sent_ns()
+        rows = self.db.execute("SELECT name, labels, start_ns, value, sent FROM counters").fetchall()
+        for name, labels, start_ns, value, sent in rows:
+            left = value - sent
+            start = max(start_ns, sent_ns) if sent > 0 else start_ns
+            if left == 0 and not (name == "stintd.cost.usd" and value == 0):
+                self.db.execute("DELETE FROM counters WHERE name = ? AND labels = ?", (name, labels))
+            else:
+                self.db.execute(
+                    "UPDATE counters SET start_ns = ?, value = ?, sent = 0 WHERE name = ? AND labels = ?",
+                    (start, left, name, labels),
+                )
+
     def record(self, files, now_ns, content=DEFAULT_CONTENT):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
 
@@ -167,6 +368,7 @@ class Store:
         noticed next time.
         """
         fresh = []
+        chosen = {}
         with self._transaction():
             for path, stat, events in files:
                 due = None
@@ -177,24 +379,29 @@ class Store:
                     if when > now_ns:
                         due = min(when, due or when)
                         continue
-                    added = self.db.execute(
-                        "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
-                    )
-                    if added.rowcount:
-                        fresh.append(event)
+                    key = (event.agent, event.type, event.id)
+                    previous = chosen.get(key)
+                    if previous is None or _better(event, previous[0]):
+                        chosen[key] = (event, path)
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
                     (str(path), *stat, due),
                 )
+            for event, path in chosen.values():
+                added = self.db.execute(
+                    "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
+                )
+                if added.rowcount:
+                    fresh.append((event, path))
             self._count(fresh, now_ns)
-            self._count_days(fresh)
-            self._queue(fresh, content)
+            self._count_days([event for event, _ in fresh])
+            self._queue([event for event, _ in fresh], content)
         return len(fresh)
 
     def _count(self, events, now_ns):
-        for event in events:
+        for event, path in events:
             # Older usage is sent as traces only, or it would appear as today's.
-            if event.end_ns < self.installed_ns:
+            if event.end_ns < self.since_ns(path):
                 continue
             for name, labels, amount in counts(event):
                 self.db.execute(
@@ -223,7 +430,7 @@ class Store:
         for event in events:
             by_agent.setdefault(event.agent, []).append(event)
         for group in by_agent.values():
-            self._insert(otlp.traces(group, self.host, content, SPANS_PER_REQUEST, BYTES_PER_REQUEST))
+            self._insert(otlp.traces(group, self.host, content, SPANS_PER_REQUEST, BYTES_PER_REQUEST, self.attributes))
         size = self.db.execute("SELECT coalesce(sum(length(body)), 0) FROM outbox").fetchone()[0]
         if size > MAX_OUTBOX_BYTES:
             # Content goes first, because a turn without its text is better than no turn.

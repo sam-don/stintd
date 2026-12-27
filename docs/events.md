@@ -14,7 +14,12 @@ An implementation is correct when it turns `tests/fixtures/claude` into
 - Fields marked *content* are `null` unless content was asked for. Only about the first
   20,000 characters of each text are kept, and JSON that is cut stays valid.
 - Each turn and model call appears once, even when a forked session or a subagent
-  starts with a copy of another transcript.
+  starts with a copy of another transcript, or the same session is copied into
+  another profile.
+- If a stale unfinished copy is read in an earlier pass, its incomplete numbers
+  stay. When both copies are read together, the finished event wins.
+- Cowork and the Antigravity app take `client` from the source, not from the
+  folder name.
 
 ## `turn`
 
@@ -103,6 +108,8 @@ agent does not say.
 
 - If two forks of the same session both contain a turn that the original does not,
   it is counted once but may be credited to either fork.
+- A stale copy of a session that was saved in an earlier pass keeps its incomplete
+  numbers.
 - Grok sessions from before version 2, and OpenCode before version 2
   are not read.
 - Time to first token is not in the transcripts, so it is not reported.

@@ -386,20 +386,21 @@ def _subagent(path):
     )
 
 
-def _identity(path):
+def _identity(path, client=None):
     """The session id, subagent, and client. A subagent takes its parent's session id."""
-    client = "cowork" if COWORK in path.parts else None
+    if client is None:
+        client = "cowork" if COWORK in path.parts else None
     if "subagents" in path.parts and path.name.startswith("agent-"):
         last = len(path.parts) - 1 - path.parts[::-1].index("subagents")
         return path.parts[last - 1], _subagent(path), client
     return path.stem, None, client
 
 
-def read(path, content="full"):
+def read(path, content="full", client=None):
     """Parse one whole transcript file."""
     path = Path(path)
     with path.open("rb") as handle:
-        return parse(handle, *_identity(path), content=content)
+        return parse(handle, *_identity(path, client), content=content)
 
 
 class Follower:
@@ -407,14 +408,15 @@ class Follower:
 
     keep = False
 
-    def __init__(self, path, content=DEFAULT_CONTENT):
+    def __init__(self, path, content=DEFAULT_CONTENT, client=None):
         self.path = Path(path)
         self.content = content
+        self.client = client
         self.tail = Tail(path)
         self._restart()
 
     def _restart(self):
-        self.parser = _Parser(*_identity(self.path), content=self.content)
+        self.parser = _Parser(*_identity(self.path, self.client), content=self.content)
 
     def update(self):
         """Read complete new lines and return the transcript so far."""
@@ -464,10 +466,13 @@ def remove_copies(transcripts):
 
 class Claude:
     agent = AGENT
+    id = "claude"
     name = "claude"
+    client = None
 
     def __init__(self, config=None):
         self.config = Path(config or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        self.directory = self.config
         self.root = self.config / "projects"
 
     def watches(self, parts):
@@ -483,8 +488,12 @@ class Claude:
         stat = path.stat()
         return stat.st_size, stat.st_mtime_ns
 
-    follow = staticmethod(Follower)
-    read = staticmethod(read)
+    def follow(self, path, content=DEFAULT_CONTENT):
+        return Follower(path, content=content, client=self.client)
+
+    def read(self, path, content="full"):
+        return read(path, content=content, client=self.client)
+
     originals = staticmethod(remove_copies)
 
 
@@ -494,11 +503,15 @@ class Cowork(Claude):
     The Code tab of Claude Desktop uses the same folder as Claude Code.
     """
 
+    id = "claude-cowork"
     name = "claude cowork"
+    client = "cowork"
 
     def __init__(self, root=None):
         config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        self.root = Path(root or Path(config) / "Claude" / COWORK)
+        self.directory = Path(root or Path(config) / "Claude" / COWORK)
+        self.root = self.directory
+        self.config = self.directory
 
     def watches(self, parts):
         # account / organisation / session / .claude / projects / ...

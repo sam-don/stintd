@@ -316,11 +316,13 @@ class Follower:
 
 class OpenCode:
     agent = AGENT
+    id = "opencode"
     name = "opencode"
 
     def __init__(self, home=None):
         data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
-        self.root = Path(home or Path(data) / "opencode")
+        self.directory = Path(home or Path(data) / "opencode")
+        self.root = self.directory
 
     def watches(self, parts):
         return not parts

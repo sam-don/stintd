@@ -137,8 +137,10 @@ def span(event, content=DEFAULT_CONTENT):
     return result
 
 
-def _resource(service, host):
-    return {"attributes": _attributes({"service.name": service, "service.instance.id": host, "host.name": host})}
+def _resource(service, host, attributes=None):
+    pairs = {"service.name": service, "service.instance.id": host, "host.name": host}
+    pairs.update(attributes or {})
+    return {"attributes": _attributes(pairs)}
 
 
 def _encode(payload):
@@ -166,12 +168,22 @@ def _trace_request(resource, scope, spans):
             + b',"spans":[' + b",".join(spans) + b"]}]}]}")
 
 
-def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None):
+def reidentify(body, host, attributes=None):
+    """The same trace request with a new host and resource attributes. `service.name` stays."""
+    payload = json.loads(body)
+    for resource in payload["resourceSpans"]:
+        current = {item["key"]: item["value"] for item in resource["resource"]["attributes"]}
+        service = current.get("service.name", {}).get("stringValue")
+        resource["resource"] = _resource(service, host, attributes)
+    return _encode(payload)
+
+
+def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None, attributes=None):
     """OTLP trace requests for events from one agent, as (body, number of spans) pairs.
 
     A single span over `max_bytes` still gets a request of its own.
     """
-    resource = _resource(events[0].agent, host)
+    resource = _resource(events[0].agent, host, attributes)
     spans, size = [], 0
     for event in events:
         encoded = _encode(span(event, content))
@@ -195,7 +207,7 @@ def smaller(body):
     return [(_trace_request(group["resource"], scope["scope"], part), len(part)) for part in (spans[:half], spans[half:])]
 
 
-def metrics(counters, host, now_ns, sent_ns=0, zeros=True):
+def metrics(counters, host, now_ns, sent_ns=0, zeros=True, attributes=None):
     """An OTLP metrics request with the running total of every counter.
 
     `sent_ns` is when metrics were last sent. Prometheus refuses a whole request if any
@@ -204,12 +216,12 @@ def metrics(counters, host, now_ns, sent_ns=0, zeros=True):
     by_name = {}
     for counter in counters:
         start, zero = str(counter.start_ns), max(counter.start_ns, sent_ns + 1_000_000)
-        attributes = _attributes({**counter.labels, "host": host})
+        labels = _attributes({**counter.labels, "host": host})
         points = by_name.setdefault(counter.name, [])
 
         def point(when, value):
             number = {"asDouble": value / 1e9} if counter.name == "stintd.cost.usd" else {"asInt": str(value)}
-            points.append({"attributes": attributes, "startTimeUnixNano": start, "timeUnixNano": when, **number})
+            points.append({"attributes": labels, "startTimeUnixNano": start, "timeUnixNano": when, **number})
 
         if zeros and not counter.sent and zero < now_ns:
             # Without a zero first, Prometheus cannot see the first increase.
@@ -217,7 +229,7 @@ def metrics(counters, host, now_ns, sent_ns=0, zeros=True):
         point(str(now_ns), counter.value)
     return _encode({
         "resourceMetrics": [{
-            "resource": _resource("stintd", host),
+            "resource": _resource("stintd", host, attributes),
             "scopeMetrics": [{
                 "scope": SCOPE,
                 "metrics": [

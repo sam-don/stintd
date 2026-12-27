@@ -136,13 +136,13 @@ def send_metrics(store, backend, clock=time.time_ns):
         return []
     try:
         try:
-            warning = post(backend, otlp.metrics(counters, store.host, clock(), store.metrics_sent_ns()))
+            warning = post(backend, otlp.metrics(counters, store.host, clock(), store.metrics_sent_ns(), attributes=store.attributes))
         except Refused:
             if all(c.sent for c in counters):
                 raise
             # An earlier request may have arrived although its answer was lost. The zeros
             # of new counters are then too old, and would be refused for ever.
-            warning = post(backend, otlp.metrics(counters, store.host, clock(), zeros=False))
+            warning = post(backend, otlp.metrics(counters, store.host, clock(), zeros=False, attributes=store.attributes))
     except (Refused, Unavailable) as error:
         return [f"metrics: will retry: {error}"]
     store.counters_sent(counters, clock())

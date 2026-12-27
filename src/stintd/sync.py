@@ -9,6 +9,7 @@ from pathlib import Path
 
 from stintd import sender
 from stintd.events import DEFAULT_CONTENT
+from stintd.sources import owner_of
 from stintd.store import SECOND, Store, ready_at
 
 # A file quiet for this long is forgotten, and read from the start if it changes.
@@ -37,8 +38,8 @@ def only_one(directory):
 STATE = "state.db"
 
 
-def open_store(directory, now_ns):
-    return Store(directory / STATE, socket.gethostname(), now_ns)
+def open_store(directory, now_ns, sources=None):
+    return Store(directory / STATE, socket.gethostname(), now_ns, sources)
 
 
 class Collector:
@@ -61,22 +62,42 @@ class Collector:
 
         `send` is called between groups when there is a lot to save.
         """
+        self.store.ensure_roots(self.sources, now_ns)
         new, problems = 0, []
+        grouped = {}
         for source in self.sources:
-            mine = source.find() if paths is None else sorted(p for p in paths if p.is_relative_to(source.root))
-            new += self._collect(source, mine, now_ns, problems, send)
+            if getattr(source, "duplicate", False):
+                continue
+            grouped.setdefault(getattr(source, "id", source.agent), []).append(source)
+        for group in grouped.values():
+            if paths is None:
+                mine = []
+                seen = set()
+                for source in group:
+                    for path in source.find():
+                        owner = owner_of(path, group) or source
+                        if path not in seen and not getattr(owner, "duplicate", False):
+                            seen.add(path)
+                            mine.append((owner, path))
+            else:
+                mine = []
+                for path in paths:
+                    owner = owner_of(path, [s for s in self.sources if not getattr(s, "duplicate", False)])
+                    if owner and owner in group:
+                        mine.append((owner, path))
+            new += self._collect(group[0], mine, now_ns, problems, send)
         self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS or f[0].keep}
         return new, problems
 
-    def _collect(self, source, paths, now_ns, problems, send):
+    def _collect(self, source, owned, now_ns, problems, send):
         read = []
-        for path in paths:
+        for owner, path in owned:
             try:
-                stat = source.stat(path)
+                stat = owner.stat(path)
                 if not self.store.needs_reading(path, stat, now_ns):
                     continue
-                follower, _ = self.followers.get(path) or (source.follow(path, content=self.content), None)
-                read.append((path, stat, follower.update()))
+                follower, _ = self.followers.get(path) or (owner.follow(path, content=self.content), None)
+                read.append((path, stat, follower.update(), owner))
                 self.followers[path] = follower, now_ns
             except FileNotFoundError:
                 self.followers.pop(path, None)
@@ -89,10 +110,10 @@ class Collector:
                 self.store.postpone_file(path, now_ns + RETRY_READ_NS)
         if not read:
             return 0
-        by_transcript = {id(transcript): (path, stat) for path, stat, transcript in read}
+        by_transcript = {id(transcript): (path, stat) for path, stat, transcript, _ in read}
         files = [
             (*by_transcript[id(original)], kept.events())
-            for original, kept in source.originals([t for _, _, t in read])
+            for original, kept in source.originals([t for _, _, t, _ in read])
         ]
         # Originals come first, so a copy saved later still counts as seen.
         new, group, size = 0, [], 0
@@ -104,19 +125,23 @@ class Collector:
                 group, size = [], 0
                 if number < len(files):
                     send()
-        for path, _, transcript in read:
+        for path, _, transcript, _ in read:
             saved = [e for e in transcript.events() if (ready_at(e) or now_ns + 1) <= now_ns]
             self.followers[path][0].forget(saved)
         return new
 
 
-def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns, content=DEFAULT_CONTENT):
+def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns, content=DEFAULT_CONTENT,
+         host=None, attributes=None):
     """Do one round. Return (new events, spans still waiting, problems)."""
     directory = directory or state_dir()
     with only_one(directory):
-        store = open_store(directory, clock())
+        store = open_store(directory, clock(), sources)
         try:
             store.limit_content(content)
+            if host is not None:
+                store.apply_identity(host, attributes or {}, clock())
+            store.ensure_roots(sources, clock())
             early = []
 
             def send():

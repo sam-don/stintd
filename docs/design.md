@@ -27,10 +27,20 @@ With no backend configured, the live view still works.
 
 - Each agent has one source that finds its data and reads from a saved position.
   One failing source does not stop the others.
+- Each source has an ordered list of directories. `default` means the built-in
+  folder, which environment variables can move. Including `default` adds to that
+  folder; leaving it out replaces it.
+- Collecting, the live view, and `doctor` use the same list.
+- A folder is read once, whatever its name. An event is recorded once per agent,
+  type, and id, whichever directory it came from.
 - Each agent has **one authoritative input**, its files or its own telemetry, so
   usage is never counted twice.
 - Messages are deduplicated by id across files, because a forked session can copy
   its history into a new file.
+- Metrics from a directory count from when that directory was first seen. Older
+  usage is sent as traces only. An upgrade fills `roots` from the files already
+  saved, so those directories keep counting from installation.
+- Disabling a source stops reading it. Saved totals and waiting traces are kept.
 
 ## Reading files
 
@@ -70,7 +80,14 @@ to these buckets, so nothing later needs to know which agent it came from.
   checking never stores anything.
 - Span ids are derived from the source data, so a retry cannot create duplicates.
 - The first run sends old sessions as traces only. Metrics start at installation,
-  or old usage would appear as today's.
+  or old usage would appear as today's. A directory added later counts metrics from
+  then.
+- Settings, credentials, sources, and `prices.json` are loaded as one snapshot.
+  If they are broken at startup, nothing is read or sent. A failed reload keeps the
+  last good snapshot. A change to prices only does not reset sending.
+- `host.name` and `service.instance.id` are the configured host name. Waiting
+  traces take a new identity when it changes. A host name change restarts each
+  running total with only the part that was not yet accepted.
 
 ## Traces
 
@@ -89,7 +106,8 @@ stintd_turns_total{agent, client, host, origin, outcome}
 `client` is left out when the agent does not say.
 A model with no known price has no cost series, rather than a zero one. The session id
 is not a label, because it would grow without limit. Cost is worked
-out once, from one price file (user overrides are planned).
+out once, from the bundled price file. A user's `prices.json` is validated with the
+other settings, but those prices are not applied yet.
 
 ## Live state
 
