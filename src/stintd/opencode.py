@@ -70,14 +70,20 @@ def _tokens(value):
     )
 
 
+def _user_price_matched(model, provider):
+    """Whether a user entry or alias matched, including a dangling alias."""
+    _, source, rule, _ = resolve(model, provider)
+    return source == "user" or "alias" in rule or rule.startswith("exact user")
+
+
 def _cost(model, tokens, recorded, at_ns, provider=None):
     known = cost_nano_usd(model, tokens, provider=provider, at_ns=at_ns)
     if known is not None:
         return known
-    # A matched user entry or bundled price is final, even when a needed rate is missing
-    # or an alias dangles. OpenCode's figure is only for names with no price of ours.
-    entry, _, rule, _ = resolve(model, provider)
-    if entry is not None or rule != "unknown":
+    # A matched user entry or alias is final, even when a needed rate is missing
+    # or the alias dangles. A bundled match with a missing rate still falls back
+    # to OpenCode's positive figure, as it did before user prices.
+    if _user_price_matched(model, provider):
         return None
     if type(recorded) in (int, float) and 0 < recorded < 1e6:
         # OpenCode's own figure. Zero can also mean that it has no price.

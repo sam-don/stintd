@@ -450,7 +450,16 @@ class OpenCodePrices(unittest.TestCase):
         self.assertIsNone(_cost("claude-opus-5-6", tokens, 0.25, 0))
         use_prices({"aliases": {"gone": "no-such-model"}})
         self.assertIsNone(_cost("gone", tokens, 0.25, 0))
+        use_prices({"aliases": {"mine": "grok-4.7"}})
+        self.assertIsNone(_cost("mine", Tokens(input=1000, cache_write_5m=200, output=100), 0.25, 0))
         self.assertEqual(_cost("somebody/model", Tokens(input=10, output=10), 0.25, 0), 250_000_000)
+
+    def test_bundled_missing_rate_falls_back_to_opencode_figure(self):
+        from stintd.opencode import _cost
+        tokens = Tokens(input=1000, cache_write_5m=200, output=100)
+        self.assertEqual(_cost("grok-4.7", tokens, 0.25, 0), 250_000_000)
+        self.assertEqual(_cost("gemini-4-neon", tokens, 0.25, 0), 250_000_000)
+        self.assertIsNone(_cost("grok-4.7", tokens, 0, 0))
 
 
 class SenderZero(SyncCase):
