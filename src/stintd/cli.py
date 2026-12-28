@@ -169,7 +169,10 @@ def usage_by_model(transcripts):
 def _open_report(args):
     if getattr(args, "json", False) and getattr(args, "csv", False):
         raise history.ReportError("use either --json or --csv", 2)
+    history.parse_by(getattr(args, "by", None))
     span = history.parse_range(getattr(args, "since", None), getattr(args, "until", None))
+    if getattr(args, "limit", 0) is not None and getattr(args, "limit", 0) < 0:
+        raise history.ReportError("--limit must be 0 or more", 2)
     report = history.open_history(configured_sources())
     for note in report.notes:
         print(f"stintd: {printable(note)}", file=sys.stderr)
@@ -210,13 +213,30 @@ def _took(ms):
 
 
 def _print_table(rows, right=()):
-    widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
-    for row in rows:
-        cells = []
-        for index, cell in enumerate(row):
-            text = printable(str(cell))
-            cells.append(text.rjust(widths[index]) if index in right else text.ljust(widths[index]))
+    cleaned = [[printable(str(cell)) for cell in row] for row in rows]
+    widths = [max(len(row[i]) for row in cleaned) for i in range(len(cleaned[0]))]
+    for row in cleaned:
+        cells = [
+            row[index].rjust(widths[index]) if index in right else row[index].ljust(widths[index])
+            for index in range(len(row))
+        ]
         print("  ".join(cells).rstrip())
+
+
+def _project_text(path, labels, missing):
+    if path == "/":
+        return "/"
+    label = labels.get(path)
+    if label:
+        return label
+    return path or missing
+
+
+def _clip_field(field, text):
+    text = printable(str(text))
+    if field == "project" and text.startswith("/"):
+        return text
+    return text[:40]
 
 
 def show_usage(args):
@@ -279,9 +299,8 @@ def show_usage(args):
                 for field in fields:
                     value = row.get(field)
                     if field == "project":
-                        value = labels.get(value) or "unknown"
-                    shown.append("unknown" if value is None else printable(str(value))[:40])
-                tokens = row["tokens"]["output"]
+                        value = _project_text(value, labels, "unknown")
+                    shown.append("unknown" if value is None else _clip_field(field, value))
                 total = None if all(row["tokens"][name] is None for name in row["tokens"]) else sum(
                     row["tokens"][name] or 0 for name in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
                 )
@@ -297,7 +316,7 @@ def show_sessions(args):
     report, span = _open_report(args)
     try:
         rows = history.session_rows(report, span, args.agent, args.project, args.limit)
-        prefixes = history.unique_prefixes([row["session_id"] for row in rows])
+        prefixes = history.unique_prefixes(history.all_session_ids(report))
         labels = history.folder_labels([row["project"] for row in rows])
         if args.json:
             print(json.dumps({"sessions": rows}, indent=2))
@@ -330,7 +349,7 @@ def show_sessions(args):
                 )
                 table.append((
                     prefixes[row["session_id"]], row["agent"],
-                    labels.get(row["project"]) or "-",
+                    _project_text(row["project"], labels, "-"),
                     _when_text(row["end_ms"]), f"{row['turns']:,}", _token_text(total),
                     _price_text(row["cost_nano_usd"], row["known_cost_nano_usd"]),
                     _took(row["active_ms"]),
@@ -346,16 +365,15 @@ def show_one(args):
     try:
         found = history.find_session(report, args.session, args.agent)
         if not found:
-            print(f"stintd: no session matches {args.session}", file=sys.stderr)
+            print(f"stintd: no session matches {printable(args.session)}", file=sys.stderr)
             return 1
         if len(found) > 1:
-            print(f"stintd: {args.session} matches more than one session:", file=sys.stderr)
+            print(f"stintd: {printable(args.session)} matches more than one session:", file=sys.stderr)
             for agent, session_id in found:
-                print(f"  {agent}  {session_id}", file=sys.stderr)
+                print(f"  {printable(agent)}  {printable(session_id)}", file=sys.stderr)
             return 1
         agent, session_id = found[0]
         session, turns = history.show_session(report, agent, session_id)
-        labels = history.folder_labels(session["projects"])
         if args.json:
             print(json.dumps({"session": session, "turns": turns}, indent=2))
         elif args.csv:
@@ -380,7 +398,7 @@ def show_one(args):
                     turn["unpriced_calls"], turn["calls_without_tokens"],
                 ])
         else:
-            project = labels.get(session["project"]) or session["project"] or "unknown"
+            project = session["project"] if session["project"] else "unknown"
             print(f"Session {printable(session_id)}  {printable(agent)}  {printable(str(project))}")
             print()
             table = [("#", "STARTED", "TOOK", "OUTCOME", "MODELS", "CALLS", "TOOLS", "TOKENS", "API PRICE")]
@@ -392,7 +410,9 @@ def show_one(args):
                 total = None if all(turn["tokens"][name] is None for name in turn["tokens"]) else sum(
                     turn["tokens"][name] or 0 for name in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
                 )
-                took = None if turn["start_ms"] is None or turn["end_ms"] is None else turn["end_ms"] - turn["start_ms"]
+                took = None
+                if turn["start_ms"] is not None and turn["end_ms"] is not None and turn["end_ms"] >= turn["start_ms"]:
+                    took = turn["end_ms"] - turn["start_ms"]
                 table.append((
                     "-" if turn["number"] is None else str(turn["number"]),
                     _when_text(turn["start_ms"]), _took(took), printable(turn["outcome"]),

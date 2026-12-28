@@ -186,15 +186,15 @@ class Follower:
         try:
             with read_only(self.path) as db:
                 found, owners = {}, {}
-                self.projects = {}
                 for session_id, about, headers, marker in descriptions(db):
                     # A fork starts with a copy of the original. Only the questions keep their ids.
                     copied = {h["bubbleId"] for h in headers
                               if h.get("type") == 1 and owners.setdefault(h["bubbleId"], session_id) != session_id}
                     session = found[session_id] = self.sessions.get(session_id) or _Session()
-                    session.project = self._project(db, session_id)
-                    if session.seen == marker:
+                    if session.seen == marker and session_id in self.projects:
+                        session.project = self.projects[session_id]
                         continue
+                    session.project = self._project(db, session_id)
                     helper = as_dict(about.get("subagentInfo"))
                     session.parent = as_text(helper.get("parentComposerId"))
                     session.kind = as_text(helper.get("subagentTypeName"))
@@ -205,8 +205,7 @@ class Follower:
                     )
                     unfinished = any(t.outcome is None for t in session.turns)
                     session.seen = None if unfinished else marker
-                for session_id, session in found.items():
-                    self.projects[session_id] = session.project
+                self.projects = {session_id: session.project for session_id, session in found.items()}
         except sqlite3.Error as error:
             raise ValueError(f"cannot read {self.path}: {error}") from None
         self.sessions = found

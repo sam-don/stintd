@@ -129,16 +129,20 @@ class Follower:
                     for row in rows
                 }
                 self.directories = {row[0]: as_text(row[7]) for row in rows}
-                self.switches = {row[0]: self._switches(db, row[0]) for row in rows}
                 self.sessions = {i: self.sessions.get(i, _Session()) for i in self.about}
+                kept_switches = {}
                 for session_id, *_, updated, sequence in rows:
                     session = self.sessions[session_id]
                     if session.seen == (updated, sequence) and not session.waiting:
                         session.turns = []
+                        kept_switches[session_id] = self.switches.get(session_id, [])
                         continue
+                    kept_switches[session_id] = self._switches(db, session_id)
+                    self.switches = kept_switches
                     session.turns = self._read(db, session_id, session)
                     session.seen = updated, sequence
                     self._add(out, db, session_id, session.turns)
+                self.switches = kept_switches
         except sqlite3.Error as error:
             raise ValueError(f"cannot read {self.path}: {error}") from None
         return out
@@ -161,13 +165,14 @@ class Follower:
         switches = self.switches.get(session_id) or []
         if not switches:
             return clean_project(self.directories.get(session_id))
-        chosen = None
+        chosen = False
         for when, location, _previous in switches:
             if when <= start_ns:
                 chosen = location
             else:
                 break
-        if chosen is not None:
+        if chosen is not False:
+            # The latest applicable switch is the project, even when it cannot be read.
             return clean_project(chosen)
         return clean_project(switches[0][2])
 

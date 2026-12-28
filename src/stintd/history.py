@@ -14,7 +14,7 @@ from pathlib import Path, PurePath
 from urllib.parse import quote
 
 from stintd import live
-from stintd.events import DEFAULT_CONTENT, clean_project
+from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.store import SCHEMA_VERSION, better, ready_at
 from stintd.sync import STATE, state_dir
 
@@ -52,12 +52,17 @@ def local_midnight_ns(day):
     return int(datetime.combine(day, clock()).timestamp()) * SECOND
 
 
-def parse_day(text, today=None):
+def parse_day(text, today=None, relative=True):
     today = today or datetime.now().date()
     if text == "today":
         return today
     if text.endswith("d") and text[:-1].isdigit() and int(text[:-1]) > 0:
-        return today - timedelta(days=int(text[:-1]) - 1)
+        if not relative:
+            raise ReportError(f"not a date: {text}", 2)
+        try:
+            return today - timedelta(days=int(text[:-1]) - 1)
+        except (OverflowError, ValueError, OSError):
+            raise ReportError(f"not a date: {text}", 2) from None
     try:
         return date.fromisoformat(text)
     except ValueError:
@@ -66,18 +71,23 @@ def parse_day(text, today=None):
 
 def parse_range(since=None, until=None, today=None):
     today = today or datetime.now().date()
-    start = parse_day(since, today) if since else None
-    end = parse_day(until, today) if until else None
-    if start and end and start > end:
-        raise ReportError("--since is later than --until", 2)
-    zone = datetime.now().astimezone().tzname() or "local"
-    return Range(
-        since=start.isoformat() if start else None,
-        until=end.isoformat() if end else None,
-        start_ns=local_midnight_ns(start) if start else None,
-        end_ns=local_midnight_ns(end + timedelta(days=1)) if end else None,
-        timezone=zone,
-    )
+    try:
+        start = parse_day(since, today) if since else None
+        end = parse_day(until, today, relative=False) if until else None
+        if start and end and start > end:
+            raise ReportError("--since is later than --until", 2)
+        zone = datetime.now().astimezone().tzname() or "local"
+        return Range(
+            since=start.isoformat() if start else None,
+            until=end.isoformat() if end else None,
+            start_ns=local_midnight_ns(start) if start else None,
+            end_ns=local_midnight_ns(end + timedelta(days=1)) if end else None,
+            timezone=zone,
+        )
+    except ReportError:
+        raise
+    except (OverflowError, ValueError, OSError):
+        raise ReportError(f"not a date: {until or since}", 2) from None
 
 
 def parse_by(text):
@@ -158,7 +168,11 @@ def _collect_transcripts(sources, now_ns, wanted=None):
                     problems.append(reason)
                     complete = False
         best = {}
-        for transcript in transcripts:
+        ordered = sorted(
+            transcripts,
+            key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else ""),
+        )
+        for transcript in ordered:
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)
                 if key not in best or better(event, best[key]):
@@ -179,47 +193,49 @@ def _collect_transcripts(sources, now_ns, wanted=None):
     return events, sessions, problems, complete
 
 
-def _changed_sessions(sources, files, missing_ok=False):
-    """Sessions whose saved size or time is missing or different."""
-    wanted = set()
+def _changed_sessions(sources, files, now_ns):
+    """Sessions that changed, or whose saved due time has arrived."""
+    wanted, problems, complete = set(), [], True
     for source in sources:
         if getattr(source, "duplicate", False):
             continue
         try:
             paths = source.find()
-        except OSError:
+        except OSError as error:
+            problems.append(f"cannot read {source.directory}: {error.strerror}")
+            complete = False
             continue
         for path in paths:
             try:
                 stat = source.stat(path)
-            except OSError:
+            except OSError as error:
+                problems.append(f"cannot read {path}: {error.strerror}")
+                complete = False
                 continue
             saved = files.get(str(path))
-            if saved is None:
-                if not missing_ok:
-                    wanted.add(path)
-            elif saved != stat:
+            if saved is None or saved[:2] != stat:
                 wanted.add(path)
-    return wanted
+            elif saved[2] is not None and saved[2] <= now_ns:
+                wanted.add(path)
+    return wanted, problems, complete
 
 
 def _saved_files(db):
-    try:
-        return {path: (size, mtime) for path, size, mtime, _due in db.execute(
-            "SELECT path, size, mtime_ns, due_ns FROM files"
-        )}
-    except sqlite3.Error:
-        return {}
+    return {path: (size, mtime, due) for path, size, mtime, due in db.execute(
+        "SELECT path, size, mtime_ns, due_ns FROM files"
+    )}
 
 
 def _insert_events(db, events):
     for event in events:
+        event = clean_event(event)
         project = clean_project(getattr(event, "project", None))
         if event.type == "turn":
             db.execute(
                 f"INSERT OR IGNORE INTO extra_turns ({TURN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (event.agent, event.id, event.session_id, event.client, project,
-                 event.origin, event.outcome, event.start_ns, event.end_ns),
+                (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
+                 clean_text(event.client), project, clean_text(event.origin), clean_text(event.outcome),
+                 event.start_ns, event.end_ns),
             )
         elif event.type == "model_call":
             tokens = event.tokens
@@ -230,14 +246,16 @@ def _insert_events(db, events):
             db.execute(
                 f"INSERT OR IGNORE INTO extra_calls ({CALL_COLUMNS}) VALUES "
                 "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (event.agent, event.id, event.session_id, event.turn_id, event.client, project,
-                 event.model, event.provider, event.subagent_id, event.start_ns, event.end_ns,
-                 event.calls, int(event.error), *buckets, event.cost_nano_usd),
+                (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
+                 clean_text(event.turn_id), clean_text(event.client), project,
+                 clean_text(event.model), clean_text(event.provider), clean_text(event.subagent_id),
+                 event.start_ns, event.end_ns, event.calls, int(event.error), *buckets, event.cost_nano_usd),
             )
         elif event.type == "tool_call" and event.end_ns is not None:
             db.execute(
                 f"INSERT OR IGNORE INTO extra_tools ({TOOL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (event.agent, event.id, event.session_id, event.turn_id, event.name,
+                (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
+                 clean_text(event.turn_id), clean_text(event.name),
                  event.start_ns, event.end_ns, int(event.error)),
             )
 
@@ -347,16 +365,20 @@ def open_history(sources, now_ns=None, directory=None):
         notes.append("no saved history yet, so every session was read")
     elif running and history_ready:
         wanted = set()
-    elif not history_ready:
-        wanted = _changed_sessions(sources, files)
     else:
-        wanted = _changed_sessions(sources, files)
+        wanted, scan_problems, scan_complete = _changed_sessions(sources, files, now_ns)
+        problems.extend(scan_problems)
+        complete = complete and scan_complete
 
     extra, sessions = [], 0
     if parse_all:
-        extra, sessions, problems, complete = _collect_transcripts(sources, now_ns)
+        extra, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
+        problems.extend(problems_found)
+        complete = complete and collected
     elif wanted:
-        extra, sessions, problems, complete = _collect_transcripts(sources, now_ns, wanted)
+        extra, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
+        problems.extend(problems_found)
+        complete = complete and collected
         if sessions:
             if not history_ready:
                 notes.append(f"history is still being built, so {sessions} sessions were read directly")
@@ -404,6 +426,31 @@ def _filters(span, agent=None, project=None, prefix=""):
 
 def _keep_project(row, project):
     return project_matches(row["project"], project)
+
+
+def _known_ns(value):
+    return value is not None and value > 0
+
+
+def _start_ms(start_ns):
+    return None if not _known_ns(start_ns) else start_ns // MILLISECOND
+
+
+def _end_ms(end_ns):
+    return None if not _known_ns(end_ns) else end_ns // MILLISECOND
+
+
+def _duration_ns(start_ns, end_ns):
+    if not _known_ns(start_ns) or not _known_ns(end_ns) or end_ns < start_ns:
+        return None
+    return end_ns - start_ns
+
+
+CALL_USAGE_COLUMNS = (
+    "agent, client, project, model, end_ns, calls, input, cache_read, cache_write_5m, "
+    "cache_write_1h, output, reasoning, cost_nano_usd"
+)
+TURN_USAGE_COLUMNS = "agent, project, end_ns"
 
 
 def _token_total(row):
@@ -469,12 +516,12 @@ def _finish_usage(bucket, by_model=False):
 def usage_rows(history, span, by, agent=None, project=None):
     parts, args = _filters(span, agent)
     where = (" WHERE " + " AND ".join(parts)) if parts else ""
-    calls = [row for row in history.db.execute(f"SELECT * FROM model_calls{where}", args) if _keep_project(row, project)]
+    calls = [row for row in history.db.execute(f"SELECT {CALL_USAGE_COLUMNS} FROM model_calls{where}", args) if _keep_project(row, project)]
     turns = []
     if "model" not in (by or []):
         tparts, targs = _filters(span, agent)
         twhere = (" WHERE " + " AND ".join(tparts)) if tparts else ""
-        turns = [row for row in history.db.execute(f"SELECT * FROM turns{twhere}", targs) if _keep_project(row, project)]
+        turns = [row for row in history.db.execute(f"SELECT {TURN_USAGE_COLUMNS} FROM turns{twhere}", targs) if _keep_project(row, project)]
     groups = {}
     keys_for = by or ["agent", "model"]
 
@@ -508,7 +555,7 @@ def default_usage(history, span, agent=None, project=None):
     where = (" WHERE " + " AND ".join(parts)) if parts else ""
     found = {}
     unknown = []
-    for row in history.db.execute(f"SELECT * FROM model_calls{where}", args):
+    for row in history.db.execute(f"SELECT {CALL_USAGE_COLUMNS} FROM model_calls{where}", args):
         if not _keep_project(row, project):
             continue
         total = _token_total(row)
@@ -547,48 +594,62 @@ def default_usage(history, span, agent=None, project=None):
 
 
 def _session_ids(history, span, agent=None, project=None):
-    parts, args = [], []
-    if agent:
-        parts.append("agent = ?")
-        args.append(agent)
-    where = (" WHERE " + " AND ".join(parts)) if parts else ""
-    last = {}
-    projects = {}
-    clients = {}
-    for table in ("turns", "model_calls", "tool_calls"):
-        for row in history.db.execute(f"SELECT agent, session_id, end_ns, {('project, client' if table != 'tool_calls' else 'NULL AS project, NULL AS client')} FROM {table}{where}", args):
-            key = (row["agent"], row["session_id"])
-            last[key] = max(last.get(key, 0), row["end_ns"] or 0)
-            if table != "tool_calls":
-                if row["project"]:
-                    projects.setdefault(key, [])
-                    if row["project"] not in projects[key]:
-                        projects[key].append(row["project"])
-                if row["client"] and key not in clients:
-                    clients[key] = row["client"]
+    agent_clause = " WHERE agent = ?" if agent else ""
+    agent_args = [agent] if agent else []
+    having, having_args = ["last_ns > 0"], []
+    if span.start_ns is not None:
+        having.append("last_ns >= ?")
+        having_args.append(span.start_ns)
+    if span.end_ns is not None:
+        having.append("last_ns < ?")
+        having_args.append(span.end_ns)
+    union = " UNION ALL ".join(
+        f"SELECT agent, session_id, end_ns FROM {table}{agent_clause}"
+        for table in ("turns", "model_calls", "tool_calls")
+    )
+    last_rows = list(history.db.execute(
+        f"SELECT agent, session_id, MAX(end_ns) AS last_ns FROM ({union}) "
+        f"GROUP BY agent, session_id HAVING {' AND '.join(having)}",
+        [*agent_args, *agent_args, *agent_args, *having_args],
+    ))
+    meta_union = " UNION ALL ".join(
+        f"SELECT agent, session_id, project, client, end_ns, start_ns, id FROM {table}{agent_clause}"
+        for table in ("turns", "model_calls")
+    )
+    projects, latest, clients = {}, {}, {}
+    for row in history.db.execute(
+        f"SELECT agent, session_id, project, client, end_ns, start_ns, id FROM ({meta_union}) "
+        "ORDER BY agent, session_id, end_ns, start_ns, id",
+        [*agent_args, *agent_args],
+    ):
+        key = (row["agent"], row["session_id"])
+        if row["project"]:
+            paths = projects.setdefault(key, [])
+            if row["project"] not in paths:
+                paths.append(row["project"])
+            latest[key] = row["project"]
+        if row["client"] and key not in clients:
+            clients[key] = row["client"]
     chosen = []
-    for key, end_ns in last.items():
-        if span.start_ns is not None and (end_ns < span.start_ns or end_ns == 0):
-            continue
-        if span.end_ns is not None and (end_ns >= span.end_ns or end_ns == 0):
-            continue
+    for row in last_rows:
+        key = (row["agent"], row["session_id"])
         paths = projects.get(key) or [None]
         if project and not any(project_matches(path, project) for path in paths):
             continue
-        chosen.append((key, end_ns, paths, clients.get(key)))
+        chosen.append((key, row["last_ns"], latest.get(key), [path for path in paths if path], clients.get(key)))
     chosen.sort(key=lambda item: (-item[1], item[0][0], item[0][1]))
     return chosen
 
 
 def _session_usage(history, agent, session_id):
     calls = list(history.db.execute(
-        "SELECT * FROM model_calls WHERE session_id = ? AND +agent = ?", (session_id, agent)
+        "SELECT * FROM model_calls WHERE session_id = ? AND agent = ?", (session_id, agent)
     ))
     turns = list(history.db.execute(
-        "SELECT * FROM turns WHERE session_id = ? AND +agent = ?", (session_id, agent)
+        "SELECT * FROM turns WHERE session_id = ? AND agent = ?", (session_id, agent)
     ))
     tools = list(history.db.execute(
-        "SELECT * FROM tool_calls WHERE session_id = ? AND +agent = ?", (session_id, agent)
+        "SELECT * FROM tool_calls WHERE session_id = ? AND agent = ?", (session_id, agent)
     ))
     return turns, calls, tools
 
@@ -598,39 +659,66 @@ def session_rows(history, span, agent=None, project=None, limit=20):
     if limit:
         found = found[:limit]
     rows = []
-    for (agent_name, session_id), last_ns, paths, client in found:
+    for (agent_name, session_id), last_ns, primary, paths, client in found:
         turns, calls, tools = _session_usage(history, agent_name, session_id)
         bucket = _empty_usage()
-        starts = [row["start_ns"] for row in (*turns, *calls) if row["start_ns"]]
-        ends = [row["end_ns"] for row in (*turns, *calls, *tools) if row["end_ns"]]
-        active = sum(max(0, row["end_ns"] - row["start_ns"]) for row in turns)
+        starts = [row["start_ns"] for row in (*turns, *calls) if _known_ns(row["start_ns"])]
+        ends = [row["end_ns"] for row in (*turns, *calls, *tools) if _known_ns(row["end_ns"])]
+        active = 0
+        for row in turns:
+            took = _duration_ns(row["start_ns"], row["end_ns"])
+            if took:
+                active += took
         for call in calls:
             _add_call(bucket, call)
         bucket["turns"] = len(turns)
         _finish_usage(bucket)
+        last_ms = _end_ms(max(ends) if ends else last_ns)
         rows.append({
             "agent": agent_name, "session_id": session_id, "client": client,
-            "project": paths[0] if paths and paths[0] else None,
-            "projects": [path for path in paths if path],
+            "project": primary,
+            "projects": paths,
             "start_ms": min(starts) // MILLISECOND if starts else None,
-            "end_ms": (max(ends) if ends else last_ns) // MILLISECOND if (ends or last_ns) else None,
+            "end_ms": last_ms,
             "active_ms": active // MILLISECOND,
             **bucket,
         })
     return rows
 
 
-def find_session(history, prefix, agent=None):
-    parts, args = ["session_id LIKE ?"], [prefix + "%"]
+def _matching_sessions(history, clause, args, agent=None):
+    parts, values = [clause], list(args)
     if agent:
-        parts.append("+agent = ?")
-        args.append(agent)
+        parts.append("agent = ?")
+        values.append(agent)
     where = " AND ".join(parts)
     found = set()
     for table in ("turns", "model_calls", "tool_calls"):
-        for row in history.db.execute(f"SELECT DISTINCT agent, session_id FROM {table} WHERE {where}", args):
+        for row in history.db.execute(f"SELECT DISTINCT agent, session_id FROM {table} WHERE {where}", values):
             found.add((row["agent"], row["session_id"]))
     return sorted(found)
+
+
+def find_session(history, prefix, agent=None):
+    if not prefix:
+        return []
+    found = _matching_sessions(history, "session_id = ?", [prefix], agent)
+    if found:
+        return found
+    try:
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    except ValueError:
+        found = _matching_sessions(history, "session_id >= ?", [prefix], agent)
+        return [(agent_name, session_id) for agent_name, session_id in found if session_id.startswith(prefix)]
+    return _matching_sessions(history, "session_id >= ? AND session_id < ?", [prefix, upper], agent)
+
+
+def all_session_ids(history):
+    found = set()
+    for table in ("turns", "model_calls", "tool_calls"):
+        for (session_id,) in history.db.execute(f"SELECT DISTINCT session_id FROM {table}"):
+            found.add(session_id)
+    return found
 
 
 def show_session(history, agent, session_id):
@@ -642,36 +730,46 @@ def show_session(history, agent, session_id):
             "project": turn["project"], "start_ns": turn["start_ns"], "end_ns": turn["end_ns"],
             "calls": [], "tools": [],
         }
-    orphan_unfinished = {
-        "id": None, "origin": None, "outcome": None, "project": None,
-        "start_ns": None, "end_ns": None, "calls": [], "tools": [], "label": "unfinished",
-    }
+    unfinished = {}
     orphan_none = {
         "id": None, "origin": None, "outcome": None, "project": None,
         "start_ns": None, "end_ns": None, "calls": [], "tools": [], "label": "no turn",
     }
+
+    def orphan(turn_id):
+        return unfinished.setdefault(turn_id, {
+            "id": turn_id, "origin": None, "outcome": None, "project": None,
+            "start_ns": None, "end_ns": None, "calls": [], "tools": [], "label": "unfinished",
+        })
+
+    def touch(item, start, end, project=None):
+        if project:
+            item["project"] = item["project"] or project
+        if _known_ns(start):
+            item["start_ns"] = start if item["start_ns"] is None else min(item["start_ns"], start)
+        if _known_ns(end):
+            item["end_ns"] = end if item["end_ns"] is None else max(item["end_ns"], end)
+
     for call in calls:
         if call["turn_id"] and call["turn_id"] in by_turn:
             by_turn[call["turn_id"]]["calls"].append(call)
         elif call["turn_id"]:
-            orphan_unfinished["calls"].append(call)
-            orphan_unfinished["project"] = orphan_unfinished["project"] or call["project"]
-            start = call["start_ns"]
-            orphan_unfinished["start_ns"] = start if orphan_unfinished["start_ns"] is None else min(orphan_unfinished["start_ns"], start)
-            orphan_unfinished["end_ns"] = max(orphan_unfinished["end_ns"] or 0, call["end_ns"] or 0)
+            item = orphan(call["turn_id"])
+            item["calls"].append(call)
+            touch(item, call["start_ns"], call["end_ns"], call["project"])
         else:
             orphan_none["calls"].append(call)
-            orphan_none["project"] = orphan_none["project"] or call["project"]
-            start = call["start_ns"]
-            orphan_none["start_ns"] = start if orphan_none["start_ns"] is None else min(orphan_none["start_ns"], start)
-            orphan_none["end_ns"] = max(orphan_none["end_ns"] or 0, call["end_ns"] or 0)
+            touch(orphan_none, call["start_ns"], call["end_ns"], call["project"])
     for tool in tools:
         if tool["turn_id"] and tool["turn_id"] in by_turn:
             by_turn[tool["turn_id"]]["tools"].append(tool)
         elif tool["turn_id"]:
-            orphan_unfinished["tools"].append(tool)
+            item = orphan(tool["turn_id"])
+            item["tools"].append(tool)
+            touch(item, tool["start_ns"], tool["end_ns"])
         else:
             orphan_none["tools"].append(tool)
+            touch(orphan_none, tool["start_ns"], tool["end_ns"])
 
     def pack(item, number):
         bucket = _empty_usage()
@@ -685,7 +783,7 @@ def show_session(history, agent, session_id):
             entry = tools_out.setdefault(tool["name"], {"name": tool["name"], "calls": 0, "errors": 0})
             entry["calls"] += 1
             entry["errors"] += int(tool["error"] or 0)
-        bucket["turns"] = 1 if item.get("id") else 0
+        bucket["turns"] = 0 if item.get("label") else 1
         _finish_usage(bucket)
         start, end = item["start_ns"], item["end_ns"]
         return {
@@ -694,8 +792,8 @@ def show_session(history, agent, session_id):
             "origin": item["origin"],
             "outcome": item["outcome"] or item.get("label") or "unfinished",
             "project": item["project"],
-            "start_ms": None if start is None else start // MILLISECOND,
-            "end_ms": None if end is None else end // MILLISECOND,
+            "start_ms": _start_ms(start),
+            "end_ms": _end_ms(end),
             "models": [{"model": name, "calls": count} for name, count in sorted(models.items())],
             "tools": [tools_out[name] for name in sorted(tools_out)],
             **bucket,
@@ -703,25 +801,26 @@ def show_session(history, agent, session_id):
 
     ordered = sorted(by_turn.values(), key=lambda item: (item["start_ns"] or 0, item["id"] or ""))
     packed = [pack(item, index) for index, item in enumerate(ordered, 1)]
-    if orphan_unfinished["calls"] or orphan_unfinished["tools"]:
-        packed.append(pack(orphan_unfinished, None))
+    for item in sorted(unfinished.values(), key=lambda row: (row["start_ns"] or 0, row["id"] or "")):
+        packed.append(pack(item, None))
     if orphan_none["calls"] or orphan_none["tools"]:
         packed.append(pack(orphan_none, None))
-    projects = []
-    client = None
-    for turn in turns:
-        if turn["project"] and turn["project"] not in projects:
-            projects.append(turn["project"])
-        client = client or turn["client"]
-    for call in calls:
-        if call["project"] and call["project"] not in projects:
-            projects.append(call["project"])
-        client = client or call["client"]
-    starts = [row["start_ns"] for row in (*turns, *calls) if row["start_ns"]]
-    ends = [row["end_ns"] for row in (*turns, *calls) if row["end_ns"]]
+    projects, latest, client = [], None, None
+    rows = sorted(
+        (*turns, *calls),
+        key=lambda row: (row["end_ns"] or 0, row["start_ns"] or 0, row["id"] or ""),
+    )
+    for row in rows:
+        if row["project"]:
+            if row["project"] not in projects:
+                projects.append(row["project"])
+            latest = row["project"]
+        client = client or row["client"]
+    starts = [row["start_ns"] for row in (*turns, *calls) if _known_ns(row["start_ns"])]
+    ends = [row["end_ns"] for row in (*turns, *calls, *tools) if _known_ns(row["end_ns"])]
     session = {
         "agent": agent, "session_id": session_id, "client": client,
-        "project": projects[0] if projects else None, "projects": projects,
+        "project": latest, "projects": projects,
         "start_ms": min(starts) // MILLISECOND if starts else None,
         "end_ms": max(ends) // MILLISECOND if ends else None,
         "turns": len(turns),
@@ -731,14 +830,19 @@ def show_session(history, agent, session_id):
 
 def unique_prefixes(session_ids):
     """Shortest unique prefix of each id, at least 8 characters."""
-    ids = list(session_ids)
-    result = {}
-    for session_id in ids:
+    ids = sorted(set(session_ids))
+    chosen = {}
+    for index, session_id in enumerate(ids):
         size = min(8, len(session_id))
-        while size < len(session_id) and sum(other.startswith(session_id[:size]) for other in ids) > 1:
+        neighbors = []
+        if index:
+            neighbors.append(ids[index - 1])
+        if index + 1 < len(ids):
+            neighbors.append(ids[index + 1])
+        while size < len(session_id) and any(other.startswith(session_id[:size]) for other in neighbors):
             size += 1
-        result[session_id] = session_id[:size]
-    return result
+        chosen[session_id] = session_id[:size]
+    return {session_id: chosen[session_id] for session_id in session_ids}
 
 
 def folder_labels(paths):
@@ -749,13 +853,13 @@ def folder_labels(paths):
         if not path:
             continue
         name = "".join(c for c in PurePath(path).name if c.isprintable())
-        shown[path] = name
-        names.setdefault(name, set()).add(path)
+        shown[path] = name or path
+        names.setdefault(shown[path], set()).add(path)
     labels = {}
     for path in paths:
         if not path:
             labels[path] = None
             continue
         name = shown[path]
-        labels[path] = path if len(names.get(name, ())) > 1 else name
+        labels[path] = path if path == "/" or len(names.get(name, ())) > 1 else name
     return labels

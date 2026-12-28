@@ -20,5 +20,8 @@ or email `security@samdon.dev`.
   users.
 - Writing to an agent's own files or databases.
 
+Full local project paths are stored in the local `state.db`, which only the user
+can read (`0600`). Default export mode never sends those paths.
+
 Secret masking is best-effort and never perfect, which is why content stays off
 until you turn it on.

@@ -16,7 +16,7 @@ from unittest import mock
 
 from stintd import cli, history
 from stintd.claude_transcript import Claude, encode_folder, parse, resolve_project
-from stintd.events import ModelCall, Tokens, Turn, clean_project
+from stintd.events import ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.store import SCHEMA_VERSION, TURN_SETTLES_NS, Store
 from stintd.sync import Collector, only_one, sync
 import test_agents
@@ -318,7 +318,7 @@ class Backfill(SyncCase):
         store.mark_history_complete(self.now)
         self.assertEqual(self.snapshot(store), before)
         self.assertGreater(store.db.execute("SELECT count(*) FROM turns").fetchone()[0], 0)
-        self.assertEqual(first[0], first[0])
+        self.assertGreater(first[0], 0)
 
     def test_interrupted_backfill_resumes(self):
         self.install()
@@ -402,6 +402,18 @@ class Reports(SyncCase):
         self.assertEqual(set(row), {"calls", "tokens", "cost_nano_usd"})
 
     def test_time_ranges_and_until_includes_the_day(self):
+        previous = os.environ.get("TZ")
+
+        def restore_tz():
+            if previous is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous
+            time.tzset()
+
+        self.addCleanup(restore_tz)
+        os.environ["TZ"] = "UTC"
+        time.tzset()
         env = self.env()
         code, out, _ = run_cli("usage", "--by", "day", "--since", "2026-01-02", "--until", "2026-01-02", "--json", env=env)
         self.assertEqual(code, 0)
@@ -420,15 +432,30 @@ class Reports(SyncCase):
 
     def test_dst_boundaries_in_cairo_havana_and_rome(self):
         previous = os.environ.get("TZ")
-        self.addCleanup(lambda: os.environ.__setitem__("TZ", previous) if previous is not None else os.environ.pop("TZ", None))
-        self.addCleanup(time.tzset)
-        for zone, day in (("Africa/Cairo", date(2026, 4, 24)), ("America/Havana", date(2026, 3, 8)),
-                          ("Europe/Rome", date(2026, 3, 29))):
+
+        def restore_tz():
+            if previous is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous
+            time.tzset()
+
+        self.addCleanup(restore_tz)
+        hours = 1_000_000_000 * 3600
+        cases = (
+            ("Africa/Cairo", date(2026, 4, 24), 23),
+            ("Africa/Cairo", date(2026, 10, 29), 25),
+            ("America/Havana", date(2026, 3, 8), 23),
+            ("America/Havana", date(2026, 11, 1), 25),
+            ("Europe/Rome", date(2026, 3, 29), 23),
+            ("Europe/Rome", date(2026, 10, 25), 25),
+        )
+        for zone, day, length in cases:
             os.environ["TZ"] = zone
             time.tzset()
             start = history.local_midnight_ns(day)
             nxt = history.local_midnight_ns(date.fromordinal(day.toordinal() + 1))
-            self.assertGreater(nxt, start)
+            self.assertEqual((nxt - start) / hours, length)
             self.assertEqual(datetime.fromtimestamp(start / 1e9).date(), day)
 
     def test_unknown_values_and_zero_token_failures(self):
@@ -635,6 +662,355 @@ class Reports(SyncCase):
         code, shown, _ = run_cli("show", "session-moved", "--csv", env=env)
         self.assertEqual(code, 0)
         self.assertIn("outcome", shown.splitlines()[0])
+
+
+class ReviewFixes(SyncCase):
+    def env(self, **extra):
+        return Reports.env(self, **extra)
+
+    def test_v2_backfill_keeps_outbox_bodies_and_totals(self):
+        self.install()
+        store = Store(self.state / "state.db", "host", BEFORE)
+        Collector(store, [Claude(self.config)]).collect(self.now)
+        before = {
+            "seen": list(store.db.execute("SELECT * FROM seen ORDER BY agent, type, id")),
+            "counters": list(store.db.execute("SELECT name, labels, value FROM counters ORDER BY name, labels")),
+            "days": list(store.db.execute("SELECT * FROM days ORDER BY day, agent")),
+            "outbox": list(store.db.execute("SELECT body, spans FROM outbox ORDER BY id")),
+        }
+        store.close()
+        db = sqlite3.connect(self.state / "state.db")
+        for name in ("turns", "model_calls", "tool_calls", "roots"):
+            db.execute(f"DROP TABLE IF EXISTS {name}")
+        db.execute("DELETE FROM meta WHERE key IN ('identity', 'roots_ready', 'history_complete_ns')")
+        db.execute("PRAGMA user_version = 2")
+        db.commit()
+        db.close()
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        Collector(store, [Claude(self.config)]).collect(self.now)
+        store.mark_history_complete(self.now)
+        self.assertEqual(list(store.db.execute("SELECT * FROM seen ORDER BY agent, type, id")), before["seen"])
+        self.assertEqual(
+            list(store.db.execute("SELECT name, labels, value FROM counters ORDER BY name, labels")),
+            before["counters"],
+        )
+        self.assertEqual(list(store.db.execute("SELECT * FROM days ORDER BY day, agent")), before["days"])
+        self.assertEqual(list(store.db.execute("SELECT body, spans FROM outbox ORDER BY id")), before["outbox"])
+        self.assertGreater(store.db.execute("SELECT count(*) FROM turns").fetchone()[0], 0)
+
+    def test_crash_mid_backfill_resumes_to_the_same_history(self):
+        self.install()
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        collector = Collector(store, [Claude(self.config)])
+
+        def boom():
+            raise RuntimeError("interrupted")
+
+        with mock.patch("stintd.sync.GROUP_EVENTS", 1):
+            with self.assertRaises(RuntimeError):
+                collector.collect(self.now, send=boom)
+            partial = store.db.execute("SELECT count(*) FROM turns").fetchone()[0]
+            self.assertGreater(partial, 0)
+            self.assertIsNone(store.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone())
+            collector.collect(self.now)
+        store.mark_history_complete(self.now)
+        again = Store(self.state / "again.db", "host", BEFORE)
+        self.addCleanup(again.close)
+        Collector(again, [Claude(self.config)]).collect(self.now)
+        self.assertEqual(
+            list(store.db.execute("SELECT agent, id, project FROM turns ORDER BY agent, id")),
+            list(again.db.execute("SELECT agent, id, project FROM turns ORDER BY agent, id")),
+        )
+        self.assertGreater(store.db.execute("SELECT count(*) FROM turns").fetchone()[0], partial)
+
+    def test_stopped_service_reads_changed_and_due_files(self):
+        self.install()
+        source = Claude(self.config)
+        paths = source.find()
+        store = Store(self.state / "state.db", "host", BEFORE)
+        Collector(store, [source]).collect(self.now)
+        store.mark_history_complete(self.now)
+        due_path = str(paths[0])
+        store.db.execute("UPDATE files SET due_ns = 1 WHERE path = ?", (due_path,))
+        store.db.execute("DELETE FROM turns")
+        store.db.execute("DELETE FROM model_calls")
+        store.db.execute("DELETE FROM tool_calls")
+        changed = paths[-1]
+        changed.write_text(changed.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        store.close()
+        env = self.env()
+        code, out, err = run_cli("sessions", "--json", "--limit", "0", env=env)
+        self.assertEqual(code, 0)
+        self.assertIn("changed sessions were read directly", err)
+        self.assertTrue(json.loads(out)["sessions"])
+
+    def test_damaged_database_exits_1(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "state.db").write_bytes(b"not a sqlite database")
+        code, _, err = run_cli("usage", env=self.env())
+        self.assertEqual(code, 1)
+        self.assertTrue(err)
+
+    def test_report_argument_validation_happens_before_reading(self):
+        env = self.env()
+        code, _, err = run_cli("sessions", "--limit", "-1", env=env)
+        self.assertEqual(code, 2)
+        self.assertIn("limit", err)
+        code, _, err = run_cli("usage", "--until", "7d", env=env)
+        self.assertEqual(code, 2)
+        self.assertIn("not a date", err)
+        code, _, err = run_cli("usage", "--since", "800000d", env=env)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        code, _, err = run_cli("usage", "--until", "9999-12-31", env=env)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        code, _, err = run_cli("usage", "--by", "nope", env=env)
+        self.assertEqual(code, 2)
+        self.assertIn("--by", err)
+        code, out, _ = run_cli("sessions", "--json", env=env)
+        self.assertEqual(code, 0)
+        self.assertLessEqual(len(json.loads(out)["sessions"]), 20)
+        code, out, _ = run_cli("sessions", "--json", "--limit", "1", env=env)
+        self.assertEqual(len(json.loads(out)["sessions"]), 1)
+        code, out, _ = run_cli("sessions", "--json", "--limit", "0", env=env)
+        self.assertGreaterEqual(len(json.loads(out)["sessions"]), 1)
+
+    def test_find_session_exact_prefix_and_wildcards(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        events = []
+        for session_id, turn_id in (("abc", "t1"), ("abcdef", "t2"), ("ses_one", "t3"), ("sesXone", "t4"),
+                                    ("pct%id", "t5"), ("pctZid", "t6")):
+            events.append(Turn(agent="claude", session_id=session_id, id=turn_id, origin="human",
+                               start_ns=AFTER, end_ns=AFTER, outcome="completed", project="/work/demo"))
+        store.record([("f", (1, 1), events)], READY)
+        store.mark_history_complete(AFTER)
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            code, shown, _ = run_cli("show", "abc", "--json", env=env)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(shown)["session"]["session_id"], "abc")
+            code, shown, _ = run_cli("show", "ses_one", "--json", env=env)
+            self.assertEqual(json.loads(shown)["session"]["session_id"], "ses_one")
+            code, shown, _ = run_cli("show", "pct%id", "--json", env=env)
+            self.assertEqual(json.loads(shown)["session"]["session_id"], "pct%id")
+            code, listed, _ = run_cli("sessions", "--json", "--limit", "1", env=env)
+        rows = json.loads(listed)["sessions"]
+        self.assertEqual(len(rows), 1)
+        report = history.open_history([Claude(self.config)], directory=self.state)
+        self.addCleanup(report.close)
+        prefix = history.unique_prefixes(history.all_session_ids(report))
+        shown_id = rows[0]["session_id"]
+        with only_one(self.state):
+            code, shown, err = run_cli("show", prefix[shown_id], "--json", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(shown)["session"]["session_id"], shown_id)
+
+    def test_unfinished_turns_keep_their_ids(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        events = [
+            ModelCall(agent="claude", session_id="open", turn_id="u1", id="m1", model="m",
+                      start_ns=AFTER, end_ns=AFTER, complete=True, error=False, stop_reason=None,
+                      tokens=Tokens(input=1, output=1), cost_nano_usd=1, project="/work/demo"),
+            ModelCall(agent="claude", session_id="open", turn_id="u2", id="m2", model="m",
+                      start_ns=AFTER + 1, end_ns=AFTER + 1, complete=True, error=False, stop_reason=None,
+                      tokens=Tokens(input=1, output=1), cost_nano_usd=1, project="/work/demo"),
+            ModelCall(agent="claude", session_id="open", turn_id=None, id="m3", model="m",
+                      start_ns=AFTER + 2, end_ns=AFTER + 2, complete=True, error=False, stop_reason=None,
+                      tokens=Tokens(input=1, output=1), cost_nano_usd=1, project="/work/demo"),
+        ]
+        store.record([("f", (1, 1), events)], READY)
+        store.mark_history_complete(AFTER)
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            code, shown, _ = run_cli("show", "open", "--json", env=env)
+        turns = json.loads(shown)["turns"]
+        unfinished = [turn for turn in turns if turn["outcome"] == "unfinished"]
+        self.assertEqual({turn["id"] for turn in unfinished}, {"u1", "u2"})
+        self.assertEqual([turn["outcome"] for turn in turns if turn["outcome"] == "no turn"], ["no turn"])
+
+    def test_unknown_start_is_not_a_56_year_duration(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        events = [
+            Turn(agent="claude", session_id="zero", id="t", origin="human", start_ns=0, end_ns=AFTER,
+                 outcome="completed", project="/work/demo"),
+            ModelCall(agent="claude", session_id="zero", turn_id="t", id="m", model="m", start_ns=0, end_ns=AFTER,
+                      complete=True, error=False, stop_reason=None, tokens=Tokens(input=1, output=1),
+                      cost_nano_usd=1, project="/work/demo"),
+        ]
+        store.record([("f", (1, 1), events)], READY)
+        store.mark_history_complete(AFTER)
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            code, shown, _ = run_cli("show", "zero", "--json", env=env)
+            code2, table, _ = run_cli("show", "zero", env=env)
+            code3, listed, _ = run_cli("sessions", "--json", env=env)
+        data = json.loads(shown)
+        self.assertEqual((code, code2, code3), (0, 0, 0))
+        self.assertIsNone(data["session"]["start_ms"])
+        self.assertIsNone(data["turns"][0]["start_ms"])
+        self.assertIn("-", table)
+        self.assertNotIn("h", table.split("TOOK")[-1][:20] if "TOOK" in table else "")
+        session = json.loads(listed)["sessions"][0]
+        self.assertIsNone(session["start_ms"])
+        self.assertEqual(session["active_ms"], 0)
+
+    def test_lone_surrogates_do_not_crash_history_or_reports(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        events = [
+            Turn(agent="claude", session_id="s\ud800", id="t\ud800", origin="human", start_ns=AFTER, end_ns=AFTER,
+                 outcome="completed", project="/work/\ud800api", client="cli"),
+            ModelCall(agent="claude", session_id="s\ud800", turn_id="t\ud800", id="m\ud800", model="mod\ud800el",
+                      start_ns=AFTER, end_ns=AFTER, complete=True, error=False, stop_reason=None,
+                      tokens=Tokens(input=1, output=1), cost_nano_usd=1, project="/work/\ud800api",
+                      provider="p\ud800", subagent_id="sub\ud800"),
+        ]
+        store.record([("f", (1, 1), events)], READY)
+        store.mark_history_complete(AFTER)
+        saved = store.db.execute("SELECT session_id, model FROM model_calls").fetchone()
+        saved[0].encode("utf-8")
+        saved[1].encode("utf-8")
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            code, out, err = run_cli("usage", "--by", "model", "--json", env=env)
+            code2, sessions, _ = run_cli("sessions", "--json", env=env)
+        self.assertEqual((code, code2), (0, 0))
+        self.assertNotIn("Traceback", err)
+        self.assertTrue(json.loads(out)["rows"])
+        self.assertTrue(json.loads(sessions)["sessions"])
+
+    def test_read_failure_does_not_mark_history_complete(self):
+        self.install()
+        source = Claude(self.config)
+        original = source.find
+
+        def broken():
+            raise OSError(13, "Permission denied")
+
+        source.find = broken
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        _, problems = Collector(store, [source]).collect(self.now)
+        self.assertTrue(problems)
+        self.assertIsNone(store.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone())
+        source.find = original
+        Collector(store, [source]).collect(self.now)
+        self.assertIsNotNone(store.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone())
+
+    def test_original_project_wins_over_an_equal_fork_copy(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        original = Turn(agent="claude", session_id="main", id="t", origin="human", start_ns=AFTER, end_ns=AFTER,
+                        outcome="completed", project="/work/original")
+        fork = Turn(agent="claude", session_id="main", id="t", origin="human", start_ns=AFTER, end_ns=AFTER,
+                    outcome="completed", project="/work/fork")
+        store.record([("orig", (1, 1), [original]), ("fork", (1, 1), [fork])], READY)
+        self.assertEqual(store.db.execute("SELECT project FROM turns").fetchone()[0], "/work/original")
+
+    def test_session_project_is_the_latest_and_show_prints_the_full_path(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        events = [
+            Turn(agent="claude", session_id="moved", id="t1", origin="human", start_ns=AFTER, end_ns=AFTER,
+                 outcome="completed", project="/work/first"),
+            Turn(agent="claude", session_id="moved", id="t2", origin="human", start_ns=AFTER + 10, end_ns=AFTER + 10,
+                 outcome="completed", project="/work/second"),
+            Turn(agent="claude", session_id="root", id="t3", origin="human", start_ns=AFTER, end_ns=AFTER,
+                 outcome="completed", project="/"),
+        ]
+        store.record([("f", (1, 1), events)], AFTER + 10 + TURN_SETTLES_NS)
+        store.mark_history_complete(AFTER)
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            code, listed, _ = run_cli("sessions", "--json", "--limit", "0", env=env)
+            code2, shown, _ = run_cli("show", "moved", env=env)
+            code3, root, _ = run_cli("show", "root", env=env)
+        projects = {row["session_id"]: row["project"] for row in json.loads(listed)["sessions"]}
+        self.assertEqual(projects["moved"], "/work/second")
+        self.assertIn("/work/second", shown)
+        self.assertIn("/", root.splitlines()[0])
+        self.assertNotIn("unknown", root.splitlines()[0])
+
+    def test_opencode_unreadable_latest_switch_is_unknown(self):
+        case = test_opencode_cowork.OpenCodeCase()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.session("a")
+        case.write(("ALTER TABLE session_v2 ADD COLUMN directory TEXT",))
+        case.write(("UPDATE session_v2 SET directory = ? WHERE id = 'a'", ("/work/now",)))
+        case.ask("a", 0)
+        case.reply("a", 1, 2)
+        case.idle("a", 3)
+        case.row("a", "location-switched", 10, location={"directory": "/work/two"},
+                 previous={"location": {"directory": "/work/one"}})
+        case.row("a", "location-switched", 20, location={},
+                 previous={"location": {"directory": "/work/two"}})
+        case.ask("a", 30)
+        case.reply("a", 31, 32)
+        case.idle("a", 33)
+        projects = [turn.project for turn in case.read().turns]
+        self.assertEqual(projects[0], "/work/one")
+        self.assertIsNone(projects[-1])
+
+    def test_shared_folder_names_keep_the_distinguishing_path(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        left = "/very/long/shared/prefix/that/would/truncate/one/api"
+        right = "/very/long/shared/prefix/that/would/truncate/two/api"
+        events = [
+            Turn(agent="claude", session_id="one", id="t1", origin="human", start_ns=AFTER, end_ns=AFTER,
+                 outcome="completed", project=left),
+            Turn(agent="claude", session_id="two", id="t2", origin="human", start_ns=AFTER, end_ns=AFTER + 1,
+                 outcome="completed", project=right),
+            ModelCall(agent="claude", session_id="one", turn_id="t1", id="m1", model="m", start_ns=AFTER, end_ns=AFTER,
+                      complete=True, error=False, stop_reason=None, tokens=Tokens(input=1, output=1),
+                      cost_nano_usd=1, project=left),
+            ModelCall(agent="claude", session_id="two", turn_id="t2", id="m2", model="m", start_ns=AFTER, end_ns=AFTER + 1,
+                      complete=True, error=False, stop_reason=None, tokens=Tokens(input=1, output=1),
+                      cost_nano_usd=1, project=right),
+        ]
+        store.record([("f", (1, 1), events)], READY)
+        store.mark_history_complete(AFTER)
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            code, table, _ = run_cli("usage", "--by", "project", env=env)
+        self.assertEqual(code, 0)
+        self.assertIn(left, table)
+        self.assertIn(right, table)
+
+    def test_end_ms_includes_tool_calls_in_sessions_and_show(self):
+        store = Store(self.state / "state.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        events = [
+            Turn(agent="claude", session_id="tools", id="t", origin="human", start_ns=AFTER, end_ns=AFTER,
+                 outcome="completed", project="/work/demo"),
+            ModelCall(agent="claude", session_id="tools", turn_id="t", id="m", model="m", start_ns=AFTER, end_ns=AFTER,
+                      complete=True, error=False, stop_reason=None, tokens=Tokens(input=1, output=1),
+                      cost_nano_usd=1, project="/work/demo"),
+            ToolCall(agent="claude", session_id="tools", turn_id="t", id="tool", model_call_id="m",
+                     name="Read", start_ns=AFTER, end_ns=AFTER + 5_000_000, error=False),
+        ]
+        store.record([("f", (1, 1), events)], READY)
+        store.mark_history_complete(AFTER)
+        store.close()
+        env = self.env()
+        with only_one(self.state):
+            _, listed, _ = run_cli("sessions", "--json", env=env)
+            _, shown, _ = run_cli("show", "tools", "--json", env=env)
+        self.assertEqual(json.loads(listed)["sessions"][0]["end_ms"], json.loads(shown)["session"]["end_ms"])
+        self.assertEqual(json.loads(shown)["session"]["end_ms"], (AFTER + 5_000_000) // 1_000_000)
 
 
 if __name__ == "__main__":

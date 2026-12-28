@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from stintd import otlp
-from stintd.events import DEFAULT_CONTENT, clean_project
+from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 
 SCHEMA_VERSION = 3
 DAYS = """
@@ -47,16 +47,16 @@ CREATE TABLE roots (
 ) WITHOUT ROWID;
 """
 HISTORY = """
-CREATE TABLE turns (
+CREATE TABLE IF NOT EXISTS turns (
     agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
     client TEXT, project TEXT,
     origin TEXT NOT NULL, outcome TEXT NOT NULL,
     start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
     PRIMARY KEY (agent, id)
 ) WITHOUT ROWID;
-CREATE INDEX turns_session ON turns (session_id, agent, end_ns);
-CREATE INDEX turns_end ON turns (end_ns);
-CREATE TABLE model_calls (
+CREATE INDEX IF NOT EXISTS turns_session ON turns (session_id, agent, end_ns);
+CREATE INDEX IF NOT EXISTS turns_end ON turns (end_ns);
+CREATE TABLE IF NOT EXISTS model_calls (
     agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
     client TEXT, project TEXT, model TEXT, provider TEXT, subagent_id TEXT,
     start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
@@ -66,15 +66,15 @@ CREATE TABLE model_calls (
     cost_nano_usd INTEGER,
     PRIMARY KEY (agent, id)
 ) WITHOUT ROWID;
-CREATE INDEX model_calls_session ON model_calls (session_id, agent, end_ns);
-CREATE INDEX model_calls_end ON model_calls (end_ns);
-CREATE TABLE tool_calls (
+CREATE INDEX IF NOT EXISTS model_calls_session ON model_calls (session_id, agent, end_ns);
+CREATE INDEX IF NOT EXISTS model_calls_end ON model_calls (end_ns);
+CREATE TABLE IF NOT EXISTS tool_calls (
     agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
     name TEXT NOT NULL, start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
     error INTEGER NOT NULL,
     PRIMARY KEY (agent, id)
 ) WITHOUT ROWID;
-CREATE INDEX tool_calls_session ON tool_calls (session_id, agent);
+CREATE INDEX IF NOT EXISTS tool_calls_session ON tool_calls (session_id, agent);
 """
 SPANS_PER_REQUEST = 200
 # Many web servers refuse more than 1 MB unless told otherwise.
@@ -114,7 +114,8 @@ def _better(new, old):
             return new_tokens > old_tokens
     if new.end_ns is None or old.end_ns is None:
         return old.end_ns is None and new.end_ns is not None
-    return new.end_ns >= old.end_ns
+    # Equal copies keep the one already chosen, so a fork cannot overwrite the original.
+    return new.end_ns > old.end_ns
 
 
 def ready_at(event):
@@ -242,47 +243,8 @@ class Store:
         ).fetchone() is not None
 
     def _ensure_history(self):
-        wanted = {
-            "turns": """
-CREATE TABLE turns (
-    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
-    client TEXT, project TEXT,
-    origin TEXT NOT NULL, outcome TEXT NOT NULL,
-    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
-    PRIMARY KEY (agent, id)
-) WITHOUT ROWID
-""",
-            "turns_session": "CREATE INDEX turns_session ON turns (session_id, agent, end_ns)",
-            "turns_end": "CREATE INDEX turns_end ON turns (end_ns)",
-            "model_calls": """
-CREATE TABLE model_calls (
-    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
-    client TEXT, project TEXT, model TEXT, provider TEXT, subagent_id TEXT,
-    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
-    calls INTEGER NOT NULL, error INTEGER NOT NULL,
-    input INTEGER, cache_read INTEGER, cache_write_5m INTEGER,
-    cache_write_1h INTEGER, output INTEGER, reasoning INTEGER,
-    cost_nano_usd INTEGER,
-    PRIMARY KEY (agent, id)
-) WITHOUT ROWID
-""",
-            "model_calls_session": "CREATE INDEX model_calls_session ON model_calls (session_id, agent, end_ns)",
-            "model_calls_end": "CREATE INDEX model_calls_end ON model_calls (end_ns)",
-            "tool_calls": """
-CREATE TABLE tool_calls (
-    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
-    name TEXT NOT NULL, start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
-    error INTEGER NOT NULL,
-    PRIMARY KEY (agent, id)
-) WITHOUT ROWID
-""",
-            "tool_calls_session": "CREATE INDEX tool_calls_session ON tool_calls (session_id, agent)",
-        }
-        existing = {
-            name for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")
-        }
-        for name, statement in wanted.items():
-            if name not in existing:
+        for statement in HISTORY.split(";"):
+            if statement.strip():
                 self.db.execute(statement)
 
     def _upgrade_to_v3(self):
@@ -471,6 +433,7 @@ CREATE TABLE tool_calls (
             for path, stat, events in files:
                 due = None
                 for event in events:
+                    event = clean_event(event)
                     when = ready_at(event)
                     if when is None:
                         continue
@@ -502,14 +465,16 @@ CREATE TABLE tool_calls (
 
     def _save_history(self, event):
         """Keep one metadata row per finished event. Only an unknown project can be filled later."""
+        event = clean_event(event)
         project = clean_project(getattr(event, "project", None))
         if event.type == "turn":
             self.db.execute(
                 "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (agent, id) DO UPDATE SET project = excluded.project "
                 "WHERE project IS NULL AND excluded.project IS NOT NULL",
-                (event.agent, event.id, event.session_id, event.client, project,
-                 event.origin, event.outcome, event.start_ns, event.end_ns),
+                (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
+                 clean_text(event.client), project, clean_text(event.origin), clean_text(event.outcome),
+                 event.start_ns, event.end_ns),
             )
         elif event.type == "model_call":
             tokens = event.tokens
@@ -521,14 +486,16 @@ CREATE TABLE tool_calls (
                 "INSERT INTO model_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (agent, id) DO UPDATE SET project = excluded.project "
                 "WHERE project IS NULL AND excluded.project IS NOT NULL",
-                (event.agent, event.id, event.session_id, event.turn_id, event.client, project,
-                 event.model, event.provider, event.subagent_id, event.start_ns, event.end_ns,
-                 event.calls, int(event.error), *buckets, event.cost_nano_usd),
+                (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
+                 clean_text(event.turn_id), clean_text(event.client), project,
+                 clean_text(event.model), clean_text(event.provider), clean_text(event.subagent_id),
+                 event.start_ns, event.end_ns, event.calls, int(event.error), *buckets, event.cost_nano_usd),
             )
         elif event.type == "tool_call":
             self.db.execute(
                 "INSERT OR IGNORE INTO tool_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (event.agent, event.id, event.session_id, event.turn_id, event.name,
+                (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
+                 clean_text(event.turn_id), clean_text(event.name),
                  event.start_ns, event.end_ns, int(event.error)),
             )
 
@@ -536,9 +503,6 @@ CREATE TABLE tool_calls (
         """Remember that every source has been looked at once."""
         if self.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone() is None:
             self.db.execute("INSERT INTO meta VALUES ('history_complete_ns', ?)", (now_ns,))
-
-    def history_complete(self):
-        return self.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone() is not None
 
     def _count(self, events, now_ns):
         roots = self._root_times()

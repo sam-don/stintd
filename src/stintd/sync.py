@@ -93,7 +93,7 @@ class Collector:
                         mine.append((owner, path))
             new += self._collect(group[0], mine, now_ns, problems, send)
         self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS or f[0].keep}
-        if paths is None:
+        if paths is None and not problems:
             self.store.mark_history_complete(now_ns)
         return new, problems
 
@@ -120,7 +120,15 @@ class Collector:
             return 0
         transcripts = [transcript for _, _, transcript, _ in read]
         best, copies = {}, {}
-        for path, _, transcript, _ in read:
+        # Originals first, so an equal fork copy cannot replace the original.
+        ordered = sorted(
+            read,
+            key=lambda item: (
+                item[2].subagent is not None, item[2].fork, item[2].session_id,
+                item[2].subagent.id if item[2].subagent else "",
+            ),
+        )
+        for path, _, transcript, _ in ordered:
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)
                 copies.setdefault(key, [])
