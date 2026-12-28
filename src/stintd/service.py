@@ -32,6 +32,15 @@ def log(message):
     print(message, file=sys.stderr, flush=True)
 
 
+def _prices_identity(directory):
+    """inode, size and time of prices.json, or None when it is missing."""
+    try:
+        info = (directory / PRICES).stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def _where(source):
     problem = folder_problem(source.directory)
     return source.directory if problem is None else problem
@@ -80,6 +89,7 @@ class Service:
         self.look_at = 0
         self.metrics_at = 0
         self.settings_stamp = None
+        self.prices_id = None
         self.watch_settings()
         self.load_settings(startup=True)
 
@@ -127,6 +137,7 @@ class Service:
             self.store.try_now()
         if identity_changed or backends_changed:
             self.metrics_at = 0
+        self.prices_id = _prices_identity(self.settings.directory)
         if not self.pinned and not startup:
             for source in self.sources:
                 self.problems.log(f"{source.name}: {_where(source)}")
@@ -216,6 +227,9 @@ class Service:
         if self.look_at <= now:
             watched = all([self.watch(source) for source in self.sources if not getattr(source, "duplicate", False)])
             self.problems.update("watching", [] if watched else ["cannot watch every folder, so checking often"])
+            # Deleting prices.json is not an inotify event this watcher asks for.
+            if _prices_identity(self.settings.directory) != self.prices_id:
+                self.load_settings()
             self.collect(now)
             self.look_at = now + (LOOK_EVERY_NS if watched else POLL_EVERY_NS)
             self.changed.clear()

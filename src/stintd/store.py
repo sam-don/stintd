@@ -143,8 +143,10 @@ def counts(event):
         ("stintd.tokens", {**labels, "type": bucket}, getattr(tokens, bucket))
         for bucket in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
     ]
-    increases.append(("stintd.cost.usd", labels, event.cost_nano_usd or 0))
-    return [i for i in increases if i[2]]
+    # A known zero is a real cost. An unknown price creates no cost series.
+    if event.cost_nano_usd is not None:
+        increases.append(("stintd.cost.usd", labels, event.cost_nano_usd))
+    return [i for i in increases if i[2] or i[0] == "stintd.cost.usd"]
 
 
 def local_day(at_ns):

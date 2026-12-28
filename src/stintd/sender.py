@@ -374,7 +374,7 @@ def send_metrics(store, backend, clock=time.time_ns, stop=None):
         try:
             warning = post(backend, otlp.metrics(counters, store.host, clock(), store.metrics_sent_ns(), attributes=store.attributes))
         except Refused:
-            if all(c.sent for c in counters):
+            if all(c.sent or c.value == 0 for c in counters):
                 raise
             # An earlier request may have arrived although its answer was lost. The zeros
             # of new counters are then too old, and would be refused for ever.

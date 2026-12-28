@@ -305,8 +305,9 @@ def metrics(counters, host, now_ns, sent_ns=0, zeros=True, attributes=None):
             number = {"asDouble": value / 1e9} if counter.name == "stintd.cost.usd" else {"asInt": str(value)}
             points.append({"attributes": labels, "startTimeUnixNano": start, "timeUnixNano": when, **number})
 
-        if zeros and not counter.sent and zero < now_ns:
+        if zeros and not counter.sent and zero < now_ns and counter.value:
             # Without a zero first, Prometheus cannot see the first increase.
+            # A counter that is already zero does not need a second zero point.
             point(str(zero), 0)
         point(str(now_ns), counter.value)
     return _encode({

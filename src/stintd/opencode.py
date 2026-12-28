@@ -70,8 +70,8 @@ def _tokens(value):
     )
 
 
-def _cost(model, tokens, recorded, at_ns):
-    known = cost_nano_usd(model, tokens, at_ns=at_ns)
+def _cost(model, tokens, recorded, at_ns, provider=None):
+    known = cost_nano_usd(model, tokens, provider=provider, at_ns=at_ns)
     if known is None and type(recorded) in (int, float) and 0 < recorded < 1e6:
         # OpenCode's own figure. Zero can also mean that it has no price.
         return round(recorded * 1e9)
@@ -234,7 +234,8 @@ class Follower:
         turn.calls.append(ModelCall(
             agent=AGENT, session_id=session_id, turn_id=turn.id, id=row_id, model=name, start_ns=start, end_ns=end,
             complete=complete, error=failed, stop_reason=as_text(row.get("finish")), tokens=tokens,
-            cost_nano_usd=_cost(name, tokens, row.get("cost"), start), provider=as_text(model.get("providerID")),
+            cost_nano_usd=_cost(name, tokens, row.get("cost"), start, as_text(model.get("providerID"))),
+            provider=as_text(model.get("providerID")),
             project=self._project_at(session_id, turn.start_ns),
             output=output,
         ))

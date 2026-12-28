@@ -11,7 +11,7 @@ from unittest import mock
 from stintd import cli
 from stintd.claude_transcript import find, parse, parse_time, read, remove_copies
 from stintd.events import Tokens, to_json
-from stintd.pricing import cost_nano_usd
+from stintd.pricing import cost_nano_usd, use as use_prices
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude"
 
@@ -21,6 +21,7 @@ class Fixtures(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        use_prices(None)
         cls.transcripts = [kept for _, kept in remove_copies([read(p) for p in find(FIXTURES)])]
         cls.turns = {t.id: t for x in cls.transcripts for t in x.turns}
         cls.calls = {c.id: c for x in cls.transcripts for c in x.model_calls}
@@ -132,6 +133,10 @@ class Parse(unittest.TestCase):
 
 
 class Prices(unittest.TestCase):
+    def setUp(self):
+        use_prices(None)
+        self.addCleanup(use_prices, None)
+
     def test_model_names(self):
         one = Tokens(input=1)
         self.assertEqual(cost_nano_usd("claude-haiku-4-5-20251001", one), 1000)
@@ -167,7 +172,8 @@ class Commands(unittest.TestCase):
         self.assertIn("/missing.jsonl", err)
 
     def test_usage(self):
-        code, out, _ = self.run_cli("usage", "--json")
+        code, out, err = self.run_cli("usage", "--json")
+        self.assertIn("no known price", err)
         models = json.loads(out)["agents"]["claude"]
         self.assertEqual(code, 0)
         self.assertEqual(models["claude-opus-5-6"]["calls"], 8)

@@ -14,6 +14,7 @@ from unittest import mock
 import otlp_decode
 from stintd import cli, sender, store
 from stintd.claude_transcript import Claude, parse_time
+from stintd.pricing import use as use_prices
 from stintd.settings import Backend as Address
 from stintd.sync import only_one, sync
 
@@ -97,6 +98,8 @@ class SyncCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.addCleanup(use_prices, None)
+        use_prices(None)
         self.config, self.state = Path(temp.name) / "claude", Path(temp.name) / "state"
         shutil.copytree(FIXTURES, self.config)
         self.backend = Backend()

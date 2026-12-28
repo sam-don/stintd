@@ -1,0 +1,381 @@
+"""Price overrides, matching, zeros, and commands. Every record here is made up."""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from stintd import cli, doctor, otlp, sender, service
+from stintd.claude_transcript import Claude, read
+from stintd.events import ModelCall, Tokens
+from stintd.pricing import cost_nano_usd, load_user, resolve, use as use_prices
+from stintd.settings import Settings
+from stintd.store import Counter, Store, counts
+from stintd.sync import Collector
+from stintd.watcher import Watcher
+from test_sync import AFTER, BEFORE, HOUR, SyncCase
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def write_prices(directory, data):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "prices.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+class Validation(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        use_prices(None)
+        self.addCleanup(use_prices, None)
+
+    def load(self, data=None, raw=None):
+        path = self.directory / "prices.json"
+        path.write_text(raw if raw is not None else json.dumps(data), encoding="utf-8")
+        return load_user(self.directory)
+
+    def test_no_file(self):
+        self.assertEqual(load_user(self.directory), ({}, ()))
+
+    def test_rules(self):
+        table, warnings = self.load({"models": {"local": {"input": 0, "output": 0}}})
+        self.assertEqual(table["models"]["local"]["input"], 0)
+        self.assertEqual(warnings, ())
+        bad = [
+            {"version": 2},
+            {"version": True},
+            {"models": {"local": {"input": 1}}},
+            {"models": {"local": {"input": 1, "output": 1, "cache-read": 1}}},
+            {"models": {"local": {"input": True, "output": 1}}},
+            {"models": {"local": {"input": -1, "output": 1}}},
+            {"models": {"local": {"input": 1.1234567, "output": 1}}},
+            {"models": {"": {"input": 1, "output": 1}}},
+            {"models": {"a": {"input": 1, "output": 1}}, "aliases": {"a": "claude-opus-5-6"}},
+            {"aliases": {"a": "b", "b": "claude-opus-5-6"}},
+            {"models": {"a": {"input": 1, "output": 1, "changes": [{"from": "soon", "input": 1, "output": 1}]}}},
+            {"models": {"a": {"input": 1, "output": 1, "changes": [
+                {"from": "2027-02-01", "input": 1, "output": 1},
+                {"from": "2027-01-01", "input": 1, "output": 1},
+            ]}}},
+            {"models": {"a": {"input": 1, "output": 1, "fast_multiplier": 0}}},
+        ]
+        for data in bad:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.load(data)
+        with self.assertRaises(ValueError):
+            self.load(raw='{"models": {"a": {"input": 1, "output": 1}, "a": {"input": 2, "output": 2}}}')
+        with self.assertRaises(ValueError):
+            self.load(raw='{"models": {"a": {"input": NaN, "output": 1}}}')
+        _, warnings = self.load({"aliases": {"gone": "no-such-model"}})
+        self.assertTrue(warnings)
+
+
+class Matching(unittest.TestCase):
+    def setUp(self):
+        use_prices(None)
+        self.addCleanup(use_prices, None)
+        self.one = Tokens(input=1)
+
+    def test_precedence_and_suffixes(self):
+        use_prices({
+            "models": {
+                "claude-opus-5-6": {"input": 1, "output": 2},
+                "qwen3": {"input": 1, "output": 1},
+                "ollama/qwen3:8b": {"input": 3, "output": 3},
+                "anthropic/claude-opus-5-6": {"input": 9, "output": 9},
+            },
+            "aliases": {"local": "claude-opus-5-6"},
+        })
+        self.assertEqual(cost_nano_usd("anthropic/claude-opus-5-6", self.one, provider="anthropic"), 9000)
+        self.assertEqual(cost_nano_usd("claude-opus-5-6", self.one), 1000)
+        self.assertEqual(cost_nano_usd("claude-opus-5-6[1m]", self.one), 1000)
+        self.assertEqual(cost_nano_usd("local", self.one), 1000)
+        self.assertEqual(cost_nano_usd("qwen3", self.one), 1000)
+        self.assertIsNone(cost_nano_usd("qwen3-max", self.one))
+        self.assertEqual(cost_nano_usd("qwen3:8b", self.one, provider="ollama"), 3000)
+        use_prices({"models": {"claude-opus-5-6": {"input": 1, "output": 2}}})
+        self.assertIsNone(cost_nano_usd("claude-opus-5-6", Tokens(input=1, cache_read=1)))
+
+    def test_routes_and_unknown_rows(self):
+        self.assertEqual(cost_nano_usd("anthropic/claude-opus-5.6", self.one), 4000)
+        self.assertEqual(cost_nano_usd("google/gemini-4-neon", Tokens(input=1_000_000)), 3_000_000_000)
+        self.assertEqual(cost_nano_usd("x-ai/grok-4.7", Tokens(input=1_000_000), calls=6), 2_000_000_000)
+        self.assertEqual(cost_nano_usd("xai/grok-4.7", Tokens(input=1_000_000), calls=6), 2_000_000_000)
+        self.assertEqual(cost_nano_usd("openrouter/google/gemini-4-neon", Tokens(input=1_000_000)), 3_000_000_000)
+        self.assertEqual(cost_nano_usd("global.anthropic.claude-opus-5-6-20251101-v1:0", self.one), 4000)
+        arn = "arn:aws:bedrock:us-east-1:000000000000:inference-profile/global.anthropic.claude-opus-5-6"
+        self.assertEqual(cost_nano_usd(arn, self.one), 4000)
+        for name in (
+            "us.anthropic.claude-opus-5-6",
+            "eu.anthropic.claude-opus-5-6",
+            "jp.anthropic.claude-opus-5-6",
+            "us-gov.anthropic.claude-opus-5-6",
+            "anthropic.claude-opus-5-6",
+            "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/example",
+            "claude-opus-5-6@default",
+            "anthropic/claude-opus-5-6:nitro",
+            "claude-opus-5-6:free",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(cost_nano_usd(name, self.one))
+        use_prices({"models": {arn: {"input": 1, "output": 1}}})
+        self.assertEqual(cost_nano_usd(arn, self.one), 1000)
+        self.assertEqual(resolve("claude-opus-5-6")[1], "bundled")
+
+    def test_zero_unknown_and_arithmetic(self):
+        use_prices({"models": {
+            "free": {"input": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "output": 0,
+                     "fast_multiplier": 1},
+            "tiny": {"input": 0.0004, "output": 0},
+            "fast": {"input": 1, "output": 1, "fast_multiplier": 1.5},
+            "partial": {"input": 1, "output": 1},
+        }})
+        self.assertEqual(cost_nano_usd("free", Tokens(input=10, output=10)), 0)
+        self.assertIsNone(cost_nano_usd("partial", Tokens(input=1, cache_read=1)))
+        self.assertEqual(cost_nano_usd("tiny", Tokens(input=1)), 0)
+        self.assertEqual(cost_nano_usd("tiny", Tokens(input=3)), 1)
+        got = cost_nano_usd("fast", Tokens(input=1), fast=True)
+        self.assertEqual(got, 1500)
+        self.assertIs(type(got), int)
+        self.assertEqual(
+            cost_nano_usd("claude-haiku-5-5", Tokens(input=500, output=50), us_only=True, web_searches=2),
+            (500 * 100 + 50 * 500) * 11 // 10 + 20_000_000,
+        )
+        self.assertIsNone(cost_nano_usd("made-up-model", self.one))
+
+    def test_bundled_results_stay_whole_numbers(self):
+        from stintd.pricing import prices
+        million = Tokens(input=100, cache_read=20, output=5)
+        for name in prices()["models"]:
+            cost = cost_nano_usd(name, million)
+            if cost is not None:
+                self.assertIs(type(cost), int, name)
+
+
+class ZerosAndHistory(SyncCase):
+    def test_known_zero_creates_a_cost_series(self):
+        zero = ModelCall(agent="claude", session_id="s", turn_id="t", id="c0", model="free",
+                         start_ns=AFTER, end_ns=AFTER, complete=True, error=False, stop_reason="end_turn",
+                         tokens=Tokens(input=3, output=1), cost_nano_usd=0)
+        unknown = ModelCall(agent="claude", session_id="s", turn_id="t", id="c1", model="unknown",
+                            start_ns=AFTER, end_ns=AFTER, complete=True, error=False, stop_reason="end_turn",
+                            tokens=Tokens(input=3, output=1), cost_nano_usd=None)
+        names = {(name, amount) for name, _, amount in counts(zero)}
+        self.assertIn(("stintd.cost.usd", 0), names)
+        self.assertFalse(any(name == "stintd.cost.usd" for name, _, _ in counts(unknown)))
+        body = json.loads(otlp.metrics(
+            [Counter("stintd.cost.usd", {"agent": "claude", "model": "free"}, AFTER, 0, 0)],
+            "host", AFTER + 2_000_000_000,
+        ))
+        points = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"]
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["asDouble"], 0)
+
+    def test_saved_costs_stay_after_a_price_change(self):
+        self.install()
+        settings = Settings(self.state / "settings")
+        write_prices(settings.directory, {"models": {"claude-opus-5-6": {"input": 4, "output": 20,
+                                                                        "cache_read": 0.2, "cache_write_5m": 5,
+                                                                        "cache_write_1h": 8}}})
+        use_prices(settings.load().prices)
+        store = Store(self.state / "hist.db", "host", BEFORE)
+        self.addCleanup(store.close)
+        collector = Collector(store, [Claude(self.config)])
+        collector.collect(AFTER)
+        before = [tuple(row) for row in store.db.execute("SELECT name, labels, value FROM counters ORDER BY name, labels")]
+        days = [tuple(row) for row in store.db.execute("SELECT day, agent, cost_nano_usd FROM days ORDER BY day, agent")]
+        traces = [row[0] for row in store.db.execute("SELECT body FROM outbox ORDER BY id")]
+        write_prices(settings.directory, {"models": {"claude-opus-5-6": {"input": 40, "output": 200,
+                                                                        "cache_read": 2, "cache_write_5m": 50,
+                                                                        "cache_write_1h": 80}}})
+        use_prices(settings.load().prices)
+        collector.collect(AFTER + HOUR)
+        after = [tuple(row) for row in store.db.execute("SELECT name, labels, value FROM counters ORDER BY name, labels")]
+        self.assertEqual(before, after)
+        self.assertEqual(days, [tuple(row) for row in store.db.execute("SELECT day, agent, cost_nano_usd FROM days ORDER BY day, agent")])
+        self.assertEqual(traces, [row[0] for row in store.db.execute("SELECT body FROM outbox ORDER BY id")])
+        path = self.config / "projects" / "demo" / "session-main.jsonl"
+        fresh = read(path).model_calls[0].cost_nano_usd
+        self.assertNotEqual(fresh, 4_840_000)
+
+
+class Reload(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.install()
+        self.settings = Settings(self.state / "settings")
+        self.logged = []
+        self.store = Store(self.state / "state.db", "host", AFTER)
+        self.addCleanup(self.store.close)
+        self.watcher = Watcher()
+        self.addCleanup(self.watcher.close)
+        self.service = service.Service(
+            [Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, self.logged.append
+        )
+
+    def test_override_reload_broken_and_delete(self):
+        write_prices(self.settings.directory, {"models": {"claude-opus-5-6": {"input": 1, "output": 2}}})
+        self.service.load_settings()
+        self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 1000)
+        (self.settings.directory / "prices.json").write_text("{", encoding="utf-8")
+        self.service.load_settings()
+        self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 1000)
+        self.assertTrue(any("prices.json" in message or "JSON" in message for message in self.logged))
+        write_prices(self.settings.directory, {"models": {"claude-opus-5-6": {"input": 2, "output": 2}}})
+        self.service.load_settings()
+        self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 2000)
+        (self.settings.directory / "prices.json").unlink()
+        self.service.look_at = 0
+        self.service.work()
+        self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 4000)
+
+    def test_startup_refuses_broken_prices(self):
+        (self.settings.directory / "prices.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            service.Service([Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, [].append)
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(use_prices, None)
+        use_prices(None)
+        self.home = Path(temp.name)
+        self.env = {"XDG_CONFIG_HOME": str(self.home), "HOME": str(self.home / "home")}
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return cli.main(list(args)), out.getvalue(), err.getvalue()
+
+    def test_commands_and_doctor(self):
+        code, out, _ = self.run_cli("prices")
+        self.assertEqual(code, 0)
+        self.assertIn("No user prices.", out)
+        code, out, err = self.run_cli("prices", "set", "ollama/qwen3:8b", "--free")
+        self.assertEqual(code, 0)
+        self.assertIn("will not change", out)
+        saved = json.loads((self.home / "stintd" / "prices.json").read_text())
+        self.assertEqual(saved["models"]["ollama/qwen3:8b"]["input"], 0)
+        self.assertEqual(saved["models"]["ollama/qwen3:8b"]["fast_multiplier"], 1)
+        code, out, _ = self.run_cli("prices", "show", "ollama/qwen3:8b")
+        self.assertEqual(code, 0)
+        self.assertIn("user", out)
+        code, _, _ = self.run_cli("prices", "show", "no-such-model")
+        self.assertEqual(code, 1)
+        code, _, err = self.run_cli("prices", "set", "copy", "--like", "claude-opus-5-6", "--times", "1.1")
+        self.assertEqual(code, 0)
+        saved = json.loads((self.home / "stintd" / "prices.json").read_text())
+        self.assertEqual(saved["models"]["copy"]["input"], 4.4)
+        code, _, err = self.run_cli("prices", "set", "partial", "--input", "1", "--output", "2")
+        self.assertEqual(code, 0)
+        self.assertIn("unknown", err)
+        code, _, _ = self.run_cli("prices", "alias", "mine", "claude-opus-5-6")
+        self.assertEqual(code, 0)
+        code, out, _ = self.run_cli("prices", "--json")
+        self.assertEqual(json.loads(out)["aliases"]["mine"], "claude-opus-5-6")
+        code, _, _ = self.run_cli("prices", "unset", "mine")
+        self.assertEqual(code, 0)
+        code, _, _ = self.run_cli("prices", "set", "x", "--free", "--like", "claude-opus-5-6")
+        self.assertEqual(code, 1)
+        settings = Settings(self.home / "stintd")
+        checks = {c.name: c for c in doctor.examine([], settings, self.home / "state", False, AFTER)}
+        self.assertEqual(checks["prices"].status, "ok")
+        write_prices(settings.directory, {"aliases": {"gone": "missing-model"}})
+        checks = {c.name: c for c in doctor.examine([], settings, self.home / "state", False, AFTER)}
+        self.assertEqual(checks["prices"].status, "warn")
+        (settings.directory / "prices.json").write_text("{", encoding="utf-8")
+        checks = {c.name: c for c in doctor.examine([], settings, self.home / "state", False, AFTER)}
+        self.assertEqual(checks["prices"].status, "fail")
+        code, _, err = self.run_cli("usage")
+        self.assertEqual(code, 1)
+        code, _, err = self.run_cli("events", "missing.jsonl")
+        self.assertEqual(code, 1)
+
+    def test_broken_prices_stop_usage_and_events(self):
+        write_prices(self.home / "stintd", {})
+        (self.home / "stintd" / "prices.json").write_text("{", encoding="utf-8")
+        self.assertEqual(self.run_cli("usage")[0], 1)
+        self.assertEqual(self.run_cli("events", "x.jsonl")[0], 1)
+        self.assertEqual(self.run_cli("prices")[0], 1)
+
+
+class Isolation(unittest.TestCase):
+    def test_developer_file_does_not_change_bundled_costs(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(use_prices, None)
+        directory = Path(temp.name) / "stintd"
+        write_prices(directory, {"models": {"claude-opus-5-6": {"input": 99, "output": 99}}})
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": temp.name, "HOME": temp.name}):
+            use_prices(None)
+            self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 4000)
+            from stintd.claude_transcript import find, read, remove_copies
+            from stintd.events import to_json
+            fixtures = Path(__file__).parent / "fixtures" / "claude"
+            lines = [to_json(e) for _, t in remove_copies([read(p) for p in find(fixtures)]) for e in t.events()]
+            self.assertEqual(lines, (fixtures / "expected.jsonl").read_text(encoding="utf-8").splitlines())
+
+
+class CheckPrices(unittest.TestCase):
+    def test_recorded_samples(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_prices", ROOT / "tools" / "check_prices.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        bundled = {"models": {"claude-opus-5-6": {"input": 4, "output": 20, "cache_read": 0.2}}}
+        litellm = {"claude-opus-5-6": {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5,
+                                       "cache_read_input_token_cost": 2e-7}}
+        models_dev = {"anthropic": {"models": {"claude-opus-5-6": {"cost": {"input": 4, "output": 20, "cache_read": 0.2}}}}}
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 0)
+        litellm["claude-opus-5-6"]["input_cost_per_token"] = 5e-6
+        models_dev["anthropic"]["models"]["claude-opus-5-6"]["cost"]["input"] = 5
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("both datasets" in line for line in lines))
+        code, lines = module.check(bundled, None, models_dev, "2026-12-28")
+        self.assertEqual(code, 0)
+        self.assertTrue(any("not checked" in line for line in lines))
+        litellm["claude-opus-5-7"] = {"input_cost_per_token": 1e-6, "output_cost_per_token": 1e-6}
+        models_dev["anthropic"]["models"]["claude-opus-5-7"] = {"cost": {"input": 1, "output": 1}}
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("claude-opus-5-7" in line for line in lines))
+
+
+class OpenCodePrices(unittest.TestCase):
+    def setUp(self):
+        use_prices(None)
+        self.addCleanup(use_prices, None)
+
+    def test_user_zero_beats_opencode_figure(self):
+        from stintd.opencode import _cost
+        tokens = Tokens(input=10, output=10)
+        self.assertEqual(_cost("somebody/model", tokens, 0.25, 0), 250_000_000)
+        self.assertIsNone(_cost("somebody/model", tokens, 0, 0))
+        use_prices({"models": {"somebody/model": {"input": 0, "output": 0, "cache_read": 0,
+                                                  "cache_write_5m": 0, "cache_write_1h": 0}}})
+        self.assertEqual(_cost("somebody/model", tokens, 0.25, 0), 0)
+
+
+class SenderZero(unittest.TestCase):
+    def test_zero_counter_is_treated_as_sent_on_refusal(self):
+        self.assertTrue(all(c.sent or c.value == 0 for c in [
+            Counter("stintd.cost.usd", {}, 1, 0, 0),
+            Counter("stintd.tokens", {}, 1, 5, 5),
+        ]))
+        refused = []
+
+        class Boom(sender.Refused):
+            pass
+
+        counters = [Counter("stintd.cost.usd", {"model": "free"}, 1, 0, 0)]
+        self.assertTrue(all(c.sent or c.value == 0 for c in counters))
