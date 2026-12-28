@@ -5,14 +5,19 @@
     python3 tools/check_prices.py --litellm sample.json --models-dev sample.json
 
 A failed download is reported as not checked, not as a price change.
+A name listed by both datasets fails the check only when it is newer than the
+newest bundled model in the same family. Older, variant, alias, and unparseable
+names are notices.
 """
 
 import argparse
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +52,48 @@ def download(url):
 def canonical(name):
     """The bundled-style name after the same suffix stripping costing uses."""
     return SUFFIX.sub("", name.split("/")[-1]) if name else name
+
+
+def normalise(name):
+    """A dataset name reduced the way bundled names are written."""
+    if not name:
+        return name
+    text = name.split("/")[-1]
+    text = text.split("@", 1)[0]
+    text = text.split(":", 1)[0]
+    text = SUFFIX.sub("", text)
+    if text.startswith("claude-"):
+        text = re.sub(r"(?<=\d)\.(?=\d)", "-", text)
+    return text
+
+
+CLAUDE_VERSION = re.compile(
+    r"^claude-(?:fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$"
+)
+GROK_VERSION = re.compile(r"^grok-(\d+)(?:[.-](\d+))?(?:-.*)?$")
+GEMINI_VERSION = re.compile(r"^gemini-(\d+)(?:\.(\d+))?-([A-Za-z].*)$")
+
+
+def parse_version(name):
+    """A comparable version for a normalised name, or None when it cannot be parsed."""
+    match = CLAUDE_VERSION.fullmatch(name or "")
+    if match:
+        return (int(match.group(1)), int(match.group(2) or 0))
+    match = GROK_VERSION.fullmatch(name or "")
+    if match:
+        minor = match.group(2) or "0"
+        return (Decimal(match.group(1)) + Decimal(f"0.{minor}"),)
+    match = GEMINI_VERSION.fullmatch(name or "")
+    if match:
+        return (int(match.group(1)), int(match.group(2) or 0))
+    return None
+
+
+def family_ceiling(bundled_models, family):
+    """The highest parsed version among bundled models in this family."""
+    found = [parse_version(name) for name in bundled_models if family_of(name) == family]
+    found = [version for version in found if version is not None]
+    return max(found) if found else None
 
 
 def today_rates(entry, today):
@@ -155,16 +202,20 @@ def find_models_dev(data, name):
     return None
 
 
-def dataset_names(litellm, models_dev):
+def litellm_names(data):
+    if not isinstance(data, dict):
+        return set()
+    return {normalise(key) for key in data}
+
+
+def models_dev_names(data):
     names = set()
-    if isinstance(litellm, dict):
-        for key in litellm:
-            names.add(canonical(key))
-    if isinstance(models_dev, dict):
-        for block in models_dev.values():
-            models = block.get("models") if isinstance(block, dict) else None
-            if isinstance(models, dict):
-                names.update(canonical(name) for name in models)
+    if not isinstance(data, dict):
+        return names
+    for block in data.values():
+        models = block.get("models") if isinstance(block, dict) else None
+        if isinstance(models, dict):
+            names.update(normalise(name) for name in models)
     return names
 
 
@@ -223,15 +274,19 @@ def check(bundled, litellm, models_dev, today=None):
                 lines.append(f"{name}.{bucket}: litellm has {a}, models.dev has {b}, bundled has none")
 
     if litellm is not None and models_dev is not None:
-        listed = dataset_names(litellm, models_dev)
+        listed = litellm_names(litellm) & models_dev_names(models_dev)
+        ceilings = {family: family_ceiling(bundled_models, family) for family in families}
         for name in sorted(listed):
             family = family_of(name)
-            if family in families and name not in bundled_models:
-                in_left = find_litellm(litellm, name) is not None
-                in_right = find_models_dev(models_dev, name) is not None
-                if in_left and in_right:
-                    lines.append(f"{name}: listed by both datasets, not bundled")
-                    disagree_both = True
+            if family not in families or name in bundled_models:
+                continue
+            version = parse_version(name)
+            ceiling = ceilings.get(family)
+            if version is not None and ceiling is not None and version > ceiling:
+                lines.append(f"{name}: newer than bundled {family[:-1]} models")
+                disagree_both = True
+            else:
+                lines.append(f"notice: {name}: not newer than bundled {family[:-1]} models")
 
     if not lines:
         lines.append("bundled prices match the datasets that were checked")

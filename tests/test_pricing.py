@@ -426,6 +426,65 @@ class CheckPrices(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(any("bundled has none" in line for line in lines))
 
+    def test_only_newer_family_models_fail(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_prices", ROOT / "tools" / "check_prices.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        bundled = {"models": {
+            "claude-opus-5-6": {"input": 4, "output": 20},
+            "gemini-4-neon": {"input": 3, "output": 15},
+            "gemini-3.8-flash": {"input": 0.75, "output": 3.75},
+            "grok-4.7": {"input": 2, "output": 6},
+        }}
+        rates = {"input_cost_per_token": 1e-6, "output_cost_per_token": 1e-6}
+        cost = {"cost": {"input": 1, "output": 1}}
+        older = {
+            "claude-opus-4-5@20251101": rates,
+            "claude-opus-5.6": rates,
+            "anthropic/claude-opus-5-6:nitro": rates,
+            "gemini-2.5-pro": rates,
+            "grok-3": rates,
+            "grok-4.20": rates,
+            "grok-4-1-fast": rates,
+            "gemini-nano-banana-3": rates,
+        }
+        litellm = {
+            "claude-opus-5-6": {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5},
+            "gemini-4-neon": {"input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5},
+            "gemini-3.8-flash": {"input_cost_per_token": 0.75e-6, "output_cost_per_token": 3.75e-6},
+            "grok-4.7": {"input_cost_per_token": 2e-6, "output_cost_per_token": 6e-6},
+            **older,
+        }
+        models_dev = {
+            "anthropic": {"models": {"claude-opus-5-6": {"cost": {"input": 4, "output": 20}}}},
+            "google": {"models": {
+                "gemini-4-neon": {"cost": {"input": 3, "output": 15}},
+                "gemini-3.8-flash": {"cost": {"input": 0.75, "output": 3.75}},
+            }},
+            "xai": {"models": {"grok-4.7": {"cost": {"input": 2, "output": 6}}}},
+        }
+        for name in older:
+            plain = name.split("/")[-1]
+            provider = "anthropic" if "claude" in plain else "google" if "gemini" in plain else "xai"
+            models_dev[provider]["models"][plain] = cost
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 0)
+        self.assertTrue(any(line.startswith("notice:") and "claude-opus-4-5" in line for line in lines))
+        self.assertTrue(any(line.startswith("notice:") and "gemini-2.5-pro" in line for line in lines))
+        self.assertTrue(any(line.startswith("notice:") and "grok-4.20" in line for line in lines))
+        self.assertTrue(any(line.startswith("notice:") and "gemini-nano-banana-3" in line for line in lines))
+        self.assertFalse(any("claude-opus-5-6" in line and "notice:" in line for line in lines))
+        litellm["claude-opus-5-7"] = rates
+        models_dev["anthropic"]["models"]["claude-opus-5-7"] = cost
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("claude-opus-5-7" in line and "newer" in line for line in lines))
+        del models_dev["anthropic"]["models"]["claude-opus-5-7"]
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 0)
+        self.assertFalse(any("claude-opus-5-7" in line and "newer" in line for line in lines))
+
 
 class OpenCodePrices(unittest.TestCase):
     def setUp(self):
