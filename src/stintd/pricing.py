@@ -32,11 +32,12 @@ BEDROCK_ARN = re.compile(
 GLOBAL_BEDROCK = re.compile(
     r"^global\.anthropic\.(claude-[A-Za-z0-9.-]+?)(?:-\d{8})?(?:-v1(?::0)?)?$"
 )
+# Each route prefix prices only that maker's models.
 ROUTE_PREFIXES = (
-    ("anthropic/", True),
-    ("google/", False),
-    ("x-ai/", False),
-    ("xai/", False),
+    ("anthropic/", "claude-", True),
+    ("google/", "gemini-", False),
+    ("x-ai/", "grok-", False),
+    ("xai/", "grok-", False),
 )
 # The table costing uses. Tests and make_fixtures never read a developer's file.
 _active = None
@@ -120,19 +121,11 @@ def _rates(entry, field, *, nested=False):
             _rates({k: v for k, v in change.items() if k != "from"}, f"{field}.changes[{index}]", nested=True)
 
 
-def load_user(directory):
-    """Return (table, warnings) for the user's prices.json, or ({}, ()) if there is none.
+def check_user(data, path="prices.json"):
+    """Validate a parsed prices table. A broken table raises ValueError.
 
-    A broken file raises ValueError.
+    An alias whose target does not exist is a warning, not an error.
     """
-    from stintd.settings import loads
-
-    path = Path(directory) / USER_PRICES
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return {}, ()
-    data = loads(raw, path)
     if not isinstance(data, dict):
         raise ValueError(f"{path} must hold a JSON object")
     unknown = set(data) - FILE_KEYS
@@ -167,7 +160,23 @@ def load_user(directory):
         _number(data["web_search_usd_per_1000"], f"{path} web_search_usd_per_1000")
     if "us_only_multiplier" in data:
         _number(data["us_only_multiplier"], f"{path} us_only_multiplier", maximum=1000, decimals=3, minimum=0)
-    return data, tuple(warnings)
+    return tuple(warnings)
+
+
+def load_user(directory):
+    """Return (table, warnings) for the user's prices.json, or ({}, ()) if there is none.
+
+    A broken file raises ValueError.
+    """
+    from stintd.settings import loads
+
+    path = Path(directory) / USER_PRICES
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}, ()
+    data = loads(raw, path)
+    return data, check_user(data, path)
 
 
 def _pico(usd_per_million):
@@ -245,10 +254,11 @@ def _route(name):
     if not name:
         return None
     rest = name[11:] if name.startswith("openrouter/") else name
-    for prefix, claude in ROUTE_PREFIXES:
+    for prefix, maker, claude in ROUTE_PREFIXES:
         if rest.startswith(prefix):
             model = rest[len(prefix):]
-            return model.replace(".", "-") if claude else model
+            model = model.replace(".", "-") if claude else model
+            return model if model.startswith(maker) else None
     match = GLOBAL_BEDROCK.fullmatch(rest)
     if match:
         return match.group(1).replace(".", "-")

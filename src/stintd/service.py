@@ -110,9 +110,11 @@ class Service:
         except (OSError, ValueError) as error:
             if startup or self.config is None:
                 raise
-            # Keep using the last good settings.
+            # Keep using the last good settings. Remember this file so a later
+            # deletion is noticed and the problem can clear.
             self.problems.update("settings", [f"settings: {error}"])
             self.settings_stamp = stamp
+            self.prices_id = _prices_identity(self.settings.directory)
             return
         backends_changed = config.backends != self.backends
         identity_changed = self.config is None or config.host != self.config.host or config.attributes != self.config.attributes

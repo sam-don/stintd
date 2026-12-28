@@ -16,6 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from stintd.pricing import SUFFIX  # Same suffix rule costing uses.
+
 BUNDLED = ROOT / "src" / "stintd" / "prices.json"
 LITELLM_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 MODELS_DEV_URL = "https://models.dev/api.json"
@@ -41,12 +44,18 @@ def download(url):
         return json.loads(response.read().decode("utf-8"))
 
 
+def canonical(name):
+    """The bundled-style name after the same suffix stripping costing uses."""
+    return SUFFIX.sub("", name.split("/")[-1]) if name else name
+
+
 def today_rates(entry, today):
-    rates = dict(entry)
+    """Rates in effect today. A dated change replaces the whole rate set."""
+    rates = {key: value for key, value in entry.items() if key != "changes"}
     for change in entry.get("changes") or []:
         when = change.get("from") or ""
         if when <= today:
-            rates = {**rates, **change}
+            rates = {key: value for key, value in change.items() if key != "from"}
     return rates
 
 
@@ -61,12 +70,6 @@ def close(left, right):
     if left is None or right is None:
         return left is right
     return abs(float(left) - float(right)) < 1e-9
-
-
-def close_threshold(left, right):
-    if left is None or right is None:
-        return left is right
-    return abs(int(left) - int(right)) <= 1
 
 
 def litellm_rates(entry):
@@ -116,6 +119,9 @@ def find_litellm(data, name):
     for prefix in ("anthropic/", "google/", "xai/", "x-ai/", "gemini/"):
         if prefix + name in data:
             return litellm_rates(data[prefix + name])
+    for key, entry in data.items():
+        if canonical(key) == name:
+            return litellm_rates(entry)
     return None
 
 
@@ -128,18 +134,24 @@ def find_models_dev(data, name):
             providers.extend(names)
     if name.startswith("claude-"):
         providers = ["anthropic"]
-    seen = []
     for provider in providers:
         block = data.get(provider)
         models = block.get("models") if isinstance(block, dict) else None
         if isinstance(models, dict) and name in models:
             return models_dev_rates(models[name])
-        seen.append(provider)
-    # Last resort: any provider that lists this exact id.
+        if isinstance(models, dict):
+            for key, entry in models.items():
+                if canonical(key) == name:
+                    return models_dev_rates(entry)
+    # Last resort: any provider that lists this exact id or a dated form of it.
     for block in data.values():
         models = block.get("models") if isinstance(block, dict) else None
         if isinstance(models, dict) and name in models:
             return models_dev_rates(models[name])
+        if isinstance(models, dict):
+            for key, entry in models.items():
+                if canonical(key) == name:
+                    return models_dev_rates(entry)
     return None
 
 
@@ -147,12 +159,12 @@ def dataset_names(litellm, models_dev):
     names = set()
     if isinstance(litellm, dict):
         for key in litellm:
-            names.add(key.split("/")[-1])
+            names.add(canonical(key))
     if isinstance(models_dev, dict):
         for block in models_dev.values():
             models = block.get("models") if isinstance(block, dict) else None
             if isinstance(models, dict):
-                names.update(models)
+                names.update(canonical(name) for name in models)
     return names
 
 
@@ -194,21 +206,21 @@ def check(bundled, litellm, models_dev, today=None):
             if left_state == "differ" and right_state == "differ" and close(a, b):
                 lines.append(f"{name}.{bucket}: both datasets have {a}, bundled has {our}")
                 disagree_both = True
+            elif left_state == "missing" and right_state == "missing" and close(a, b):
+                lines.append(f"{name}.{bucket}: both datasets have {a}, bundled has none")
+                disagree_both = True
             elif left_state == "differ" and right_state != "differ":
                 lines.append(f"{name}.{bucket}: litellm has {a}, bundled has {our}")
             elif right_state == "differ" and left_state != "differ":
                 lines.append(f"{name}.{bucket}: models.dev has {b}, bundled has {our}")
+            elif left_state == "missing" and right_state != "missing":
+                lines.append(f"{name}.{bucket}: litellm has {a}, bundled has none")
+            elif right_state == "missing" and left_state != "missing":
+                lines.append(f"{name}.{bucket}: models.dev has {b}, bundled has none")
             elif left_state == "differ" and right_state == "differ":
                 lines.append(f"{name}.{bucket}: litellm has {a}, models.dev has {b}, bundled has {our}")
-
-        long_prompt = ours.get("long_prompt") or entry.get("long_prompt")
-        if long_prompt and models_dev is not None:
-            # Thresholds one token apart are the same rule: 199999 means 200,000 or more.
-            pass
-        if long_prompt:
-            over = long_prompt.get("over")
-            # Recorded only so a one-token difference is not treated as a mismatch later.
-            _ = close_threshold(over, over)
+            elif left_state == "missing" and right_state == "missing":
+                lines.append(f"{name}.{bucket}: litellm has {a}, models.dev has {b}, bundled has none")
 
     if litellm is not None and models_dev is not None:
         listed = dataset_names(litellm, models_dev)

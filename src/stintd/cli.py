@@ -18,7 +18,7 @@ from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
 from stintd import doctor, history, live, service, systemd
 from stintd import doctor, live, service, systemd
-from stintd.pricing import _rates, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
+from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
@@ -772,6 +772,8 @@ def _write_prices(data):
         if key in data:
             cleaned[key] = data[key]
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Refuse an invalid table before replacing the file the service and CLI load.
+    check_user(cleaned, path)
     _save(path, cleaned)
     load_prices()
 
@@ -851,7 +853,9 @@ def show_prices(args):
                           or args.input is not None or args.output is not None or args.like):
             raise ValueError("use exactly one of --free, --like, or --input and --output")
         if args.like:
-            if args.input is not None or args.output is not None:
+            if (args.input is not None or args.output is not None or args.cache_read is not None
+                    or args.cache_write_5m is not None or args.cache_write_1h is not None
+                    or args.fast_multiplier is not None):
                 raise ValueError("use exactly one of --free, --like, or --input and --output")
             entry = _copy_entry(args.like)
             if args.times is not None:
@@ -874,7 +878,6 @@ def show_prices(args):
         data, _ = _user_prices()
         data["models"][args.model] = entry
         data["aliases"].pop(args.model, None)
-        _rates(entry, f"models.{args.model}")
         _write_prices(data)
         missing = unknown_buckets(entry)
         if missing:
@@ -975,12 +978,12 @@ def main(argv=None):
     price.add_argument("--json", action="store_true", help="print JSON")
     price.set_defaults(run=show_prices, verb=None, model=None, provider=None, free=False, like=None,
                        times=None, input=None, output=None, cache_read=None, cache_write_5m=None,
-                       cache_write_1h=None, fast_multiplier=None, name=None, target=None)
+                       cache_write_1h=None, fast_multiplier=None, name=None, target=None, json=False)
     price_verbs = price.add_subparsers(dest="verb")
     shown = price_verbs.add_parser("show", help="show the price that a model name uses")
     shown.add_argument("model")
     shown.add_argument("--provider", help="provider name, when the agent reports one")
-    shown.add_argument("--json", action="store_true", help="print JSON")
+    shown.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     shown.set_defaults(run=show_prices)
     setter = price_verbs.add_parser("set", help="save a price for a model")
     setter.add_argument("model")

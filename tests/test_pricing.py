@@ -121,6 +121,9 @@ class Matching(unittest.TestCase):
             "claude-opus-5-6@default",
             "anthropic/claude-opus-5-6:nitro",
             "claude-opus-5-6:free",
+            "google/claude-opus-5-6",
+            "x-ai/gemini-4-neon",
+            "anthropic/gemini-4-neon",
         ):
             with self.subTest(name=name):
                 self.assertIsNone(cost_nano_usd(name, self.one))
@@ -235,6 +238,17 @@ class Reload(SyncCase):
         self.service.work()
         self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 4000)
 
+    def test_deleting_a_broken_file_clears_the_problem(self):
+        (self.settings.directory / "prices.json").write_text("{", encoding="utf-8")
+        self.service.load_settings()
+        self.assertTrue(self.service.problems.current.get("settings"))
+        (self.settings.directory / "prices.json").unlink()
+        self.service.look_at = 0
+        self.service.work()
+        self.assertFalse(self.service.problems.current.get("settings"))
+        self.assertTrue(any("working again" in message for message in self.logged))
+        self.assertEqual(cost_nano_usd("claude-opus-5-6", Tokens(input=1)), 4000)
+
     def test_startup_refuses_broken_prices(self):
         (self.settings.directory / "prices.json").write_text("{", encoding="utf-8")
         with self.assertRaises(ValueError):
@@ -306,6 +320,36 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.run_cli("events", "x.jsonl")[0], 1)
         self.assertEqual(self.run_cli("prices")[0], 1)
 
+    def test_invalid_writes_leave_the_file_alone(self):
+        path = self.home / "stintd" / "prices.json"
+        self.assertEqual(self.run_cli("prices", "set", "keep", "--free")[0], 0)
+        before = path.read_text(encoding="utf-8")
+        for args in (
+            ("prices", "set", "", "--free"),
+            ("prices", "alias", "", "claude-opus-5-6"),
+            ("prices", "alias", "mine", ""),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli(*args)[0], 1)
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+                self.assertEqual(self.run_cli("prices")[0], 0)
+
+    def test_like_refuses_rate_flags(self):
+        self.assertEqual(self.run_cli("prices", "set", "copy", "--like", "claude-opus-5-6")[0], 0)
+        for flag, value in (("--cache-read", "1"), ("--cache-write-5m", "1"),
+                            ("--cache-write-1h", "1"), ("--fast-multiplier", "2")):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.run_cli("prices", "set", "copy", "--like", "claude-opus-5-6", flag, value)[0], 1)
+        saved = json.loads((self.home / "stintd" / "prices.json").read_text())
+        self.assertEqual(saved["models"]["copy"]["input"], 4)
+
+    def test_prices_json_before_show(self):
+        code, out, _ = self.run_cli("prices", "--json", "show", "claude-opus-5-6")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["source"], "bundled")
+        code, out, _ = self.run_cli("prices", "show", "claude-opus-5-6", "--json")
+        self.assertEqual(json.loads(out)["matched"], "claude-opus-5-6")
+
 
 class Isolation(unittest.TestCase):
     def test_developer_file_does_not_change_bundled_costs(self):
@@ -350,6 +394,38 @@ class CheckPrices(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(any("claude-opus-5-7" in line for line in lines))
 
+    def test_dated_names_replaced_changes_and_missing_rates(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_prices", ROOT / "tools" / "check_prices.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        bundled = {"models": {"claude-opus-5-6": {
+            "input": 4, "output": 20, "cache_read": 0.2,
+            "changes": [{"from": "2026-01-01", "input": 3, "output": 15}],
+        }}}
+        litellm = {"claude-opus-5-6-20260101": {
+            "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5,
+            "cache_read_input_token_cost": 2e-7,
+        }}
+        models_dev = {"anthropic": {"models": {"claude-opus-5-6-20260101": {
+            "cost": {"input": 3, "output": 15, "cache_read": 0.2},
+        }}}}
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 1)
+        self.assertFalse(any("not bundled" in line for line in lines))
+        self.assertTrue(any("cache_read" in line and "bundled has none" in line for line in lines))
+        bundled = {"models": {"claude-opus-5-6": {"input": 4, "output": 20}}}
+        litellm = {"claude-opus-5-6": {
+            "input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5,
+            "cache_read_input_token_cost": 2e-7,
+        }}
+        models_dev = {"anthropic": {"models": {"claude-opus-5-6": {
+            "cost": {"input": 4, "output": 20, "cache_read": 0.2},
+        }}}}
+        code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("bundled has none" in line for line in lines))
+
 
 class OpenCodePrices(unittest.TestCase):
     def setUp(self):
@@ -365,17 +441,29 @@ class OpenCodePrices(unittest.TestCase):
                                                   "cache_write_5m": 0, "cache_write_1h": 0}}})
         self.assertEqual(_cost("somebody/model", tokens, 0.25, 0), 0)
 
+    def test_matched_user_price_does_not_fall_back(self):
+        from stintd.opencode import _cost
+        tokens = Tokens(input=10, cache_read=10, output=10)
+        use_prices({"models": {"local": {"input": 1, "output": 1}}})
+        self.assertIsNone(_cost("local", tokens, 0.25, 0))
+        use_prices({"models": {"claude-opus-5-6": {"input": 1, "output": 2}}})
+        self.assertIsNone(_cost("claude-opus-5-6", tokens, 0.25, 0))
+        use_prices({"aliases": {"gone": "no-such-model"}})
+        self.assertIsNone(_cost("gone", tokens, 0.25, 0))
+        self.assertEqual(_cost("somebody/model", Tokens(input=10, output=10), 0.25, 0), 250_000_000)
 
-class SenderZero(unittest.TestCase):
+
+class SenderZero(SyncCase):
     def test_zero_counter_is_treated_as_sent_on_refusal(self):
-        self.assertTrue(all(c.sent or c.value == 0 for c in [
-            Counter("stintd.cost.usd", {}, 1, 0, 0),
-            Counter("stintd.tokens", {}, 1, 5, 5),
-        ]))
-        refused = []
+        from stintd.settings import Backend as Address
 
-        class Boom(sender.Refused):
-            pass
-
-        counters = [Counter("stintd.cost.usd", {"model": "free"}, 1, 0, 0)]
-        self.assertTrue(all(c.sent or c.value == 0 for c in counters))
+        store = Store(self.state / "zero.db", "host", AFTER)
+        self.addCleanup(store.close)
+        store.db.execute(
+            "INSERT INTO counters (name, labels, start_ns, value) VALUES ('stintd.cost.usd', ?, ?, 0)",
+            (json.dumps({"model": "free"}), AFTER - 1_000_000_000),
+        )
+        self.backend.answers = [400]
+        problems = sender.send_metrics(store, Address(f"{self.backend.url}/v1/metrics"), lambda: AFTER)
+        self.assertEqual(problems, ["metrics: will retry: HTTP 400 Bad Request"])
+        self.assertEqual(len(self.backend.paths), 1)

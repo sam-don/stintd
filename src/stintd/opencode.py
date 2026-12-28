@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
-from stintd.pricing import cost_nano_usd
+from stintd.pricing import cost_nano_usd, resolve
 from stintd.transcript import Subagent, Transcript, as_count, as_dict, as_json_text, as_text, clip, read_only
 
 AGENT = "opencode"
@@ -72,10 +72,17 @@ def _tokens(value):
 
 def _cost(model, tokens, recorded, at_ns, provider=None):
     known = cost_nano_usd(model, tokens, provider=provider, at_ns=at_ns)
-    if known is None and type(recorded) in (int, float) and 0 < recorded < 1e6:
+    if known is not None:
+        return known
+    # A matched user entry or bundled price is final, even when a needed rate is missing
+    # or an alias dangles. OpenCode's figure is only for names with no price of ours.
+    entry, _, rule, _ = resolve(model, provider)
+    if entry is not None or rule != "unknown":
+        return None
+    if type(recorded) in (int, float) and 0 < recorded < 1e6:
         # OpenCode's own figure. Zero can also mean that it has no price.
         return round(recorded * 1e9)
-    return known
+    return None
 
 
 def _load(data):
