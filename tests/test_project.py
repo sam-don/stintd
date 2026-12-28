@@ -26,10 +26,11 @@ HOME = f"/home/{HOME_USER}"
 READY = AFTER + HOUR
 
 # Default traces from the base branch, when project_path is unset.
+# Paths are sorted so the digest does not depend on directory order.
 DEFAULT_TRACE_HASHES = {
-    "metadata_only": "20218edaba52976e1ef15264cb82c40d29d41e92d5cf196b10c0d31b80d4d467",
-    "no_tool_content": "8d59862abad90d5a74d650c44491b2e9b49a97dc304c197c79ceeab77ddd3569",
-    "full": "fb93b4acf7465168cfa2bea64946b13f73301dec8789019718a3d6962167efef",
+    "metadata_only": "75ca47ece7f91ef02ba1b7ed77355e2866e1cc09cc5c1566b190ed343ff55c67",
+    "no_tool_content": "ecb86396b2e3e1ae66af45b9a9d486ac337eaed7715f153710a59af39594d3f7",
+    "full": "b01bb62ab2161465776a8460e6469ca85dd7417e781660640b9e91f989210639",
 }
 SYNTHETIC_DEFAULT = "1e6698dda34847016873f73f371a0d3ed4ec2365fb77b61aade1abbbe56f38e6"
 
@@ -136,7 +137,7 @@ class ProjectExport(unittest.TestCase):
 
         fixtures = Path(__file__).parent / "fixtures" / "claude"
         found = []
-        for path in (fixtures / "projects" / "demo").rglob("*.jsonl"):
+        for path in sorted((fixtures / "projects" / "demo").rglob("*.jsonl")):
             found.extend(Claude(fixtures).read(path, content="full").events())
         found = [event for event in found if ready_at(event) is not None]
         for content, expected in DEFAULT_TRACE_HASHES.items():
