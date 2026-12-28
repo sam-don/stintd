@@ -17,8 +17,34 @@ from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
 from stintd.store import better
-from stintd.settings import SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_host_name
+from stintd.settings import SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_header_name, check_host_name
 from stintd.sync import state_dir, sync
+
+
+_HEADER_PARSE_ERROR = (
+    "invalid header command. A value is read from a prompt or stdin, or given with --public"
+)
+
+
+def _hide_header_errors(parser):
+    """Keep user-supplied header arguments out of parsing errors."""
+
+    def error(message):
+        parser.exit(2, f"{parser.prog}: error: {_HEADER_PARSE_ERROR}\n")
+
+    parser.error = error
+
+
+class _Parser(argparse.ArgumentParser):
+    def parse_args(self, args=None, namespace=None):
+        self._argv = list(sys.argv[1:] if args is None else args)
+        return super().parse_args(args, namespace)
+
+    def error(self, message):
+        argv = getattr(self, "_argv", [])
+        if len(argv) >= 2 and argv[0] == "config" and argv[1] == "header":
+            self.exit(2, f"{self.prog}: error: {_HEADER_PARSE_ERROR}\n")
+        super().error(message)
 
 
 def printable(text):
@@ -233,6 +259,22 @@ def show_config(args):
         backend = settings.backend(signal)
         password = "  (with a password)" if backend and backend.authorization else ""
         print(f"{signal}-url  {backend.url if backend else 'not set'}{password}")
+        encoding = settings.encoding(signal)
+        if encoding != "json":
+            print(f"{signal}-encoding  {encoding}")
+        compression = settings.compression(signal)
+        if compression != "none":
+            print(f"{signal}-compression  {compression}")
+        ca_file = settings.ca_file(signal)
+        if ca_file:
+            print(f"{signal}-ca-file  {ca_file}")
+        for name, value, secret, stale in settings.listed_headers(signal):
+            if stale:
+                print(f"{signal}-header  {name} (saved for another server)")
+            elif secret:
+                print(f"{signal}-header  {name} (secret)")
+            else:
+                print(f"{signal}-header  {name}: {value}")
     print(f"content      {settings.content()}")
     print(f"host-name    {settings.host_name()}")
     return 0
@@ -363,13 +405,23 @@ def set_config(args):
             print(f"Content ({mode}) will be sent to {where}. Secrets are masked, but masking is never perfect.",
                   file=sys.stderr)
         return 0
+    if args.name.endswith("-encoding"):
+        settings.set_encoding(args.name.removesuffix("-encoding"), args.value)
+        return 0
+    if args.name.endswith("-compression"):
+        settings.set_compression(args.name.removesuffix("-compression"), args.value)
+        return 0
+    if args.name.endswith("-ca-file"):
+        settings.set_ca_file(args.name.removesuffix("-ca-file"), args.value)
+        return 0
     signal = args.name.removesuffix("-url")
     before = settings.backend(signal)
     url = check_url(args.value) if args.value is not None else None
     settings.set_url(signal, url)
     after = settings.backend(signal)
-    if before and before.authorization and not (after and after.authorization):
-        print(f"The saved password is for another server. Run `stintd config login {signal}`.", file=sys.stderr)
+    lost_secret = before and (before.authorization or before.headers) and not (after and (after.authorization or after.headers))
+    if lost_secret:
+        print(f"The saved password or headers are for another server. Run `stintd config login {signal}`.", file=sys.stderr)
     if signal == "traces" and url is not None:
         mode = settings.content()
         if mode != DEFAULT_CONTENT:
@@ -378,18 +430,55 @@ def set_config(args):
     return 0
 
 
+def _read_secret(prompt):
+    secret = getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline()
+    secret = secret.strip()
+    if not secret:
+        raise ValueError("nothing was entered")
+    return secret
+
+
 def login(args):
     settings = Settings()
     backend = settings.backend(args.signal)
     if backend is None:
         raise ValueError(f"run `stintd config set {args.signal}-url ADDRESS` first")
-    secret = getpass.getpass("Password: " if args.user else "Token: ") if sys.stdin.isatty() else sys.stdin.readline()
-    secret = secret.strip()
-    if not secret:
-        raise ValueError("nothing was entered")
-    settings.set_authorization(args.signal, basic(args.user, secret) if args.user else f"Bearer {secret}")
+    secret = _read_secret("Password: " if args.user else "Token: ")
+    warning = settings.set_authorization(args.signal, basic(args.user, secret) if args.user else f"Bearer {secret}")
+    if warning:
+        print(warning, file=sys.stderr)
     if backend.url.startswith("http://"):
         print("This address is not encrypted, so others on the network could read the password.", file=sys.stderr)
+    return 0
+
+
+def set_header(args):
+    if args.extra:
+        raise ValueError("a header value is read from a prompt or stdin, or given with --public")
+    settings = Settings()
+    backend = settings.backend(args.signal)
+    if backend is None:
+        raise ValueError(f"run `stintd config set {args.signal}-url ADDRESS` first")
+    name = check_header_name(args.name)
+    if args.public is not None:
+        warning = settings.set_header(args.signal, name, args.public, public=True)
+    else:
+        raw = getpass.getpass("Value: ") if sys.stdin.isatty() else sys.stdin.readline()
+        value = raw[:-1] if raw.endswith("\n") else raw
+        if value.endswith("\r"):
+            value = value[:-1]
+        if not value:
+            raise ValueError("nothing was entered")
+        warning = settings.set_header(args.signal, name, value, public=False)
+        if backend.url.startswith("http://"):
+            print("This address is not encrypted, so others on the network could read the header.", file=sys.stderr)
+    if warning:
+        print(warning, file=sys.stderr)
+    return 0
+
+
+def unset_header(args):
+    Settings().unset_header(args.signal, args.name)
     return 0
 
 
@@ -409,7 +498,7 @@ def remove_service(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="stintd", description="Watch your coding agents.")
+    parser = _Parser(prog="stintd", description="Watch your coding agents.")
     parser.add_argument("--version", action="version", version=f"stintd {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     status = commands.add_parser("status", help="show running agent sessions")
@@ -434,12 +523,19 @@ def main(argv=None):
     config = commands.add_parser("config", help="show or change where and what activity is sent")
     config.set_defaults(run=show_config)
     changes = config.add_subparsers(dest="change")
-    names = [*(f"{signal}-url" for signal in SIGNALS), "content", "host-name"]
-    change = changes.add_parser("set", help="save an address, content mode, or host name")
+    names = [
+        *(f"{signal}-url" for signal in SIGNALS),
+        *(f"{signal}-encoding" for signal in SIGNALS),
+        *(f"{signal}-compression" for signal in SIGNALS),
+        *(f"{signal}-ca-file" for signal in SIGNALS),
+        "content",
+        "host-name",
+    ]
+    change = changes.add_parser("set", help="save an address, format, content mode, or host name")
     change.add_argument("name", choices=names)
-    change.add_argument("value", help=f"an address, a host name, or one of: {', '.join(CONTENT_MODES)}")
+    change.add_argument("value", help=f"an address, json or protobuf, none or gzip, a CA file, a host name, or one of: {', '.join(CONTENT_MODES)}")
     change.set_defaults(run=set_config)
-    change = changes.add_parser("unset", help="stop sending to an address, or reset content mode or host name")
+    change = changes.add_parser("unset", help="stop sending to an address, or reset a setting")
     change.add_argument("name", choices=names)
     change.set_defaults(run=set_config, value=None)
     source = changes.add_parser("source", help="choose which agents to read, and from where")
@@ -483,6 +579,20 @@ def main(argv=None):
     change = changes.add_parser("logout", help="forget a password")
     change.add_argument("signal", choices=SIGNALS)
     change.set_defaults(run=logout)
+    header = changes.add_parser("header", help="save or forget a custom HTTP header")
+    header_actions = header.add_subparsers(dest="header_action", required=True)
+    header_set = header_actions.add_parser("set", help="save a header. It asks, or reads stdin, unless --public is given")
+    header_set.add_argument("signal", choices=SIGNALS)
+    header_set.add_argument("name")
+    header_set.add_argument("--public", metavar="VALUE", help="keep a nonsecret value in config.json")
+    header_set.add_argument("extra", nargs="*", help=argparse.SUPPRESS)
+    header_set.set_defaults(run=set_header)
+    header_unset = header_actions.add_parser("unset", help="forget a header")
+    header_unset.add_argument("signal", choices=SIGNALS)
+    header_unset.add_argument("name")
+    header_unset.set_defaults(run=unset_header)
+    for item in (header, header_set, header_unset):
+        _hide_header_errors(item)
 
     commands.add_parser("run", help="run in the foreground until stopped").set_defaults(run=run_service)
     unit = commands.add_parser("service", help="run in the background with systemd")

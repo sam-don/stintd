@@ -11,7 +11,10 @@ or email `security@samdon.dev`.
 
 - Sending titles, prompts, replies, or tool data when the content mode does not
   allow it.
-- Exposing saved credentials, logging them, or sending them to a different server.
+- Exposing saved credentials or secret headers, logging them, or sending them to a
+  different server.
+- Turning off certificate or host name checks, or accepting a CA file that holds a
+  private key.
 - A secret masking bypass for a pattern that `src/stintd/mask.py` aims to cover.
 - Making the state database, credentials file, or Unix socket readable by other
   users.

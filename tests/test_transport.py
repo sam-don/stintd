@@ -1,0 +1,724 @@
+"""Encoding, compression, headers, TLS, refused traces, and doctor hints."""
+
+import base64
+import contextlib
+import gzip
+import io
+import json
+import os
+import ssl
+import stat
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from stintd import cli, doctor, mask, sender, store
+from stintd.settings import Backend, Settings, basic
+from test_sync import AFTER, SyncCase
+
+
+def _cli(directory, *args, stdin=""):
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(directory)), mock.patch("sys.stdin", io.StringIO(stdin)):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return cli.main(["config", *args]), out.getvalue() + err.getvalue()
+
+
+class HeadersAndSettings(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.settings = Settings(self.home / "stintd")
+
+    def test_old_credentials_still_load(self):
+        self.settings.set_url("traces", "https://one.example/v1/traces")
+        path = self.settings.directory / "credentials.json"
+        path.write_text(json.dumps({
+            "traces": {"server": "https://one.example:443", "authorization": "Bearer made-up-token"},
+        }))
+        backend = self.settings.backend("traces")
+        self.assertEqual(backend.authorization, "Bearer made-up-token")
+        self.assertEqual(backend.headers, ())
+        self.assertEqual(backend.encoding, "json")
+
+    def test_login_logout_and_header_keep_each_other(self):
+        self.assertEqual(_cli(self.home, "set", "traces-url", "https://one.example/v1/traces")[0], 0)
+        self.assertEqual(_cli(self.home, "login", "traces", stdin="made-up-token\n")[0], 0)
+        self.assertEqual(_cli(self.home, "header", "set", "traces", "x-honeycomb-team", stdin="made-up-key\n")[0], 0)
+        saved = json.loads((self.settings.directory / "credentials.json").read_text())
+        self.assertEqual(saved["traces"]["authorization"], "Bearer made-up-token")
+        self.assertEqual(saved["traces"]["headers"]["x-honeycomb-team"], "made-up-key")
+        self.assertEqual((self.settings.directory / "credentials.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(_cli(self.home, "logout", "traces")[0], 0)
+        saved = json.loads((self.settings.directory / "credentials.json").read_text())
+        self.assertNotIn("authorization", saved["traces"])
+        self.assertEqual(saved["traces"]["headers"]["x-honeycomb-team"], "made-up-key")
+        backend = self.settings.backend("traces")
+        self.assertIsNone(backend.authorization)
+        self.assertEqual(backend.headers, (("x-honeycomb-team", "made-up-key"),))
+
+    def test_headers_stay_with_their_server(self):
+        _cli(self.home, "set", "traces-url", "https://one.example/v1/traces")
+        _cli(self.home, "header", "set", "traces", "x-scope-orgid", "--public", "team-a")
+        _cli(self.home, "header", "set", "traces", "x-honeycomb-team", stdin="made-up-key\n")
+        self.assertEqual(self.settings.backend("traces").headers,
+                         (("x-honeycomb-team", "made-up-key"), ("x-scope-orgid", "team-a")))
+        for other in ("https://two.example/v1/traces", "http://one.example/v1/traces", "https://one.example:8443/v1/traces"):
+            self.assertEqual(self.settings.backend("traces", other).headers, ())
+        shown = _cli(self.home)[1]
+        self.assertIn("x-scope-orgid: team-a", shown)
+        self.assertIn("x-honeycomb-team (secret)", shown)
+        self.assertNotIn("made-up-key", shown)
+        _cli(self.home, "set", "traces-url", "https://two.example/v1/traces")
+        shown = _cli(self.home)[1]
+        self.assertIn("saved for another server", shown)
+        self.assertNotIn("made-up-key", shown)
+        self.assertNotIn("team-a", shown)
+
+    def test_public_and_secret_replace_each_other(self):
+        _cli(self.home, "set", "metrics-url", "https://one.example/v1/metrics")
+        _cli(self.home, "header", "set", "metrics", "x-scope-orgid", "--public", "team-a")
+        _cli(self.home, "header", "set", "metrics", "x-scope-orgid", stdin="team-b\n")
+        config = json.loads((self.settings.directory / "config.json").read_text())
+        self.assertNotIn("metrics_headers", config)
+        self.assertEqual(self.settings.backend("metrics").headers, (("x-scope-orgid", "team-b"),))
+        _cli(self.home, "header", "set", "metrics", "x-scope-orgid", "--public", "team-c")
+        credentials = json.loads((self.settings.directory / "credentials.json").read_text())
+        self.assertNotIn("metrics", credentials)
+        self.assertEqual(self.settings.backend("metrics").headers, (("x-scope-orgid", "team-c"),))
+
+    def test_reserved_and_invalid_headers_are_refused(self):
+        _cli(self.home, "set", "traces-url", "https://one.example/v1/traces")
+        for name in ("Host", "Content-Type", "Content-Encoding", "Authorization", "User-Agent", "Proxy-Foo"):
+            with self.subTest(name=name):
+                code, output = _cli(self.home, "header", "set", "traces", name, stdin="value\n")
+                self.assertEqual(code, 1)
+                self.assertNotIn("value", output)
+        for value in ("", " padded", "x" * 9000):
+            with self.subTest(value=value[:12]):
+                code, output = _cli(self.home, "header", "set", "traces", "x-ok", stdin=value + "\n")
+                self.assertEqual(code, 1)
+        with self.assertRaises(ValueError):
+            self.settings.set_header("traces", "x-ok", "has\nnewline")
+        code, output = _cli(self.home, "header", "set", "traces", "x-honeycomb-team", "--public", "made-up-key")
+        self.assertEqual(code, 1)
+        self.assertNotIn("made-up-key", output)
+        code, output = _cli(self.home, "header", "set", "traces", "x-ok", "leaked-secret")
+        self.assertEqual(code, 1)
+        self.assertNotIn("leaked-secret", output)
+
+    def test_header_parsing_errors_do_not_repeat_arguments(self):
+        cases = [
+            ["header", "set", "traces", "x-custom", "--made-up-secret-value"],
+            ["header", "set", "made-up-secret-value", "x-custom"],
+            ["header", "made-up-secret-value"],
+            ["header", "unset", "made-up-secret-value", "x-custom"],
+        ]
+        for args in cases:
+            with self.subTest(args=args):
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.home)):
+                    with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+                        cli.main(["config", *args])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertNotIn("made-up-secret-value", err.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+            cli.main(["config", "header", "set", "--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("--public", out.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            cli.main(["config", "set", "not-a-setting", "x"])
+        self.assertIn("not-a-setting", err.getvalue())
+
+    def test_invalid_headers_fail_on_load(self):
+        self.settings.set_url("traces", "https://one.example/v1/traces")
+        (self.settings.directory / "credentials.json").write_text(json.dumps({
+            "traces": {"server": "https://one.example:443", "headers": {"host": "evil"}},
+        }))
+        with self.assertRaisesRegex(ValueError, "host"):
+            self.settings.backend("traces")
+
+    def test_secrets_stay_out_of_repr_and_output(self):
+        _cli(self.home, "set", "traces-url", "http://one.example/v1/traces")
+        code, output = _cli(self.home, "header", "set", "traces", "x-api-key", stdin="made-up-secret\n")
+        self.assertEqual(code, 0)
+        self.assertIn("not encrypted", output)
+        self.assertNotIn("made-up-secret", output)
+        backend = self.settings.backend("traces")
+        self.assertNotIn("made-up-secret", repr(backend))
+        self.assertIn("made-up-secret", backend.secrets)
+
+    def test_basic_login_keeps_the_bare_token_secret(self):
+        self.settings.set_url("traces", "https://one.example/v1/traces")
+        authorization = basic("synthetic", "fake-password")
+        self.settings.set_authorization("traces", authorization)
+        token = authorization.split(" ", 1)[1]
+        secrets = self.settings.backend("traces").secrets
+        self.assertIn(authorization, secrets)
+        self.assertIn(token, secrets)
+        self.assertIn("fake-password", secrets)
+        self.assertEqual(base64.b64decode(token), b"synthetic:fake-password")
+
+    def test_public_headers_are_not_secrets(self):
+        self.settings.set_url("traces", "https://one.example/v1/traces")
+        self.settings.set_header("traces", "x-scope-orgid", "1", public=True)
+        backend = self.settings.backend("traces")
+        self.assertEqual(backend.headers, (("x-scope-orgid", "1"),))
+        self.assertNotIn("1", backend.secrets)
+
+    def test_changing_server_warns_about_dropped_public_headers(self):
+        self.settings.set_url("traces", "https://one.example/v1/traces")
+        self.settings.set_authorization("traces", "Bearer made-up-token")
+        self.settings.set_header("traces", "x-scope-orgid", "team-a", public=True)
+        self.settings.set_url("traces", "https://two.example/v1/traces")
+        warning = self.settings.set_header("traces", "x-other", "team-b", public=True)
+        self.assertIn("password", warning)
+        self.assertIn("public headers", warning)
+        self.assertNotIn("team-a", (self.settings.directory / "config.json").read_text())
+
+    def test_encoding_compression_and_ca_commands(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        ca = _write_ca(folder)
+        self.assertEqual(_cli(self.home, "set", "traces-encoding", "protobuf")[0], 0)
+        self.assertEqual(_cli(self.home, "set", "metrics-compression", "gzip")[0], 0)
+        self.assertEqual(_cli(self.home, "set", "traces-ca-file", str(ca))[0], 0)
+        shown = _cli(self.home)[1]
+        self.assertIn("traces-encoding  protobuf", shown)
+        self.assertIn("metrics-compression  gzip", shown)
+        self.assertIn("traces-ca-file", shown)
+        self.settings.set_url("traces", "https://one.example/v1/traces")
+        backend = self.settings.backend("traces")
+        self.assertEqual((backend.encoding, backend.ca_file), ("protobuf", os.path.abspath(ca)))
+        self.assertEqual(_cli(self.home, "unset", "traces-encoding")[0], 0)
+        self.assertEqual(self.settings.encoding("traces"), "json")
+        link = folder / "ca-link.pem"
+        link.symlink_to(ca.name)
+        self.settings.set_ca_file("traces", str(link))
+        saved = self.settings.ca_file("traces")
+        self.assertEqual(saved, os.path.abspath(link))
+        self.assertTrue(Path(saved).is_symlink())
+        key = folder / "with-key.pem"
+        key.write_text(ca.read_text() + "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n")
+        code, output = _cli(self.home, "set", "traces-ca-file", str(key))
+        self.assertEqual(code, 1)
+        self.assertIn("private key", output)
+
+
+class Sending(SyncCase):
+    def test_protobuf_and_gzip_reach_the_backend(self):
+        traces = Backend(f"{self.backend.url}/v1/traces", encoding="protobuf", compression="gzip")
+        metrics = Backend(f"{self.backend.url}/v1/metrics", encoding="protobuf", compression="gzip")
+        self.install()
+        from stintd.claude_transcript import Claude
+        from stintd.sync import sync
+        sync([Claude(self.config)], traces, metrics, self.state, lambda: self.now)
+        self.assertTrue(self.backend.spans())
+        self.assertTrue(self.backend.metrics)
+        request = self.backend.requests[0]
+        self.assertEqual(request["encoding"], "gzip")
+        self.assertIn("protobuf", request["type"])
+        self.assertEqual(gzip.compress(gzip.decompress(request["body"]), compresslevel=6, mtime=0), request["body"])
+
+    def test_custom_headers_are_sent_and_stintd_headers_win(self):
+        seen = []
+        handler = self.backend.server.RequestHandlerClass
+        original = handler.do_POST
+
+        def capture(request):
+            seen.append({k.lower(): v for k, v in request.headers.items()})
+            original(request)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-scope-orgid", "team-a"),))
+        with mock.patch.object(handler, "do_POST", capture):
+            sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertEqual(seen[0]["x-scope-orgid"], "team-a")
+        self.assertEqual(seen[0]["content-type"], "application/json")
+
+    def test_gzip_is_repeatable_and_probes_match(self):
+        body = b'{"resourceSpans":[]}'
+        backend = Backend(f"{self.backend.url}/v1/traces", compression="gzip")
+        sender.post(backend, body)
+        sender.post(backend, body)
+        first, second = self.backend.requests
+        self.assertEqual(first["body"], second["body"])
+        self.assertEqual(first["body"], gzip.compress(body, compresslevel=6, mtime=0))
+
+    def test_protobuf_reply_that_looks_like_a_page(self):
+        handler = self.backend.server.RequestHandlerClass
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            # Field 1, length 0x3C would be odd; 0A 3C is field 1, then '<'.
+            answer = b"\x0a\x3c" + b"x" * 0x3C
+            request.send_response(200)
+            request.send_header("Content-Type", "application/x-protobuf")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        with mock.patch.object(handler, "do_POST", reply):
+            self.assertIsNone(sender.post(Backend(f"{self.backend.url}/v1/traces", encoding="protobuf"),
+                                          b'{"resourceSpans":[]}'))
+
+    def test_protobuf_error_and_zero_count_warning(self):
+        handler = self.backend.server.RequestHandlerClass
+
+        def error(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            message = b"no org id"
+            answer = b"\x12" + bytes([len(message)]) + message
+            request.send_response(401)
+            request.send_header("Content-Type", "application/x-protobuf")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        with mock.patch.object(handler, "do_POST", error):
+            with self.assertRaises(sender.Unavailable) as raised:
+                sender.post(Backend(f"{self.backend.url}/v1/traces", encoding="protobuf"), b'{"resourceSpans":[]}')
+        self.assertIn("no org id", str(raised.exception))
+
+        def warning(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            # partial_success { rejected = 0, message = "slow down" }
+            message = b"slow down"
+            inner = b"\x12" + bytes([len(message)]) + message
+            answer = b"\x0a" + bytes([len(inner)]) + inner
+            request.send_response(200)
+            request.send_header("Content-Type", "application/x-protobuf")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        with mock.patch.object(handler, "do_POST", warning):
+            self.assertEqual(sender.post(Backend(f"{self.backend.url}/v1/traces", encoding="protobuf"),
+                                         b'{"resourceSpans":[]}'), "slow down")
+
+    def test_secrets_are_redacted_from_server_text(self):
+        self.backend.answers = [401]
+        self.backend.reason = b"bad token made-up-secret-value"
+        backend = Backend(f"{self.backend.url}/v1/traces", authorization="Bearer made-up-secret-value")
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn("made-up-secret-value", str(raised.exception))
+        self.assertIn("[redacted]", str(raised.exception))
+
+    def test_partial_success_warnings_are_redacted(self):
+        handler = self.backend.server.RequestHandlerClass
+        secret = "made-up-header-secret"
+
+        def json_warning(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = json.dumps({"partialSuccess": {"rejectedSpans": 1, "errorMessage": f"bad {secret}"}}).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-custom", secret),), secrets=(secret,))
+        with mock.patch.object(handler, "do_POST", json_warning):
+            warning = sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn(secret, warning)
+        self.assertIn("[redacted]", warning)
+
+        def proto_warning(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            message = f"bad {secret}".encode()
+            inner = b"\x08\x01\x12" + bytes([len(message)]) + message
+            answer = b"\x0a" + bytes([len(inner)]) + inner
+            request.send_response(200)
+            request.send_header("Content-Type", "application/x-protobuf")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", encoding="protobuf",
+                          headers=(("x-custom", secret),), secrets=(secret,))
+        with mock.patch.object(handler, "do_POST", proto_warning):
+            warning = sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn(secret, warning)
+        self.assertIn("[redacted]", warning)
+
+    def test_long_partial_success_warning_is_cut(self):
+        handler = self.backend.server.RequestHandlerClass
+
+        def warning(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = json.dumps({"partialSuccess": {"errorMessage": "w" * 500}}).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        with mock.patch.object(handler, "do_POST", warning):
+            text = sender.post(Backend(f"{self.backend.url}/v1/traces"), b'{"resourceSpans":[]}')
+        self.assertEqual(text, "w" * 200)
+
+    def test_short_secret_hides_server_text(self):
+        self.backend.answers = [401]
+        self.backend.reason = b"bad abc"
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-ok", "abc"),), secrets=("abc",))
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn("abc", str(raised.exception))
+        self.assertNotIn("bad", str(raised.exception))
+
+    def test_basic_token_echo_is_redacted(self):
+        authorization = basic("synthetic", "fake-password")
+        token = authorization.split(" ", 1)[1]
+        self.backend.answers = [401]
+        self.backend.reason = f"invalid credentials {token}".encode()
+        backend = Backend(f"{self.backend.url}/v1/traces", authorization=authorization)
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn(token, str(raised.exception))
+        self.assertNotIn("fake-password", str(raised.exception))
+        self.assertIn("[redacted]", str(raised.exception))
+
+    def test_long_secret_echo_is_redacted(self):
+        secret = "K" * 5000
+        handler = self.backend.server.RequestHandlerClass
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = b"bad key " + secret.encode()
+            request.send_response(401)
+            request.send_header("Content-Type", "text/plain")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-key", secret),), secrets=(secret,))
+        with mock.patch.object(handler, "do_POST", reply):
+            with self.assertRaises(sender.Unavailable) as raised:
+                sender.post(backend, b'{"resourceSpans":[]}')
+        text = str(raised.exception)
+        self.assertNotIn(secret[:40], text)
+        self.assertIn("[redacted]", text)
+
+    def test_status_line_secret_is_redacted(self):
+        handler = self.backend.server.RequestHandlerClass
+        secret = "synthetic-secret"
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            request.send_response(401, f"bad {secret}")
+            request.send_header("Content-Length", "0")
+            request.end_headers()
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-key", secret),), secrets=(secret,))
+        with mock.patch.object(handler, "do_POST", reply):
+            with self.assertRaises(sender.Unavailable) as raised:
+                sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertIn("[redacted]", str(raised.exception))
+
+    def test_json_escaped_secret_is_redacted(self):
+        secret = 'syn"thetic\\secret'
+        handler = self.backend.server.RequestHandlerClass
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = json.dumps({"m": f"bad {secret}"}).encode()
+            request.send_response(401)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-key", secret),), secrets=(secret,))
+        with mock.patch.object(handler, "do_POST", reply):
+            with self.assertRaises(sender.Unavailable) as raised:
+                sender.post(backend, b'{"resourceSpans":[]}')
+        text = str(raised.exception)
+        self.assertNotIn(secret, text)
+        self.assertNotIn(json.dumps(secret)[1:-1], text)
+        self.assertIn("[redacted]", text)
+
+    def test_short_public_header_keeps_rejection_count(self):
+        handler = self.backend.server.RequestHandlerClass
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = json.dumps({"partialSuccess": {"rejectedSpans": 5, "errorMessage": "too old"}}).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-scope-orgid", "1"),))
+        with mock.patch.object(handler, "do_POST", reply):
+            self.assertEqual(sender.post(backend, b'{"resourceSpans":[]}'), "5 rejected: too old")
+
+    def test_short_secret_keeps_rejection_count(self):
+        handler = self.backend.server.RequestHandlerClass
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = json.dumps({"partialSuccess": {"rejectedSpans": 5, "errorMessage": "too old"}}).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-ok", "abc"),), secrets=("abc",))
+        with mock.patch.object(handler, "do_POST", reply):
+            self.assertEqual(sender.post(backend, b'{"resourceSpans":[]}'), "5 rejected")
+
+    def test_damaged_header_is_not_repeated(self):
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-ok", "bad\nvalue"),), secrets=("bad\nvalue",))
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertNotIn("bad", str(raised.exception))
+
+    def test_413_splits_json_under_protobuf(self):
+        self.install()
+        saved = store.Store(self.state / "state.db", "host", self.now)
+        self.addCleanup(saved.close)
+        from stintd.claude_transcript import Claude
+        events = []
+        for path in (self.config / "projects" / "demo").rglob("*.jsonl"):
+            events.extend(Claude(self.config).read(path).events())
+        saved.record([("f", (1, 1), events[:4])], self.now)
+        self.backend.answers = [413]
+        backend = Backend(f"{self.backend.url}/v1/traces", encoding="protobuf")
+        sender.send_traces(saved, backend, lambda: self.now)
+        self.assertGreaterEqual(len(self.backend.traces), 1)
+        self.assertEqual(saved.waiting_spans(), 0)
+
+    def test_changing_path_or_encoding_resets_acceptance(self):
+        self.sync(metrics=False)
+        saved = store.Store(self.state / "state.db", "host", self.now)
+        self.addCleanup(saved.close)
+        body = b'{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"made-up"}]}]}]}'
+        saved.db.execute("INSERT INTO outbox (body, spans) VALUES (?, 1)", (body,))
+        self.backend.answers = [400]
+        other = Backend(f"{self.backend.url}/v1/other")
+        problems = sender.send_traces(saved, other, lambda: self.now)
+        self.assertEqual(saved.waiting_spans(), 1)
+        self.assertIn("will retry", problems[0])
+
+    def test_stricter_content_applies_before_protobuf(self):
+        self.settings_dir = self.state / "cfg"
+        saved = store.Store(self.state / "state.db", "host", self.now)
+        self.addCleanup(saved.close)
+        from stintd.events import Turn
+        turn = Turn("claude", "s1", "t1", "human", 1, 2, "completed", title="Secret title", prompt="Secret prompt")
+        saved.record([("f", (1, 1), [turn])], AFTER, content="full")
+        saved.limit_content("metadata_only")
+        backend = Backend(f"{self.backend.url}/v1/traces", encoding="protobuf")
+        sender.send_traces(saved, backend, lambda: AFTER)
+        sent = json.dumps(self.backend.traces)
+        self.assertNotIn("Secret title", sent)
+        self.assertNotIn("Secret prompt", sent)
+
+
+class DoctorHints(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.settings = Settings(self.state / "settings")
+        self.settings.set_url("traces", f"{self.backend.url}/v1/traces")
+
+    def examine(self):
+        checks = doctor.examine([], self.settings, self.state, False, self.now)
+        return {c.name: c for c in checks}["traces"]
+
+    def test_other_encoding_hint(self):
+        handler = self.backend.server.RequestHandlerClass
+        original = handler.do_POST
+
+        def only_protobuf(request):
+            if "protobuf" not in request.headers.get("Content-Type", ""):
+                request.rfile.read(int(request.headers.get("Content-Length") or 0))
+                request.send_response(415)
+                request.send_header("Content-Length", "0")
+                request.end_headers()
+                return
+            original(request)
+
+        with mock.patch.object(handler, "do_POST", only_protobuf):
+            found = self.examine()
+        self.assertEqual(found.status, "fail")
+        self.assertIn("traces-encoding protobuf", found.hint)
+        self.assertEqual(self.settings.encoding("traces"), "json")
+
+    def test_hints_for_common_answers(self):
+        cases = [
+            (400, b"unsupported path requested", "VictoriaTraces"),
+            (401, b"no org id", "x-scope-orgid"),
+            (401, b"missing x-honeycomb-dataset", "x-honeycomb-dataset"),
+        ]
+        for status, reason, hint in cases:
+            with self.subTest(reason=reason):
+                self.backend.answers = [status] * 4
+                self.backend.reason = reason
+                found = self.examine()
+                self.assertIn(hint, found.hint or found.message)
+
+    def test_hosted_hints_use_domain_suffix(self):
+        error = sender.Unavailable("HTTP 401", 401)
+        self.assertIn("x-honeycomb-team", doctor.advice("traces", error, "https://api.honeycomb.io/v1/traces"))
+        self.assertNotIn("honeycomb", doctor.advice("traces", error, "https://honeycomb.io.example/v1/traces") or "")
+        self.assertIn("signoz-ingestion-key", doctor.advice("traces", error, "https://ingest.eu.signoz.cloud/v1/traces"))
+        self.assertIn("INSTANCE_ID", doctor.advice("metrics", error, "https://otlp-gateway-prod.grafana.net/otlp/v1/metrics"))
+        missing = sender.Unavailable("HTTP 404", 404)
+        self.assertIn("/otlp/v1/traces", doctor.advice("traces", missing, "https://otlp-gateway-prod.grafana.net/otlp/v1/traces"))
+        self.assertIn("Jaeger", doctor.advice("metrics", missing, "http://localhost:4318/v1/metrics"))
+
+    def test_http_error_is_not_given_tls_advice(self):
+        error = sender.Unavailable("HTTP 429 API key usage limit exceeded", 429)
+        hint = doctor.advice("traces", error, "https://tempo.example/v1/traces")
+        self.assertIn("limiting", hint)
+        self.assertNotIn("CA certificate", hint or "")
+
+    def test_short_public_header_keeps_encoding_hint(self):
+        self.settings.set_header("traces", "x-scope-orgid", "1", public=True)
+        handler = self.backend.server.RequestHandlerClass
+
+        def refuse_json(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            answer = b"json encoding isn't supported"
+            request.send_response(415)
+            request.send_header("Content-Type", "text/plain")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        with mock.patch.object(handler, "do_POST", refuse_json):
+            found = self.examine()
+        self.assertIn("protobuf", found.hint or found.message)
+
+    def test_tls_hints_come_before_is_it_running(self):
+        error = sender.Unavailable("certificate verify failed: unable to get local issuer certificate")
+        self.assertIn("ca-file", doctor.advice("traces", error, "https://tempo.example/v1/traces"))
+        mismatch = sender.Unavailable("certificate verify failed: Hostname mismatch")
+        self.assertIn("another name", doctor.advice("traces", mismatch, "https://tempo.example/v1/traces"))
+        strict = sender.Unavailable("certificate verify failed: Missing Authority Key Identifier")
+        self.assertIn("Reissue", doctor.advice("traces", strict, "https://tempo.example/v1/traces"))
+
+    def test_http_ca_file_is_reported_unused(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        self.settings.set_ca_file("traces", str(_write_ca(folder)))
+        found = self.examine()
+        self.assertEqual(found.status, "warn")
+        self.assertIn("unused", found.hint)
+
+    def test_probe_does_not_change_settings_or_store_activity(self):
+        before = (self.settings.directory / "config.json").read_text()
+        self.examine()
+        self.assertEqual((self.settings.directory / "config.json").read_text(), before)
+        self.assertFalse((self.state / "state.db").exists())
+
+
+class CustomCA(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.ca, self.cert, self.key = _write_server(self.folder, "localhost")
+        self.other_ca, _, _ = _write_server(self.folder / "other", "localhost")
+        self.seen = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                outer.seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self.cert, self.key)
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"https://localhost:{self.server.server_port}/v1/traces"
+
+    def test_trusted_untrusted_wrong_name_missing_and_renewed(self):
+        trusted = Backend(self.url, ca_file=str(self.ca))
+        self.assertIsNone(sender.post(trusted, b'{"resourceSpans":[]}'))
+        with self.assertRaises(sender.Unavailable):
+            sender.post(Backend(self.url, ca_file=str(self.other_ca)), b'{"resourceSpans":[]}')
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(Backend(self.url.replace("localhost", "127.0.0.1"), ca_file=str(self.ca)),
+                        b'{"resourceSpans":[]}')
+        self.assertTrue(raised.exception)
+        with self.assertRaises(sender.Unavailable):
+            sender.post(Backend(self.url, ca_file=str(self.folder / "missing.pem")), b'{"resourceSpans":[]}')
+        # A renewed CA written to the same path is loaded on the next request.
+        renewed, cert, key = _write_server(self.folder / "renewed", "localhost")
+        self.ca.write_bytes(renewed.read_bytes())
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        renewed_server = ThreadingHTTPServer(("127.0.0.1", 0), self.server.RequestHandlerClass)
+        renewed_server.socket = context.wrap_socket(renewed_server.socket, server_side=True)
+        threading.Thread(target=renewed_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(renewed_server.server_close)
+        self.addCleanup(renewed_server.shutdown)
+        url = f"https://localhost:{renewed_server.server_port}/v1/traces"
+        self.assertIsNone(sender.post(Backend(url, ca_file=str(self.ca)), b'{"resourceSpans":[]}'))
+
+
+class Masking(unittest.TestCase):
+    def test_honeycomb_and_signoz_headers_are_masked(self):
+        self.assertEqual(mask.mask("x-honeycomb-team: made-up-key-value"), "x-honeycomb-team: [REDACTED]")
+        self.assertEqual(mask.mask("signoz-ingestion-key: made-up-key-value"), "signoz-ingestion-key: [REDACTED]")
+        cleaned = json.loads(mask.prepare_data('{"x-honeycomb-team": "made-up-key-value"}'))
+        self.assertEqual(cleaned["x-honeycomb-team"], "[REDACTED]")
+
+
+def _write_ca(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    key, cert = folder / "ca.key", folder / "ca.pem"
+    subprocess.check_call([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", str(key), "-out", str(cert),
+        "-days", "1", "-nodes", "-subj", "/CN=stintd-test-ca",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext", "subjectKeyIdentifier=hash",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert
+
+
+def _write_server(folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    ca = _write_ca(folder)
+    key, csr, cert = folder / "server.key", folder / "server.csr", folder / "server.pem"
+    subprocess.check_call([
+        "openssl", "req", "-newkey", "rsa:2048", "-keyout", str(key), "-out", str(csr),
+        "-nodes", "-subj", f"/CN={name}",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ext = folder / "ext.cnf"
+    ext.write_text(
+        "basicConstraints=CA:FALSE\n"
+        "keyUsage=digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        f"subjectAltName=DNS:{name}\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
+    )
+    subprocess.check_call([
+        "openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(folder / "ca.key"),
+        "-CAcreateserial", "-out", str(cert), "-days", "1", "-extfile", str(ext),
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return ca, cert, key

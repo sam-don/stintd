@@ -5,14 +5,15 @@ import json
 import os
 import re
 import socket
+import ssl
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
-from stintd.mask import mask
-from stintd.sender import check_url
+from stintd.mask import _SECRET_FIELD, mask
+from stintd.sender import authorization_secrets, check_url
 
 SIGNALS = ("traces", "metrics")
 SETTINGS = "config.json"
@@ -24,6 +25,8 @@ SOURCE_IDS = (
 SOURCE_KEYS = {"enabled", "directories"}
 KNOWN_TOP = {
     "content", "host_name", "metrics_url", "resource_attributes", "sources", "traces_url",
+    *(f"{signal}_{option}" for signal in SIGNALS
+      for option in ("encoding", "compression", "ca_file", "headers")),
 }
 ATTRIBUTE_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
 PROTECTED_KEYS = {
@@ -31,6 +34,18 @@ PROTECTED_KEYS = {
 }
 PROTECTED_PREFIXES = ("service.", "stintd.", "gen_ai.", "telemetry.")
 MAX_ATTRIBUTES = 16
+ENCODINGS = ("json", "protobuf")
+COMPRESSIONS = ("none", "gzip")
+# HTTP token characters, RFC 9110.
+_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}")
+_RESERVED = {
+    "authorization", "host", "content-type", "content-encoding", "content-length",
+    "transfer-encoding", "accept", "accept-encoding", "connection", "keep-alive",
+    "te", "trailer", "upgrade", "expect", "user-agent",
+}
+_NEVER_PUBLIC = {"cookie", "x-honeycomb-team", "signoz-ingestion-key"}
+MAX_HEADERS = 32
+MAX_HEADER_VALUE = 8192
 
 
 def settings_dir(environ=os.environ):
@@ -42,6 +57,11 @@ class Backend:
     url: str
     # The whole Authorization header. Left out of repr so it cannot reach a log.
     authorization: str | None = field(default=None, repr=False)
+    headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    secrets: tuple[str, ...] = field(default=(), repr=False)
+    encoding: str = "json"
+    compression: str = "none"
+    ca_file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +103,56 @@ def check_content(mode):
     if not isinstance(mode, str) or mode not in CONTENT_MODES:
         raise ValueError(f"content must be one of {', '.join(CONTENT_MODES)}")
     return mode
+
+
+def check_encoding(value):
+    if value not in ENCODINGS:
+        raise ValueError(f"encoding must be one of {', '.join(ENCODINGS)}")
+    return value
+
+
+def check_compression(value):
+    if value not in COMPRESSIONS:
+        raise ValueError(f"compression must be one of {', '.join(COMPRESSIONS)}")
+    return value
+
+
+def check_header_name(name):
+    if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+        raise ValueError("a header name must be 1 to 128 HTTP token characters")
+    lowered = name.lower()
+    if lowered in _RESERVED or lowered.startswith("proxy-"):
+        raise ValueError(f"{lowered} cannot be set as a custom header")
+    return lowered
+
+
+def check_header_value(name, value):
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_HEADER_VALUE:
+        raise ValueError(f"{name} must be 1 to {MAX_HEADER_VALUE} characters")
+    if value != value.strip() or not value.isascii() or not value.isprintable():
+        raise ValueError(f"{name} must be plain text on one line, without outer spaces")
+    return value
+
+
+def never_public(name):
+    lowered = name.lower()
+    return lowered in _NEVER_PUBLIC or _SECRET_FIELD.fullmatch(lowered) is not None
+
+
+def check_ca_file(path):
+    """Refuse a missing file, a private key, or certificates that cannot be loaded."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise ValueError(f"cannot read the CA file: {error.strerror}") from None
+    if "PRIVATE KEY" in text:
+        raise ValueError("the CA file must not contain a private key")
+    try:
+        ssl.create_default_context(cafile=str(path))
+    except (OSError, ssl.SSLError):
+        raise ValueError("the CA file does not hold usable certificates") from None
+    return str(path)
 
 
 def basic(user, password):
@@ -237,6 +307,34 @@ def default_host():
     return socket.gethostname()
 
 
+def _backend(config, saved, signal, url):
+    """The backend for one signal, from already-loaded settings and its saved credentials."""
+    check_signal(signal, url)
+    encoding = "json" if config.get(f"{signal}_encoding") is None else check_encoding(config.get(f"{signal}_encoding"))
+    compression = "none" if config.get(f"{signal}_compression") is None else check_compression(config.get(f"{signal}_compression"))
+    ca_file = config.get(f"{signal}_ca_file")
+    if ca_file is not None and (not isinstance(ca_file, str) or not ca_file):
+        raise ValueError(f"{signal}_ca_file must be a path")
+    here = server(url)
+    public_server, public = _public_block(config.get(f"{signal}_headers"), signal)
+    if public_server != here:
+        public = {}
+    authorization, secret = None, {}
+    secrets = []
+    # Never give one server's password or headers to another.
+    if isinstance(saved, dict) and saved.get("server") == here:
+        if saved.get("authorization") is not None:
+            authorization = _check_authorization(saved.get("authorization"), signal)
+            secrets.extend(authorization_secrets(authorization))
+        secret = _secret_headers(saved, signal)
+        secrets.extend(secret.values())
+    merged = {**public, **secret}
+    if len(merged) > MAX_HEADERS:
+        raise ValueError(f"at most {MAX_HEADERS} headers can be set for one signal")
+    headers = tuple(sorted(merged.items()))
+    return Backend(url, authorization, headers, tuple(secrets), encoding, compression, ca_file)
+
+
 def parse_config(data, credentials, prices, price_warnings=()):
     """Validate already-loaded files and return one Config."""
     warnings = []
@@ -269,15 +367,78 @@ def parse_config(data, credentials, prices, price_warnings=()):
         if not isinstance(url, str):
             raise ValueError(f"{signal}_url must be text")
         url = check_signal(signal, check_url(url))
-        saved = credentials.get(signal)
-        authorization = None
-        if isinstance(saved, dict) and saved.get("server") == server(url):
-            authorization = saved.get("authorization")
-        backends[signal] = Backend(url, authorization)
+        backends[signal] = _backend(data, credentials.get(signal), signal, url)
     return Config(
         backends, content, host, attributes, sources, unknown_sources, prices,
         tuple(price_warnings), tuple(warnings), data,
     )
+def _headers_map(raw, where):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be an object")
+    found = {}
+    for name, value in raw.items():
+        checked = check_header_name(name)
+        found[checked] = check_header_value(checked, value)
+    if len(found) > MAX_HEADERS:
+        raise ValueError(f"at most {MAX_HEADERS} headers can be set for one signal")
+    return found
+
+
+def _public_block(raw, signal):
+    if raw is None:
+        return None, {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{signal}_headers must be an object")
+    server_id = raw.get("server")
+    if server_id is not None and not isinstance(server_id, str):
+        raise ValueError(f"{signal}_headers.server must be text")
+    values = _headers_map(raw.get("values"), f"{signal}_headers")
+    for name in values:
+        if never_public(name):
+            raise ValueError(f"{name} cannot be a public header")
+    return server_id, values
+
+
+def _secret_headers(saved, signal):
+    if not isinstance(saved, dict):
+        return {}
+    return _headers_map(saved.get("headers"), f"{signal} headers")
+
+
+def _check_authorization(authorization, signal):
+    if not isinstance(authorization, str) or not authorization.isascii() or not authorization.isprintable():
+        raise ValueError(f"the saved {signal} password is not valid")
+    return authorization
+
+
+def _forgotten(saved, public=False):
+    bits = []
+    if isinstance(saved, dict) and saved.get("authorization"):
+        bits.append("password")
+    if isinstance(saved, dict) and saved.get("headers"):
+        bits.append("headers")
+    if public:
+        bits.append("public headers")
+    if not bits:
+        return None
+    return f"Forgot the saved {' and '.join(bits)} for another server."
+
+
+def _entry(data, signal, here):
+    saved = data.get(signal)
+    if isinstance(saved, dict) and saved.get("server") == here:
+        return dict(saved), None
+    return {"server": here}, _forgotten(saved) if saved else None
+
+
+def _clean_entry(entry):
+    if not entry.get("authorization"):
+        entry.pop("authorization", None)
+    if not entry.get("headers"):
+        entry.pop("headers", None)
+    return entry
 
 
 class Settings:
@@ -461,28 +622,170 @@ class Settings:
             raise ValueError(f"unknown source {source_id}")
         sources.pop(source_id, None)
         self._save_sources(data, sources)
+    def encoding(self, signal):
+        value = _load(self.directory / SETTINGS).get(f"{signal}_encoding")
+        return "json" if value is None else check_encoding(value)
+
+    def set_encoding(self, signal, value):
+        data = _load(self.directory / SETTINGS)
+        data.pop(f"{signal}_encoding", None)
+        if value is not None:
+            data[f"{signal}_encoding"] = check_encoding(value)
+        _save(self.directory / SETTINGS, data)
+
+    def compression(self, signal):
+        value = _load(self.directory / SETTINGS).get(f"{signal}_compression")
+        return "none" if value is None else check_compression(value)
+
+    def set_compression(self, signal, value):
+        data = _load(self.directory / SETTINGS)
+        data.pop(f"{signal}_compression", None)
+        if value is not None:
+            data[f"{signal}_compression"] = check_compression(value)
+        _save(self.directory / SETTINGS, data)
+
+    def ca_file(self, signal):
+        value = _load(self.directory / SETTINGS).get(f"{signal}_ca_file")
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{signal}_ca_file must be a path")
+        return value
+
+    def set_ca_file(self, signal, path):
+        data = _load(self.directory / SETTINGS)
+        data.pop(f"{signal}_ca_file", None)
+        if path is not None:
+            saved = os.path.abspath(Path(path).expanduser())
+            data[f"{signal}_ca_file"] = check_ca_file(saved)
+        _save(self.directory / SETTINGS, data)
+
+    def listed_headers(self, signal):
+        """Return (name, public value or None, secret, stale) for display."""
+        config = _load(self.directory / SETTINGS)
+        url = config.get(f"{signal}_url")
+        here = server(url) if isinstance(url, str) else None
+        public_server, public = _public_block(config.get(f"{signal}_headers"), signal)
+        saved = _load(self.directory / CREDENTIALS).get(signal)
+        secret_server = saved.get("server") if isinstance(saved, dict) else None
+        secret = _secret_headers(saved, signal) if isinstance(saved, dict) else {}
+        names = sorted(set(public) | set(secret))
+        listed = []
+        for name in names:
+            stale_secret = name in secret and secret_server != here
+            stale_public = name in public and public_server != here
+            if name in secret and not stale_secret:
+                listed.append((name, None, True, False))
+            elif name in public and not stale_public:
+                listed.append((name, public[name], False, False))
+            else:
+                listed.append((name, None, name in secret, True))
+        return listed
+
+    def set_header(self, signal, name, value, public=False):
+        """Save a header for the configured server. Return a warning, or None."""
+        name = check_header_name(name)
+        value = check_header_value(name, value)
+        if public and never_public(name):
+            raise ValueError(f"{name} cannot be a public header")
+        url = self.url(signal)
+        if url is None:
+            raise ValueError(f"set {signal}-url first")
+        here = server(url)
+        config = _load(self.directory / SETTINGS)
+        credentials = _load(self.directory / CREDENTIALS)
+        public_server, public_values = _public_block(config.get(f"{signal}_headers"), signal)
+        dropped_public = bool(public_values) and public_server != here
+        if public_server != here:
+            public_values = {}
+        entry, warning = _entry(credentials, signal, here)
+        if dropped_public:
+            saved = credentials.get(signal)
+            stale = saved if isinstance(saved, dict) and saved.get("server") != here else None
+            warning = _forgotten(stale, public=True)
+        secret_values = _secret_headers(entry, signal) if entry.get("server") == here else {}
+        combined = {**public_values, **secret_values, name: value}
+        if len(combined) > MAX_HEADERS:
+            raise ValueError(f"at most {MAX_HEADERS} headers can be set for one signal")
+        if public:
+            public_values[name] = value
+            secret_values.pop(name, None)
+            config[f"{signal}_headers"] = {"server": here, "values": public_values}
+            # Write the new location first, then drop the old copy.
+            _save(self.directory / SETTINGS, config)
+            entry["headers"] = secret_values
+            credentials[signal] = _clean_entry(entry)
+            if set(credentials[signal]) <= {"server"}:
+                credentials.pop(signal, None)
+            _save(self.directory / CREDENTIALS, credentials)
+        else:
+            secret_values[name] = value
+            public_values.pop(name, None)
+            entry["headers"] = secret_values
+            credentials[signal] = _clean_entry(entry)
+            _save(self.directory / CREDENTIALS, credentials)
+            if public_values:
+                config[f"{signal}_headers"] = {"server": here, "values": public_values}
+            else:
+                config.pop(f"{signal}_headers", None)
+            _save(self.directory / SETTINGS, config)
+        return warning
+
+    def unset_header(self, signal, name):
+        name = check_header_name(name)
+        config = _load(self.directory / SETTINGS)
+        credentials = _load(self.directory / CREDENTIALS)
+        public_server, public_values = _public_block(config.get(f"{signal}_headers"), signal)
+        public_values.pop(name, None)
+        if public_values:
+            config[f"{signal}_headers"] = {"server": public_server, "values": public_values}
+        else:
+            config.pop(f"{signal}_headers", None)
+        saved = credentials.get(signal)
+        if isinstance(saved, dict):
+            headers = _secret_headers(saved, signal)
+            headers.pop(name, None)
+            saved = dict(saved)
+            saved["headers"] = headers
+            credentials[signal] = _clean_entry(saved)
+            if set(credentials[signal]) <= {"server"}:
+                credentials.pop(signal, None)
+        _save(self.directory / SETTINGS, config)
+        _save(self.directory / CREDENTIALS, credentials)
 
     def set_authorization(self, signal, authorization):
         """Save a password for the server now configured, or forget it with None."""
         data = _load(self.directory / CREDENTIALS)
-        data.pop(signal, None)
-        if authorization is not None:
-            url = self.url(signal)
-            if url is None:
-                raise ValueError(f"set {signal}-url first")
-            if not authorization.isascii() or not authorization.isprintable():
-                raise ValueError("a password or token must be plain text on one line")
-            data[signal] = {"server": server(url), "authorization": authorization}
+        if authorization is None:
+            saved = data.get(signal)
+            if isinstance(saved, dict):
+                saved = dict(saved)
+                saved.pop("authorization", None)
+                saved = _clean_entry(saved)
+                if set(saved) <= {"server"}:
+                    data.pop(signal, None)
+                else:
+                    data[signal] = saved
+            _save(self.directory / CREDENTIALS, data)
+            return None
+        url = self.url(signal)
+        if url is None:
+            raise ValueError(f"set {signal}-url first")
+        if not authorization.isascii() or not authorization.isprintable():
+            raise ValueError("a password or token must be plain text on one line")
+        entry, warning = _entry(data, signal, server(url))
+        if entry.get("headers"):
+            entry["headers"] = _secret_headers(entry, signal)
+        entry["authorization"] = authorization
+        data[signal] = entry
         _save(self.directory / CREDENTIALS, data)
+        return warning
 
     def backend(self, signal, url=None):
         """The backend to use, or None. `url` overrides the saved address."""
         url = url or self.url(signal)
         if url is None:
             return None
-        check_signal(signal, url)
+        config = _load(self.directory / SETTINGS)
         saved = _load(self.directory / CREDENTIALS).get(signal)
-        # Never give one server's password to another.
-        if isinstance(saved, dict) and saved.get("server") == server(url):
-            return Backend(url, saved.get("authorization"))
-        return Backend(url)
+        return _backend(config, saved, signal, url)

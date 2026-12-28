@@ -5,11 +5,11 @@ import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
 from stintd.events import DEFAULT_CONTENT
-from stintd.sender import Refused, Unavailable, post
+from stintd.sender import Refused, Unavailable, post, traces_key
 from stintd.settings import SIGNALS, SOURCE_IDS
 from stintd.sources import folder_problem, open_sources
 from stintd.store import SCHEMA_VERSION
@@ -140,16 +140,76 @@ def check_state(state):
     return Check("service", "saved", "ok", message)
 
 
-def advice(signal, error):
-    if error.status in (401, 403):
-        return f"Save a token or password with `stintd config login {signal}`."
-    if error.status in (404, 405):
-        return f"The server is there, but not at this path. {PATHS[signal]}"
-    if error.status and 300 <= error.status < 400:
+def _host(url, domain):
+    host = (urlsplit(url).hostname or "").lower()
+    return host == domain or host.endswith("." + domain)
+
+
+def _tls_hint(signal, error):
+    text = str(error).lower()
+    if "certificate required" in text or "certificate_required" in text:
+        return "This server wants a client certificate. stintd cannot send one; put a Collector in between."
+    if "hostname mismatch" in text or "ip address mismatch" in text or "doesn't match" in text:
+        return "The certificate is for another name. Use a name in the certificate, or reissue it."
+    if "authority key identifier" in text or "key usage" in text or "missing aki" in text:
+        return "Reissue the CA certificate. Python 3.13 and later check it more strictly."
+    if any(part in text for part in (
+        "unable to get local issuer", "self signed", "self-signed", "unknown ca",
+        "certificate verify failed",
+    )):
+        return f"The certificate is not trusted. Save the CA with `stintd config set {signal}-ca-file PATH`."
+    return None
+
+
+def advice(signal, error, url="", accepted=False):
+    text = str(error).lower()
+    status = getattr(error, "status", None)
+    tls = _tls_hint(signal, error) if status is None else None
+    if tls:
+        return tls
+    if status in (401, 403):
+        if "no org id" in text or "x-scope-orgid" in text:
+            return f"Save the tenant with `stintd config header set {signal} x-scope-orgid --public TENANT`."
+        if "x-honeycomb-dataset" in text:
+            return f"Classic Honeycomb needs `stintd config header set {signal} x-honeycomb-dataset`."
+        if _host(url, "honeycomb.io"):
+            return f"Save the key with `stintd config header set {signal} x-honeycomb-team`, and check the US or EU address."
+        if _host(url, "signoz.cloud"):
+            return f"Save the key with `stintd config header set {signal} signoz-ingestion-key`, and check the region."
+        if _host(url, "grafana.net"):
+            return f"Run `stintd config login {signal} --user INSTANCE_ID`, and check that the token can write."
+        return (f"Save a token or password with `stintd config login {signal}`, "
+                f"or a header with `stintd config header set {signal} NAME`.")
+    if status in (404, 405):
+        if signal == "metrics" and urlsplit(url).port == 4318:
+            return "Jaeger takes only traces. A Collector needs a metrics pipeline."
+        if _host(url, "grafana.net"):
+            return f"The path must include /otlp/v1/{signal}."
+        extra = {
+            "traces": " Common paths are /v1/traces and /insert/opentelemetry/v1/traces.",
+            "metrics": " Common paths are /v1/metrics, /opentelemetry/v1/metrics and /api/v1/otlp/v1/metrics.",
+        }[signal]
+        return f"The server is there, but not at this path. {PATHS[signal]}{extra}"
+    if status == 413:
+        return "A proxy or the backend refused the size. Lower the request, or raise the limit."
+    if status == 429:
+        return "The backend is limiting requests. stintd will retry."
+    if status and 300 <= status < 400:
         return "It redirects somewhere else. Use the final address."
     if "WRONG_VERSION_NUMBER" in str(error):
         return "This server does not use https. Try http."
-    if error.status is None:
+    if status in (400, 415, 422):
+        if "unsupported path requested" in text:
+            if signal == "metrics":
+                return "VictoriaMetrics expects /opentelemetry/v1/metrics."
+            return "VictoriaTraces expects /insert/opentelemetry/v1/traces."
+        if "json encoding isn't supported" in text or "json encoding is not supported" in text:
+            return f"This backend wants protobuf. Run `stintd config set {signal}-encoding protobuf`."
+        if signal == "traces" and not accepted:
+            return "Traces are kept until a request to this address and format succeeds."
+        if status in (400, 422):
+            return "This can be normal. Check that new data arrives."
+    if status is None:
         return "Is it running, and is the address right?"
     return None
 
@@ -168,17 +228,41 @@ def check_backend(signal, settings, state, now_ns):
     # Only the server and path, because people share this output.
     parts = urlsplit(backend.url)
     address = f"{parts.scheme}://{parts.netloc}{parts.path}"
+    accepted = bool(state and state.get("traces_accepted") == traces_key(backend)) if signal == "traces" else True
+    unused_ca = None
+    if backend.ca_file and parts.scheme == "http":
+        unused_ca = f"{signal}-ca-file is unused with an http address."
+
+    def other_encoding_works():
+        other = "protobuf" if backend.encoding == "json" else "json"
+        try:
+            post(replace(backend, encoding=other), EMPTY[signal])
+        except (Refused, Unavailable, ValueError):
+            return None
+        return other
+
     try:
         post(backend, EMPTY[signal])
     except Unavailable as error:
-        return result("fail", f"{address}: {error}", advice(signal, error))
+        if error.status == 415 and (other := other_encoding_works()):
+            return result("fail", f"{address}: {error}",
+                          f"The other encoding worked. Run `stintd config set {signal}-encoding {other}`.")
+        return result("fail", f"{address}: {error}", advice(signal, error, backend.url, accepted) or unused_ca)
     except Refused as error:
+        hint = None
+        if error.status in (400, 422) and (other := other_encoding_works()):
+            return result("fail", f"{address} answered {error} to an empty request",
+                          f"The other encoding worked. Run `stintd config set {signal}-encoding {other}`.")
+        hint = advice(signal, error, backend.url, accepted)
         # Some servers refuse a request with nothing in it.
         return result("warn", f"{address} answered {error} to an empty request",
-                      "This can be normal. Check that new data arrives.")
+                      hint or unused_ca or "This can be normal. Check that new data arrives.")
     sent = (state or {}).get(f"{signal}_sent_ns")
     extra = f", sending {mode}" if mode != DEFAULT_CONTENT else ""
-    return result("ok", f"{address} works, " + (f"last sent {ago(sent, now_ns)}" if sent else "no send recorded yet") + extra)
+    message = f"{address} works, " + (f"last sent {ago(sent, now_ns)}" if sent else "no send recorded yet") + extra
+    if unused_ca:
+        return result("warn", message, unused_ca)
+    return result("ok", message)
 
 
 def check_settings(settings):

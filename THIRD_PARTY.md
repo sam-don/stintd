@@ -61,3 +61,30 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## opentelemetry-proto
+
+The OTLP protobuf field numbers in `src/stintd/otlp_proto.py` come from
+[opentelemetry-proto](https://github.com/open-telemetry/opentelemetry-proto/tree/ecc4a208ffff407fe3d29740ae7cc7f998e4a9d0)
+at v1.12.0. The optional test job decodes with the `opentelemetry-proto` package
+1.46.2. The daemon does not depend on it. Its licence:
+
+```text
+Apache License
+Version 2.0, January 2004
+http://www.apache.org/licenses/
+
+Copyright 2019 OpenTelemetry Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```

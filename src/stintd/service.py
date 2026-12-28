@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 from stintd import feed, sender
 from stintd.pricing import use as use_prices
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS
@@ -301,7 +303,11 @@ def run(sources, settings, directory):
             for source in service.sources:
                 log(f"{source.name}: {_where(source)}")
             for name, backend in service.backends.items():
-                log(f"{name}: {backend.url if backend else 'no address set, see `stintd config`'}")
+                if backend:
+                    parts = urlsplit(backend.url)
+                    log(f"{name}: {parts.scheme}://{parts.netloc}{parts.path}")
+                else:
+                    log(f"{name}: no address set, see `stintd config`")
             log(f"content: {service.collector.content}")
             while not stopping:
                 service.work()
