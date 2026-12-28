@@ -25,6 +25,8 @@ SOURCE_IDS = (
 SOURCE_KEYS = {"enabled", "directories"}
 KNOWN_TOP = {
     "content", "host_name", "metrics_url", "resource_attributes", "sources", "traces_url",
+    *(f"{signal}_{option}" for signal in SIGNALS
+      for option in ("encoding", "compression", "ca_file", "headers")),
 }
 ATTRIBUTE_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
 PROTECTED_KEYS = {
@@ -305,6 +307,34 @@ def default_host():
     return socket.gethostname()
 
 
+def _backend(config, saved, signal, url):
+    """The backend for one signal, from already-loaded settings and its saved credentials."""
+    check_signal(signal, url)
+    encoding = "json" if config.get(f"{signal}_encoding") is None else check_encoding(config.get(f"{signal}_encoding"))
+    compression = "none" if config.get(f"{signal}_compression") is None else check_compression(config.get(f"{signal}_compression"))
+    ca_file = config.get(f"{signal}_ca_file")
+    if ca_file is not None and (not isinstance(ca_file, str) or not ca_file):
+        raise ValueError(f"{signal}_ca_file must be a path")
+    here = server(url)
+    public_server, public = _public_block(config.get(f"{signal}_headers"), signal)
+    if public_server != here:
+        public = {}
+    authorization, secret = None, {}
+    secrets = []
+    # Never give one server's password or headers to another.
+    if isinstance(saved, dict) and saved.get("server") == here:
+        if saved.get("authorization") is not None:
+            authorization = _check_authorization(saved.get("authorization"), signal)
+            secrets.extend(authorization_secrets(authorization))
+        secret = _secret_headers(saved, signal)
+        secrets.extend(secret.values())
+    merged = {**public, **secret}
+    if len(merged) > MAX_HEADERS:
+        raise ValueError(f"at most {MAX_HEADERS} headers can be set for one signal")
+    headers = tuple(sorted(merged.items()))
+    return Backend(url, authorization, headers, tuple(secrets), encoding, compression, ca_file)
+
+
 def parse_config(data, credentials, prices, price_warnings=()):
     """Validate already-loaded files and return one Config."""
     warnings = []
@@ -337,11 +367,7 @@ def parse_config(data, credentials, prices, price_warnings=()):
         if not isinstance(url, str):
             raise ValueError(f"{signal}_url must be text")
         url = check_signal(signal, check_url(url))
-        saved = credentials.get(signal)
-        authorization = None
-        if isinstance(saved, dict) and saved.get("server") == server(url):
-            authorization = saved.get("authorization")
-        backends[signal] = Backend(url, authorization)
+        backends[signal] = _backend(data, credentials.get(signal), signal, url)
     return Config(
         backends, content, host, attributes, sources, unknown_sources, prices,
         tuple(price_warnings), tuple(warnings), data,
@@ -760,29 +786,6 @@ class Settings:
         url = url or self.url(signal)
         if url is None:
             return None
-        check_signal(signal, url)
         config = _load(self.directory / SETTINGS)
-        encoding = "json" if config.get(f"{signal}_encoding") is None else check_encoding(config.get(f"{signal}_encoding"))
-        compression = "none" if config.get(f"{signal}_compression") is None else check_compression(config.get(f"{signal}_compression"))
-        ca_file = config.get(f"{signal}_ca_file")
-        if ca_file is not None and (not isinstance(ca_file, str) or not ca_file):
-            raise ValueError(f"{signal}_ca_file must be a path")
-        here = server(url)
-        public_server, public = _public_block(config.get(f"{signal}_headers"), signal)
-        if public_server != here:
-            public = {}
         saved = _load(self.directory / CREDENTIALS).get(signal)
-        authorization, secret = None, {}
-        secrets = []
-        # Never give one server's password or headers to another.
-        if isinstance(saved, dict) and saved.get("server") == here:
-            if saved.get("authorization") is not None:
-                authorization = _check_authorization(saved.get("authorization"), signal)
-                secrets.extend(authorization_secrets(authorization))
-            secret = _secret_headers(saved, signal)
-            secrets.extend(secret.values())
-        merged = {**public, **secret}
-        if len(merged) > MAX_HEADERS:
-            raise ValueError(f"at most {MAX_HEADERS} headers can be set for one signal")
-        headers = tuple(sorted(merged.items()))
-        return Backend(url, authorization, headers, tuple(secrets), encoding, compression, ca_file)
+        return _backend(config, saved, signal, url)

@@ -83,6 +83,26 @@ class SettingsLoad(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.settings.load()
 
+    def test_snapshot_backends_carry_otlp_options(self):
+        url = "https://otlp.example.invalid/v1/traces"
+        write_config(self.directory, {
+            "traces_url": url,
+            "traces_encoding": "protobuf",
+            "traces_compression": "gzip",
+            "traces_headers": {"server": settings_mod.server(url), "values": {"x-scope-orgid": "team-a"}},
+        })
+        (self.directory / "credentials.json").write_text(json.dumps({
+            "traces": {"server": settings_mod.server(url), "authorization": "Bearer made-up-token",
+                       "headers": {"x-made-up-key": "made-up-value"}},
+        }), encoding="utf-8")
+        config = self.settings.load()
+        backend = config.backends["traces"]
+        self.assertEqual(backend, self.settings.backend("traces"))
+        self.assertEqual((backend.encoding, backend.compression), ("protobuf", "gzip"))
+        self.assertEqual(backend.headers, (("x-made-up-key", "made-up-value"), ("x-scope-orgid", "team-a")))
+        self.assertIn("made-up-token", backend.secrets)
+        self.assertEqual(config.warnings, ())
+
     def test_deeply_nested_json_is_invalid(self):
         with mock.patch.object(settings_mod.json, "loads", side_effect=RecursionError):
             with self.assertRaises(ValueError) as raised:
