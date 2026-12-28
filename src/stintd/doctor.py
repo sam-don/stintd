@@ -121,10 +121,17 @@ def read_state(directory):
         if version != SCHEMA_VERSION:
             raise ValueError("written by a different version of stintd")
         spans, attempts = db.execute("SELECT coalesce(sum(spans), 0), coalesce(max(attempts), 0) FROM outbox").fetchone()
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        history = None
+        if {"turns", "model_calls", "tool_calls"} <= tables:
+            history = {
+                "turns": db.execute("SELECT count(*) FROM turns").fetchone()[0],
+                "calls": db.execute("SELECT count(*) FROM model_calls").fetchone()[0],
+            }
         return {
             **dict(db.execute("SELECT key, value FROM meta")),
             "events": db.execute("SELECT count(*) FROM seen").fetchone()[0],
-            "waiting": spans, "attempts": attempts,
+            "waiting": spans, "attempts": attempts, "history": history,
         }
 
 
@@ -137,6 +144,11 @@ def check_state(state):
                      "The queue was full, or a backend refused them. The service log says which.")
     if state["attempts"]:
         return Check("service", "saved", "warn", f"{message} after {state['attempts']} failed attempts")
+    if state.get("history") is None or not state.get("history_complete_ns"):
+        history = state.get("history") or {}
+        saved = f"{history.get('turns', 0):,} turns, {history.get('calls', 0):,} calls" if history else "no history tables yet"
+        return Check("service", "saved", "warn", f"{message}; history is still being built ({saved})",
+                     "Leave the service running, or run `stintd sync`, until every session has been read.")
     return Check("service", "saved", "ok", message)
 
 

@@ -93,6 +93,8 @@ class Collector:
                         mine.append((owner, path))
             new += self._collect(group[0], mine, now_ns, problems, send)
         self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS or f[0].keep}
+        if paths is None:
+            self.store.mark_history_complete(now_ns)
         return new, problems
 
     def _collect(self, source, owned, now_ns, problems, send):

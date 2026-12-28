@@ -170,7 +170,7 @@ class Commands(unittest.TestCase):
         code, out, _ = self.run_cli("usage", "--json")
         models = json.loads(out)["agents"]["claude"]
         self.assertEqual(code, 0)
-        self.assertEqual(models["claude-opus-5-6"]["calls"], 6)
+        self.assertEqual(models["claude-opus-5-6"]["calls"], 8)
         self.assertIsNone(models["made-up-model"]["cost_nano_usd"])
         self.assertIn("unknown", self.run_cli("usage")[1])
 

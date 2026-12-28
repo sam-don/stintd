@@ -1,6 +1,7 @@
 """The stintd command."""
 
 import argparse
+import csv
 import getpass
 import json
 import math
@@ -9,11 +10,12 @@ import sqlite3
 import sys
 import time
 from dataclasses import asdict, astuple, replace
+from datetime import datetime
 from pathlib import Path, PurePath
 
 from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
-from stintd import doctor, live, service, systemd
+from stintd import doctor, history, live, service, systemd
 from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
@@ -143,7 +145,10 @@ def show_events(args):
         complete = complete and all_read
         for transcript in transcripts:
             for event in transcript.events():
-                print(to_json(event if args.content else without_content(event)))
+                shown = event if args.content else without_content(event)
+                if not args.content and getattr(shown, "project", None) is not None:
+                    shown = replace(shown, project=None)
+                print(to_json(shown))
     return 0 if complete else 1
 
 
@@ -161,78 +166,243 @@ def usage_by_model(transcripts):
     return dict(sorted(models.items()))
 
 
+def _open_report(args):
+    if getattr(args, "json", False) and getattr(args, "csv", False):
+        raise history.ReportError("use either --json or --csv", 2)
+    span = history.parse_range(getattr(args, "since", None), getattr(args, "until", None))
+    report = history.open_history(configured_sources())
+    for note in report.notes:
+        print(f"stintd: {printable(note)}", file=sys.stderr)
+    return report, span
+
+
+def _price_text(cost, known=None):
+    if cost is None:
+        if known:
+            return f"${known / 1e9:,.2f}+"
+        return "unknown"
+    return f"${cost / 1e9:,.2f}"
+
+
+def _csv_cost(cost):
+    return "" if cost is None else f"{cost / 1e9:.9f}"
+
+
+def _token_text(value):
+    return "unknown" if value is None else f"{value:,}"
+
+
+def _when_text(ms):
+    if not ms:
+        return "-"
+    return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M")
+
+
+def _took(ms):
+    if ms is None:
+        return "-"
+    seconds = max(0, ms) // 1000
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02}m"
+
+
+def _print_table(rows, right=()):
+    widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        cells = []
+        for index, cell in enumerate(row):
+            text = printable(str(cell))
+            cells.append(text.rjust(widths[index]) if index in right else text.ljust(widths[index]))
+        print("  ".join(cells).rstrip())
+
+
 def show_usage(args):
-    found, complete = {}, True
-    seen = set()
-    grouped = {}
-    for source in configured_sources():
-        if getattr(source, "duplicate", False):
-            continue
-        grouped.setdefault(source.id, []).append(source)
-    for group in grouped.values():
-        transcripts = []
-        for source in group:
-            read, all_read = [], True
-            try:
-                paths = source.find()
-            except OSError as error:
-                print(f"stintd: cannot read {source.directory}: {error.strerror}", file=sys.stderr)
-                complete = False
-                continue
-            for path in paths:
-                try:
-                    read.append(source.read(path, content=DEFAULT_CONTENT))
-                except (OSError, ValueError) as error:
-                    reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
-                    print(f"stintd: {printable(reason)}", file=sys.stderr)
-                    all_read = False
-            complete = complete and all_read
-            transcripts.extend(read)
-        best = {}
-        for transcript in transcripts:
-            for call in transcript.model_calls:
-                key = (call.agent, "model_call", call.id)
-                if key not in best or better(call, best[key]):
-                    best[key] = call
-        kept = [item for _, item in group[0].originals(transcripts)]
-        unique = []
-        for transcript in kept:
-            calls = []
-            for call in transcript.model_calls:
-                key = (call.agent, "model_call", call.id)
-                if key in seen:
-                    continue
-                seen.add(key)
-                chosen = best.get(key, call)
-                if chosen is not call and chosen.session_id != call.session_id:
-                    chosen = replace(chosen, session_id=call.session_id)
-                calls.append(chosen)
-            unique.append(replace(transcript, model_calls=calls))
-        found.setdefault(group[0].agent, []).extend(unique)
-    unknown = [(c.agent, c.client) for transcripts in found.values() for t in transcripts for c in t.model_calls
-               if c.tokens is None]
-    for key, about in ((("grok", "app"), "in the Grok Build app are not included, because it does not record tokens"),
-                       (("grok", "cli"), "that were cut off in the Grok CLI are not included, because it did not record their tokens")):
-        if count := unknown.count(key):
-            print(f"stintd: {count:,} turns {about}", file=sys.stderr)
-    agents = {agent: models for agent, transcripts in found.items() if (models := usage_by_model(transcripts))}
-    if args.json:
-        plain = {a: {m: r | {"tokens": asdict(r["tokens"])} for m, r in models.items()} for a, models in agents.items()}
-        print(json.dumps({"agents": plain}, indent=2))
-    elif not agents:
-        print("No usage found.")
-    else:
-        rows = [("AGENT", "MODEL", "CALLS", "INPUT", "CACHE READ", "CACHE WRITE", "OUTPUT", "API PRICE")]
-        for agent, model, row in ((a, m, r) for a, models in agents.items() for m, r in models.items()):
-            t, cost = row["tokens"], row["cost_nano_usd"]
-            counts = (row["calls"], t.input, t.cache_read, t.cache_write_5m + t.cache_write_1h, t.output)
-            price = "unknown" if cost is None else f"${cost / 1e9:,.2f}"
-            rows.append((agent, printable(model)[:40], *(f"{n:,}" for n in counts), price))
-        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-        for agent, name, *numbers in rows:
-            cells = agent.ljust(widths[0]), name.ljust(widths[1]), *(n.rjust(w) for n, w in zip(numbers, widths[2:]))
-            print("  ".join(cells))
-    return 0 if complete else 1
+    report, span = _open_report(args)
+    try:
+        by = history.parse_by(getattr(args, "by", None))
+        if by is None and not args.csv:
+            agents, unknown = history.default_usage(report, span, args.agent, args.project)
+            for key, about in ((("grok", "app"), "in the Grok Build app are not included, because it does not record tokens"),
+                               (("grok", "cli"), "that were cut off in the Grok CLI are not included, because it did not record their tokens")):
+                if count := unknown.count(key):
+                    print(f"stintd: {count:,} turns {about}", file=sys.stderr)
+            if args.json:
+                print(json.dumps({"agents": agents}, indent=2))
+            elif not agents:
+                print("No usage found.")
+            else:
+                rows = [("AGENT", "MODEL", "CALLS", "INPUT", "CACHE READ", "CACHE WRITE", "OUTPUT", "API PRICE")]
+                for agent, models in agents.items():
+                    for model, row in models.items():
+                        tokens, cost = row["tokens"], row["cost_nano_usd"]
+                        counts = (row["calls"], tokens["input"], tokens["cache_read"],
+                                  tokens["cache_write_5m"] + tokens["cache_write_1h"], tokens["output"])
+                        rows.append((agent, printable(model)[:40], *(f"{n:,}" for n in counts), _price_text(cost)))
+                _print_table(rows, right=range(2, 8))
+            return 0 if report.complete else 1
+        fields = by or ["agent", "model"]
+        rows = history.usage_rows(report, span, fields, args.agent, args.project)
+        labels = history.folder_labels([row.get("project") for row in rows])
+        if args.json:
+            print(json.dumps({
+                "since": span.since, "until": span.until, "timezone": span.timezone, "by": fields,
+                "rows": [{**{field: row.get(field) for field in fields},
+                          "turns": row["turns"], "calls": row["calls"], "tokens": row["tokens"],
+                          "cost_nano_usd": row["cost_nano_usd"], "known_cost_nano_usd": row["known_cost_nano_usd"],
+                          "unpriced_calls": row["unpriced_calls"], "calls_without_tokens": row["calls_without_tokens"]}
+                         for row in rows],
+            }, indent=2))
+        elif args.csv:
+            writer = csv.writer(sys.stdout)
+            writer.writerow([*fields, "turns", "calls", "input", "cache_read", "cache_write_5m", "cache_write_1h",
+                             "output", "reasoning", "cost_usd", "known_cost_usd", "unpriced_calls", "calls_without_tokens"])
+            for row in rows:
+                tokens = row["tokens"]
+                writer.writerow([
+                    *[printable("" if row.get(field) is None else str(row.get(field))) for field in fields],
+                    "" if row["turns"] is None else row["turns"], row["calls"],
+                    *["" if tokens[name] is None else tokens[name] for name in
+                      ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning")],
+                    _csv_cost(row["cost_nano_usd"]), _csv_cost(row["known_cost_nano_usd"]),
+                    row["unpriced_calls"], row["calls_without_tokens"],
+                ])
+        elif not rows:
+            print("No usage found.")
+        else:
+            header = [field.upper() for field in fields] + ["TURNS", "CALLS", "TOKENS", "API PRICE"]
+            table = [tuple(header)]
+            for row in rows:
+                shown = []
+                for field in fields:
+                    value = row.get(field)
+                    if field == "project":
+                        value = labels.get(value) or "unknown"
+                    shown.append("unknown" if value is None else printable(str(value))[:40])
+                tokens = row["tokens"]["output"]
+                total = None if all(row["tokens"][name] is None for name in row["tokens"]) else sum(
+                    row["tokens"][name] or 0 for name in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
+                )
+                table.append((*shown, "-" if row["turns"] is None else f"{row['turns']:,}", f"{row['calls']:,}",
+                              _token_text(total), _price_text(row["cost_nano_usd"], row["known_cost_nano_usd"])))
+            _print_table(table, right=range(len(fields), len(fields) + 4))
+        return 0 if report.complete else 1
+    finally:
+        report.close()
+
+
+def show_sessions(args):
+    report, span = _open_report(args)
+    try:
+        rows = history.session_rows(report, span, args.agent, args.project, args.limit)
+        prefixes = history.unique_prefixes([row["session_id"] for row in rows])
+        labels = history.folder_labels([row["project"] for row in rows])
+        if args.json:
+            print(json.dumps({"sessions": rows}, indent=2))
+        elif args.csv:
+            writer = csv.writer(sys.stdout)
+            writer.writerow(["agent", "session_id", "client", "project", "start_ms", "end_ms", "active_ms", "turns",
+                             "calls", "input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning",
+                             "cost_usd", "known_cost_usd", "unpriced_calls", "calls_without_tokens"])
+            for row in rows:
+                tokens = row["tokens"]
+                writer.writerow([
+                    printable(row["agent"]), printable(row["session_id"]),
+                    printable("" if row["client"] is None else row["client"]),
+                    printable("" if row["project"] is None else row["project"]),
+                    "" if row["start_ms"] is None else row["start_ms"],
+                    "" if row["end_ms"] is None else row["end_ms"],
+                    row["active_ms"], row["turns"], row["calls"],
+                    *["" if tokens[name] is None else tokens[name] for name in
+                      ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning")],
+                    _csv_cost(row["cost_nano_usd"]), _csv_cost(row["known_cost_nano_usd"]),
+                    row["unpriced_calls"], row["calls_without_tokens"],
+                ])
+        elif not rows:
+            print("No sessions found.")
+        else:
+            table = [("SESSION", "AGENT", "PROJECT", "LAST ACTIVE", "TURNS", "TOKENS", "API PRICE", "DURATION")]
+            for row in rows:
+                total = None if all(row["tokens"][name] is None for name in row["tokens"]) else sum(
+                    row["tokens"][name] or 0 for name in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
+                )
+                table.append((
+                    prefixes[row["session_id"]], row["agent"],
+                    labels.get(row["project"]) or "-",
+                    _when_text(row["end_ms"]), f"{row['turns']:,}", _token_text(total),
+                    _price_text(row["cost_nano_usd"], row["known_cost_nano_usd"]),
+                    _took(row["active_ms"]),
+                ))
+            _print_table(table, right=(4, 5, 6, 7))
+        return 0 if report.complete else 1
+    finally:
+        report.close()
+
+
+def show_one(args):
+    report, _span = _open_report(args)
+    try:
+        found = history.find_session(report, args.session, args.agent)
+        if not found:
+            print(f"stintd: no session matches {args.session}", file=sys.stderr)
+            return 1
+        if len(found) > 1:
+            print(f"stintd: {args.session} matches more than one session:", file=sys.stderr)
+            for agent, session_id in found:
+                print(f"  {agent}  {session_id}", file=sys.stderr)
+            return 1
+        agent, session_id = found[0]
+        session, turns = history.show_session(report, agent, session_id)
+        labels = history.folder_labels(session["projects"])
+        if args.json:
+            print(json.dumps({"session": session, "turns": turns}, indent=2))
+        elif args.csv:
+            writer = csv.writer(sys.stdout)
+            writer.writerow(["number", "id", "origin", "outcome", "project", "start_ms", "end_ms", "calls",
+                             "input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning",
+                             "cost_usd", "known_cost_usd", "unpriced_calls", "calls_without_tokens"])
+            for turn in turns:
+                tokens = turn["tokens"]
+                writer.writerow([
+                    "" if turn["number"] is None else turn["number"],
+                    printable("" if turn["id"] is None else turn["id"]),
+                    printable("" if turn["origin"] is None else turn["origin"]),
+                    printable(turn["outcome"]),
+                    printable("" if turn["project"] is None else turn["project"]),
+                    "" if turn["start_ms"] is None else turn["start_ms"],
+                    "" if turn["end_ms"] is None else turn["end_ms"],
+                    turn["calls"],
+                    *["" if tokens[name] is None else tokens[name] for name in
+                      ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning")],
+                    _csv_cost(turn["cost_nano_usd"]), _csv_cost(turn["known_cost_nano_usd"]),
+                    turn["unpriced_calls"], turn["calls_without_tokens"],
+                ])
+        else:
+            project = labels.get(session["project"]) or session["project"] or "unknown"
+            print(f"Session {printable(session_id)}  {printable(agent)}  {printable(str(project))}")
+            print()
+            table = [("#", "STARTED", "TOOK", "OUTCOME", "MODELS", "CALLS", "TOOLS", "TOKENS", "API PRICE")]
+            for turn in turns:
+                models = ", ".join(item["model"] for item in turn["models"]) or "-"
+                tools = sum(item["calls"] for item in turn["tools"])
+                errors = sum(item["errors"] for item in turn["tools"])
+                tool_text = f"{tools} ({errors} err)" if errors else str(tools)
+                total = None if all(turn["tokens"][name] is None for name in turn["tokens"]) else sum(
+                    turn["tokens"][name] or 0 for name in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
+                )
+                took = None if turn["start_ms"] is None or turn["end_ms"] is None else turn["end_ms"] - turn["start_ms"]
+                table.append((
+                    "-" if turn["number"] is None else str(turn["number"]),
+                    _when_text(turn["start_ms"]), _took(took), printable(turn["outcome"]),
+                    printable(models)[:40], str(turn["calls"]), tool_text, _token_text(total),
+                    _price_text(turn["cost_nano_usd"], turn["known_cost_nano_usd"]),
+                ))
+            _print_table(table, right=(5, 6, 7, 8))
+        return 0 if report.complete else 1
+    finally:
+        report.close()
 
 
 def web_address(text):
@@ -527,8 +697,29 @@ def main(argv=None):
     watching.add_argument("--refresh", type=refresh_seconds, default=1.0, help="seconds between updates, from 0.1 to 3600")
     watching.set_defaults(run=show_watch)
     usage = commands.add_parser("usage", help="show tokens and API prices for every session")
+    usage.add_argument("--since", help="today, 7d, or YYYY-MM-DD")
+    usage.add_argument("--until", help="today or YYYY-MM-DD, including that whole day")
+    usage.add_argument("--by", help="agent, model, project, day, or a comma-separated combination")
+    usage.add_argument("--agent", help="only this agent")
+    usage.add_argument("--project", help="folder name, or an exact path if it contains /")
     usage.add_argument("--json", action="store_true", help="print JSON")
+    usage.add_argument("--csv", action="store_true", help="print CSV")
     usage.set_defaults(run=show_usage)
+    sessions = commands.add_parser("sessions", help="list saved sessions")
+    sessions.add_argument("--since", help="today, 7d, or YYYY-MM-DD")
+    sessions.add_argument("--until", help="today or YYYY-MM-DD, including that whole day")
+    sessions.add_argument("--agent", help="only this agent")
+    sessions.add_argument("--project", help="folder name, or an exact path if it contains /")
+    sessions.add_argument("--limit", type=int, default=20, help="how many sessions to show, or 0 for all")
+    sessions.add_argument("--json", action="store_true", help="print JSON")
+    sessions.add_argument("--csv", action="store_true", help="print CSV")
+    sessions.set_defaults(run=show_sessions)
+    one = commands.add_parser("show", help="show one session")
+    one.add_argument("session", help="a session id, or a unique prefix")
+    one.add_argument("--agent", help="only this agent")
+    one.add_argument("--json", action="store_true", help="print JSON")
+    one.add_argument("--csv", action="store_true", help="print CSV")
+    one.set_defaults(run=show_one, since=None, until=None)
     events = commands.add_parser("events", help="print the events in transcripts, one per line")
     events.add_argument("files", nargs="+", help="transcript files, Grok session folders, or an OpenCode database")
     events.add_argument("--content", action="store_true", help="include session titles, prompts, replies, and tool data")
@@ -630,6 +821,9 @@ def main(argv=None):
         # The reader stopped early, as `stintd events ... | head` does.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
+    except history.ReportError as error:
+        print(f"stintd: {printable(str(error))}", file=sys.stderr)
+        return error.code
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
         print(f"stintd: {printable(str(error))}", file=sys.stderr)
         return 1

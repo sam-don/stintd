@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
 from stintd.transcript import Subagent, Tail, Transcript, clip, compact_json, parse_time
 from stintd.transcript import as_count as _count, as_dict as _dict, as_text as _text
@@ -38,6 +38,7 @@ class _Turn:
     finished: bool = False
     interrupted: bool = False
     last_call: "_Call | None" = None
+    project: str | None = None
 
 
 @dataclass
@@ -56,6 +57,7 @@ class _Call:
     usage: dict = field(default_factory=dict)
     texts: list = field(default_factory=list)
     tools: dict = field(default_factory=dict)
+    project: str | None = None
 
 
 def _blocks(content):
@@ -94,6 +96,26 @@ def _read_usage(call, usage):
     call.us_only = call.us_only or usage.get("inference_geo") == "us"
 
 
+def encode_folder(path):
+    """Claude's project folder name: every non-alphanumeric character becomes '-'."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def resolve_project(cwd, folder):
+    """The project folder for a recorded cwd, using the transcript folder when it matches."""
+    cwd = clean_project(cwd)
+    if cwd is None:
+        return None
+    if not folder or len(folder) > 200:
+        return cwd
+    current = Path(cwd)
+    for candidate in (current, *current.parents):
+        text = str(candidate)
+        if encode_folder(text) == folder:
+            return text
+    return cwd
+
+
 def _tokens(usage):
     long_lived = usage.get("cache_write_1h", 0)
     # Older versions give only the total. Those writes lasted five minutes.
@@ -111,13 +133,15 @@ def _tokens(usage):
 class _Parser:
     """Takes rows one at a time. snapshot() can be called at any point."""
 
-    def __init__(self, session_id, subagent, client=None, content="full"):
+    def __init__(self, session_id, subagent, client=None, content="full", folder=None, cowork=False):
         self.out = Transcript(session_id, subagent)
         self.keep_messages = content in ("no_tool_content", "full")
         self.keep_tools = content == "full"
         # Fixed when the folder tells, or whatever the newest row says.
         self.fixed_client = client
         self.client = client
+        self.folder = folder
+        self.cowork = cowork
         self.custom_title = None
         self.ai_title = None
         self.summary = None
@@ -129,6 +153,12 @@ class _Parser:
         self.says_turns = False
         self.now = 0
         self.request_ns = 0
+        self.cwd = None
+
+    def _project(self):
+        if self.cowork:
+            return None
+        return resolve_project(self.cwd, self.folder)
 
     def made_up_id(self, number):
         """An id for a row without one, unique across transcripts."""
@@ -179,6 +209,8 @@ class _Parser:
             # It looks like a new prompt, but the same turn goes on, and its time is older.
             return
         self.now = parse_time(row.get("timestamp")) or self.now
+        if _text(row.get("cwd")):
+            self.cwd = row.get("cwd")
         client = _text(row.get("entrypoint"))
         if client and not self.fixed_client:
             self.client = client if CLIENT.fullmatch(client) else None
@@ -217,7 +249,8 @@ class _Parser:
             if self.turns:
                 self.turns[-1].finished = True
             self.turns.append(
-                _Turn(self.turn_id, origin, self.now, self.now, (clip(prompt) or "") if self.keep_messages else "", self.client)
+                _Turn(self.turn_id, origin, self.now, self.now, (clip(prompt) or "") if self.keep_messages else "",
+                      self.client, project=self._project())
             )
 
     def starts_turn(self, row, prompt):
@@ -247,7 +280,10 @@ class _Parser:
         if call is None:
             # The line is written when output arrives. The request was sent after
             # the prompt or tool result before it.
-            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now, self.client)
+            project = self._project() if self.out.subagent else next(
+                (turn.project for turn in self.turns if turn.id == self.turn_id), self._project()
+            )
+            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now, self.client, project=project)
             self.calls[call_id] = call
             if self.turns:
                 self.turns[-1].last_call = call
@@ -306,6 +342,7 @@ class _Parser:
                     subagent_name=helper.name if helper else None,
                     parent_tool_id=helper.parent_tool_id if helper else None,
                     client=call.client,
+                    project=call.project,
                     output="\n\n".join(call.texts) or None,
                 )
             )
@@ -360,14 +397,15 @@ class _Parser:
             end_ns=max(turn.end_ns, last_ns),
             outcome=outcome,
             client=turn.client,
+            project=turn.project,
             title=(self.custom_title or self.ai_title or self.summary) if self.keep_messages else None,
             prompt=turn.prompt or None,
         )
 
 
-def parse(lines, session_id, subagent=None, client=None, content="full"):
+def parse(lines, session_id, subagent=None, client=None, content="full", folder=None, cowork=False):
     """Parse transcript lines, given as text or bytes."""
-    parser = _Parser(session_id, subagent, client, content=content)
+    parser = _Parser(session_id, subagent, client, content=content, folder=folder, cowork=cowork)
     for line in lines:
         parser.line(line)
     return parser.snapshot()
@@ -386,6 +424,15 @@ def _subagent(path):
     )
 
 
+def _folder_name(path):
+    parts = Path(path).parts
+    if "projects" in parts:
+        index = max(i for i, part in enumerate(parts) if part == "projects")
+        if index + 1 < len(parts):
+            return parts[index + 1]
+    return None
+
+
 def _identity(path, client=None):
     """The session id, subagent, and client. A subagent takes its parent's session id."""
     if client is None:
@@ -396,11 +443,18 @@ def _identity(path, client=None):
     return path.stem, None, client
 
 
+def _place(path, client=None):
+    session_id, subagent, client = _identity(path, client)
+    cowork = client == "cowork" or COWORK in Path(path).parts
+    return session_id, subagent, client, _folder_name(path), cowork
+
+
 def read(path, content="full", client=None):
     """Parse one whole transcript file."""
     path = Path(path)
     with path.open("rb") as handle:
-        return parse(handle, *_identity(path, client), content=content)
+        session_id, subagent, client, folder, cowork = _place(path, client)
+        return parse(handle, session_id, subagent, client, content=content, folder=folder, cowork=cowork)
 
 
 class Follower:
@@ -416,7 +470,8 @@ class Follower:
         self._restart()
 
     def _restart(self):
-        self.parser = _Parser(*_identity(self.path, self.client), content=self.content)
+        session_id, subagent, client, folder, cowork = _place(self.path, self.client)
+        self.parser = _Parser(session_id, subagent, client, content=self.content, folder=folder, cowork=cowork)
 
     def update(self):
         """Read complete new lines and return the transcript so far."""

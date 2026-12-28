@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from stintd import otlp
-from stintd.events import DEFAULT_CONTENT
+from stintd.events import DEFAULT_CONTENT, clean_project
 
 SCHEMA_VERSION = 3
 DAYS = """
@@ -45,6 +45,36 @@ ROOTS = """
 CREATE TABLE roots (
     source TEXT, path TEXT, since_ns INTEGER, PRIMARY KEY (source, path)
 ) WITHOUT ROWID;
+"""
+HISTORY = """
+CREATE TABLE turns (
+    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+    client TEXT, project TEXT,
+    origin TEXT NOT NULL, outcome TEXT NOT NULL,
+    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    PRIMARY KEY (agent, id)
+) WITHOUT ROWID;
+CREATE INDEX turns_session ON turns (session_id, agent, end_ns);
+CREATE INDEX turns_end ON turns (end_ns);
+CREATE TABLE model_calls (
+    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
+    client TEXT, project TEXT, model TEXT, provider TEXT, subagent_id TEXT,
+    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    calls INTEGER NOT NULL, error INTEGER NOT NULL,
+    input INTEGER, cache_read INTEGER, cache_write_5m INTEGER,
+    cache_write_1h INTEGER, output INTEGER, reasoning INTEGER,
+    cost_nano_usd INTEGER,
+    PRIMARY KEY (agent, id)
+) WITHOUT ROWID;
+CREATE INDEX model_calls_session ON model_calls (session_id, agent, end_ns);
+CREATE INDEX model_calls_end ON model_calls (end_ns);
+CREATE TABLE tool_calls (
+    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
+    name TEXT NOT NULL, start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    error INTEGER NOT NULL,
+    PRIMARY KEY (agent, id)
+) WITHOUT ROWID;
+CREATE INDEX tool_calls_session ON tool_calls (session_id, agent);
 """
 SPANS_PER_REQUEST = 200
 # Many web servers refuse more than 1 MB unless told otherwise.
@@ -174,8 +204,9 @@ class Store:
         with self._transaction():
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
-                for statement in SCHEMA.split(";"):
-                    self.db.execute(statement)
+                for statement in (SCHEMA + HISTORY).split(";"):
+                    if statement.strip():
+                        self.db.execute(statement)
                 self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 self.db.execute("INSERT INTO meta VALUES ('installed_ns', ?)", (now_ns,))
                 self.db.execute("INSERT INTO meta VALUES ('dropped_spans', 0)")
@@ -185,6 +216,12 @@ class Store:
                     # Usage from before this is missing from its days.
                     self.db.execute(DAYS)
                 self._upgrade_to_v3()
+            elif version == SCHEMA_VERSION and not all(
+                self._has_table(name) for name in ("turns", "model_calls", "tool_calls")
+            ):
+                # A version 3 database from before local history: keep roots, rebuild files.
+                self._ensure_history()
+                self.db.execute("DELETE FROM files")
         if version not in (0, 1, 2, SCHEMA_VERSION):
             self.close()
             raise ValueError(f"{path} was written by a different version of stintd")
@@ -199,8 +236,57 @@ class Store:
         # A sqlite3 connection commits on success and rolls back on an exception.
         return self.db
 
+    def _has_table(self, name):
+        return self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone() is not None
+
+    def _ensure_history(self):
+        wanted = {
+            "turns": """
+CREATE TABLE turns (
+    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+    client TEXT, project TEXT,
+    origin TEXT NOT NULL, outcome TEXT NOT NULL,
+    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    PRIMARY KEY (agent, id)
+) WITHOUT ROWID
+""",
+            "turns_session": "CREATE INDEX turns_session ON turns (session_id, agent, end_ns)",
+            "turns_end": "CREATE INDEX turns_end ON turns (end_ns)",
+            "model_calls": """
+CREATE TABLE model_calls (
+    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
+    client TEXT, project TEXT, model TEXT, provider TEXT, subagent_id TEXT,
+    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    calls INTEGER NOT NULL, error INTEGER NOT NULL,
+    input INTEGER, cache_read INTEGER, cache_write_5m INTEGER,
+    cache_write_1h INTEGER, output INTEGER, reasoning INTEGER,
+    cost_nano_usd INTEGER,
+    PRIMARY KEY (agent, id)
+) WITHOUT ROWID
+""",
+            "model_calls_session": "CREATE INDEX model_calls_session ON model_calls (session_id, agent, end_ns)",
+            "model_calls_end": "CREATE INDEX model_calls_end ON model_calls (end_ns)",
+            "tool_calls": """
+CREATE TABLE tool_calls (
+    agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT,
+    name TEXT NOT NULL, start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    error INTEGER NOT NULL,
+    PRIMARY KEY (agent, id)
+) WITHOUT ROWID
+""",
+            "tool_calls_session": "CREATE INDEX tool_calls_session ON tool_calls (session_id, agent)",
+        }
+        existing = {
+            name for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")
+        }
+        for name, statement in wanted.items():
+            if name not in existing:
+                self.db.execute(statement)
+
     def _upgrade_to_v3(self):
-        """Add roots and identity. Leave files in place so a later upgrade can rebuild history."""
+        """Add roots and identity, then clear files so history can be rebuilt."""
         exists = self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'roots'").fetchone()
         if not exists:
             self.db.execute(ROOTS)
@@ -210,6 +296,8 @@ class Store:
                 (json.dumps({"host": self.host, "attributes": {}}, sort_keys=True),),
             )
         self._fill_roots_from_files()
+        self._ensure_history()
+        self.db.execute("DELETE FROM files")
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
         self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -401,6 +489,7 @@ class Store:
                     (str(path), *stat, due),
                 )
             for key, event in chosen.items():
+                self._save_history(event)
                 added = self.db.execute(
                     "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
                 )
@@ -410,6 +499,46 @@ class Store:
             self._count_days([event for event, _ in fresh])
             self._queue([event for event, _ in fresh], content)
         return len(fresh)
+
+    def _save_history(self, event):
+        """Keep one metadata row per finished event. Only an unknown project can be filled later."""
+        project = clean_project(getattr(event, "project", None))
+        if event.type == "turn":
+            self.db.execute(
+                "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (agent, id) DO UPDATE SET project = excluded.project "
+                "WHERE project IS NULL AND excluded.project IS NOT NULL",
+                (event.agent, event.id, event.session_id, event.client, project,
+                 event.origin, event.outcome, event.start_ns, event.end_ns),
+            )
+        elif event.type == "model_call":
+            tokens = event.tokens
+            buckets = (None,) * 6 if tokens is None else (
+                tokens.input, tokens.cache_read, tokens.cache_write_5m,
+                tokens.cache_write_1h, tokens.output, tokens.reasoning,
+            )
+            self.db.execute(
+                "INSERT INTO model_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (agent, id) DO UPDATE SET project = excluded.project "
+                "WHERE project IS NULL AND excluded.project IS NOT NULL",
+                (event.agent, event.id, event.session_id, event.turn_id, event.client, project,
+                 event.model, event.provider, event.subagent_id, event.start_ns, event.end_ns,
+                 event.calls, int(event.error), *buckets, event.cost_nano_usd),
+            )
+        elif event.type == "tool_call":
+            self.db.execute(
+                "INSERT OR IGNORE INTO tool_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (event.agent, event.id, event.session_id, event.turn_id, event.name,
+                 event.start_ns, event.end_ns, int(event.error)),
+            )
+
+    def mark_history_complete(self, now_ns):
+        """Remember that every source has been looked at once."""
+        if self.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone() is None:
+            self.db.execute("INSERT INTO meta VALUES ('history_complete_ns', ?)", (now_ns,))
+
+    def history_complete(self):
+        return self.db.execute("SELECT 1 FROM meta WHERE key = 'history_complete_ns'").fetchone() is not None
 
     def _count(self, events, now_ns):
         roots = self._root_times()

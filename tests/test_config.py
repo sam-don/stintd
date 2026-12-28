@@ -330,12 +330,13 @@ class Collection(SyncCase):
             "SELECT since_ns FROM roots WHERE path = ?", (str(self.config / "projects"),)
         ).fetchone()[0]
         self.assertEqual(since, BEFORE)
-        self.assertTrue(store.db.execute("SELECT count(*) FROM files").fetchone()[0])
+        self.assertFalse(store.db.execute("SELECT count(*) FROM files").fetchone()[0])
         later = self.state / "new-root"
         later.mkdir()
         store.ensure_roots([Claude(self.config), Claude(later)], AFTER + HOUR)
         added = store.db.execute("SELECT since_ns FROM roots WHERE path = ?", (str(later / "projects"),)).fetchone()[0]
         self.assertEqual(added, AFTER + HOUR)
+        Collector(store, [Claude(self.config)]).collect(AFTER)
         self.assertTrue(store.db.execute("SELECT count(*) FROM files").fetchone()[0])
 
     def test_upgrade_does_not_adopt_a_custom_root_added_at_the_same_time(self):

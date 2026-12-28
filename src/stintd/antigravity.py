@@ -10,8 +10,9 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
 from stintd.transcript import Subagent, Tail, Transcript, as_count, as_dict, as_json_text, as_text, parse_time, read_only
 from stintd.wire import fields, message, whole
@@ -115,6 +116,7 @@ class Follower:
         self.brain = self.path.parents[3]
         self.database = self.brain.parent / "conversations" / f"{self.conversation}.db"
         self.tail = Tail(path)
+        self.project = None
         self._restart()
 
     def _restart(self):
@@ -139,6 +141,7 @@ class Follower:
                 for step in self.steps.values():
                     step.turn_id = turn
         self._read_times()
+        self._read_project()
         return self.snapshot()
 
     def _line(self, line):
@@ -213,6 +216,20 @@ class Follower:
             if 0 <= start - step.start_ns <= 1_000_000_000 and end >= start:
                 step.exact = start, end
 
+    def _read_project(self):
+        """The conversation folder, from trajectory_metadata_blob field 7."""
+        self.project = None
+        if not self.database.exists():
+            return
+        try:
+            with read_only(self.database) as db:
+                about = db.execute("SELECT data FROM trajectory_metadata_blob").fetchone()
+            address = message(fields(about[0] or b""), 7).decode(errors="replace") if about else ""
+            cwd = unquote(urlsplit(address).path) or None if address.startswith("file:") else None
+            self.project = clean_project(cwd)
+        except (sqlite3.Error, ValueError, TypeError):
+            self.project = None
+
     def _times(self, position, steps):
         """The start and end of a step. The end is None while it is not known."""
         step = steps[position]
@@ -244,6 +261,7 @@ class Follower:
                     **common, turn_id=step.turn_id, id=self._id(step.index), model=step.model,
                     start_ns=start, end_ns=start if end is None else end, complete=end is not None,
                     error=step.status == "ERROR", stop_reason=None, tokens=step.tokens, cost_nano_usd=cost, client=self.client,
+                    project=self.project,
                     subagent_id=helper.id if helper else None, subagent_name=helper.name if helper else None,
                     parent_tool_id=helper.parent_tool_id if helper else None, output=step.output,
                 ))
@@ -269,7 +287,8 @@ class Follower:
                 turn.start_ns = first.exact[0]
             turn.end_ns = max(turn.end_ns, turn.start_ns, ends.get(turn.id, 0))
             out.turns.append(Turn(**common, id=turn.id, origin=turn.origin, start_ns=turn.start_ns,
-                                  end_ns=turn.end_ns, outcome=turn.outcome, client=self.client, prompt=turn.prompt))
+                                  end_ns=turn.end_ns, outcome=turn.outcome, client=self.client,
+                                  project=self.project, prompt=turn.prompt))
         return out
 
     def forget(self, events):

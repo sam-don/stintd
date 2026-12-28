@@ -11,7 +11,7 @@ import sqlite3
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
 from stintd.transcript import Subagent, Transcript, as_count, as_dict, as_json_text, as_text, clip, read_only
 
@@ -106,6 +106,8 @@ class Follower:
         self.keep_tools = content == "full"
         self.sessions = {}
         self.links = {}
+        self.directories = {}
+        self.switches = {}
 
     def update(self):
         out = Transcript(NAME)
@@ -117,14 +119,17 @@ class Follower:
                 self.has_parts = "session_part" in tables
                 columns = {row[1] for row in db.execute("PRAGMA table_info(session_v2)")}
                 title_col = "s.title" if "title" in columns and self.keep_messages else "NULL"
+                directory_col = "s.directory" if "directory" in columns else "NULL"
                 rows = db.execute(
-                    f"SELECT s.id, s.parent_id, s.fork_session_id, s.agent, {title_col}, s.time_updated, e.seq "
+                    f"SELECT s.id, s.parent_id, s.fork_session_id, s.agent, {title_col}, s.time_updated, e.seq, {directory_col} "
                     "FROM session_v2 s LEFT JOIN event_sequence e ON e.aggregate_id = s.id ORDER BY s.id"
                 ).fetchall()
                 self.about = {
                     row[0]: (row[1], row[2], row[3], as_text(row[4]) if self.keep_messages else None)
                     for row in rows
                 }
+                self.directories = {row[0]: as_text(row[7]) for row in rows}
+                self.switches = {row[0]: self._switches(db, row[0]) for row in rows}
                 self.sessions = {i: self.sessions.get(i, _Session()) for i in self.about}
                 for session_id, *_, updated, sequence in rows:
                     session = self.sessions[session_id]
@@ -137,6 +142,34 @@ class Follower:
         except sqlite3.Error as error:
             raise ValueError(f"cannot read {self.path}: {error}") from None
         return out
+
+    def _switches(self, db, session_id):
+        """Every location change, including those already saved."""
+        found = []
+        for created, data in db.execute(
+            "SELECT time_created, data FROM session_message "
+            "WHERE session_id = ? AND type = 'location-switched' ORDER BY seq",
+            (session_id,),
+        ):
+            row = _load(data)
+            location = as_text(as_dict(row.get("location")).get("directory"))
+            previous = as_text(as_dict(as_dict(row.get("previous")).get("location")).get("directory"))
+            found.append((created * MILLISECOND, location, previous))
+        return found
+
+    def _project_at(self, session_id, start_ns):
+        switches = self.switches.get(session_id) or []
+        if not switches:
+            return clean_project(self.directories.get(session_id))
+        chosen = None
+        for when, location, _previous in switches:
+            if when <= start_ns:
+                chosen = location
+            else:
+                break
+        if chosen is not None:
+            return clean_project(chosen)
+        return clean_project(switches[0][2])
 
     def _read(self, db, session_id, session):
         """The turns in rows that are not saved yet."""
@@ -197,6 +230,7 @@ class Follower:
             agent=AGENT, session_id=session_id, turn_id=turn.id, id=row_id, model=name, start_ns=start, end_ns=end,
             complete=complete, error=failed, stop_reason=as_text(row.get("finish")), tokens=tokens,
             cost_nano_usd=_cost(name, tokens, row.get("cost"), start), provider=as_text(model.get("providerID")),
+            project=self._project_at(session_id, turn.start_ns),
             output=output,
         ))
 
@@ -274,6 +308,7 @@ class Follower:
                     out.turns.append(Turn(
                         agent=AGENT, session_id=session_id, id=turn.id, origin="human" if turn.human else "system",
                         start_ns=turn.start_ns, end_ns=turn.end_ns, outcome=turn.outcome,
+                        project=self._project_at(session_id, turn.start_ns),
                         title=title, prompt="\n\n".join(turn.prompts) or None,
                     ))
                 out.model_calls += turn.calls
@@ -287,7 +322,8 @@ class Follower:
         for turn in turns:
             turn.calls = [
                 replace(c, session_id=root, turn_id=turn_id, complete=c.complete and link is not None,
-                        subagent_id=helper.id, subagent_name=helper.name, parent_tool_id=tool_id)
+                        subagent_id=helper.id, subagent_name=helper.name, parent_tool_id=tool_id,
+                        project=self._project_at(session_id, turn.start_ns))
                 for c in turn.calls
             ]
             turn.tools = [replace(t, session_id=root, turn_id=turn_id) for t in turn.tools]

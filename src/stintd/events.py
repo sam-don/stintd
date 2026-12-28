@@ -11,6 +11,24 @@ ORIGINS = ("human", "agent", "system", "unknown")
 OUTCOMES = ("completed", "error", "interrupted")
 CONTENT_MODES = ("metadata_only", "no_tool_content", "full")
 DEFAULT_CONTENT = "metadata_only"
+MAX_PROJECT = 4096
+
+
+def clean_project(value):
+    """An absolute path of at most 4,096 characters, or None when it is unknown.
+
+    Lone surrogates are replaced first, because SQLite refuses them and would
+    stop the whole save.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        value = value.encode("utf-8", "replace").decode("utf-8")
+    if not value or len(value) > MAX_PROJECT or not value.startswith("/"):
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -48,6 +66,8 @@ class Turn:
     outcome: str | None = None
     # The program it ran in, such as cli or claude-desktop, when the agent says.
     client: str | None = None
+    # The full local folder, or None when the agent does not record one.
+    project: str | None = None
     title: str | None = field(default=None, metadata={"content": True})
     prompt: str | None = field(default=None, metadata={"content": True})
     type: str = "turn"
@@ -79,6 +99,7 @@ class ModelCall:
     # Who served the model, when the agent can use several.
     provider: str | None = None
     client: str | None = None
+    project: str | None = None
     output: str | None = field(default=None, metadata={"content": True})
     type: str = "model_call"
 

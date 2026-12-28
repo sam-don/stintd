@@ -135,9 +135,31 @@ old = [
 ]
 
 
-def write(path, rows, tail=""):
+def with_cwd(rows, cwd):
+    placed = []
+    for row in rows:
+        if row.get("type") in ("user", "assistant") and "cwd" not in row:
+            placed.append({**row, "cwd": cwd})
+        else:
+            placed.append(row)
+    return placed
+
+
+def write(path, rows, tail="", cwd="/work/demo"):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows) + tail, encoding="utf-8")
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in with_cwd(rows, cwd)) + tail, encoding="utf-8")
+
+
+# Folder name is Claude's encoding of /work/api. A later turn cds into src.
+MOVED = "-work-api"
+moved = [
+    prompt(at(0), "c1", "Start here", cwd="/work/api"),
+    reply(at(2), "c-m1", text("Working."), "end_turn", usage=use(4, out=2), cwd="/work/api"),
+    {**DONE, "timestamp": at(3)},
+    prompt(at(10), "c2", "Now in src", cwd="/work/api/src"),
+    reply(at(12), "c-m2", text("Still the same project."), "end_turn", usage=use(4, out=2), cwd="/work/api/src"),
+    {**DONE, "timestamp": at(13)},
+]
 
 
 def main_():
@@ -151,6 +173,7 @@ def main_():
         path = project / MAIN / "subagents" / f"agent-{name}.jsonl"
         write(path, rows)
         path.with_suffix(".meta.json").write_text(json.dumps({"agentType": "explorer", "toolUseId": tool_id}) + "\n")
+    write(ROOT / "projects" / MOVED / "session-moved.jsonl", moved, cwd="/work/api")
     events = [e for _, t in remove_copies([read(p) for p in find(ROOT)]) for e in t.events()]
     (ROOT / "expected.jsonl").write_text("".join(to_json(e) + "\n" for e in events), encoding="utf-8")
 

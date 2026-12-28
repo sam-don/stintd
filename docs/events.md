@@ -20,6 +20,11 @@ An implementation is correct when it turns `tests/fixtures/claude` into
   stay. When both copies are read together, the finished event wins.
 - Cowork and the Antigravity app take `client` from the source, not from the
   folder name.
+- `project` is an absolute path of at most 4,096 characters. Anything else is
+  `null`. Cowork's project is always `null`, because its `cwd` may be a sandbox
+  path. Claude Code uses `cwd`, and if that path or one of its parents encodes to
+  the transcript folder name, that parent is the project. `stintd events` prints
+  `project` as `null` unless `--content` is given.
 
 ## `turn`
 
@@ -32,6 +37,7 @@ One request and everything done in response.
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
 | `client` | The program it ran in, such as `cli`, `claude-desktop`, or `cowork`, or `null` |
+| `project` | The full local folder the turn ran in, or `null` when the agent does not record one |
 | `title` | Session title when the agent records one, *content* |
 | `prompt` | *Content* |
 
@@ -53,6 +59,7 @@ turns.
 | `subagent_id`, `subagent_name`, `parent_tool_id` | The subagent and the tool call that launched it |
 | `provider` | Who served the model, when the agent can use several, or `null` |
 | `client` | As for a turn |
+| `project` | As for a turn. A main-session call takes its turn's project. A subagent's call takes the folder the subagent ran in |
 | `output` | *Content* |
 
 Token buckets never overlap: `input`, `cache_read`, `cache_write_5m`,

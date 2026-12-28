@@ -14,7 +14,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
 from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 from stintd.wire import fields, message, whole
@@ -63,6 +63,7 @@ class Follower:
         self.keep_messages = content in ("no_tool_content", "full")
         self.keep_tools = content == "full"
         self.title = None
+        self.project = None
         self.turns = {}
         self.tools = {}
         self.messages = set()
@@ -72,6 +73,7 @@ class Follower:
         # Usage first, so every turn in it is already in the database.
         usage = self._usage()
         self.title = self._title() if self.keep_messages else None
+        self.project = self._project()
         order = []
         try:
             if (self.path / DATABASE).exists():
@@ -87,6 +89,14 @@ class Follower:
         except (OSError, ValueError, RecursionError):
             return None
         return as_text(meta.get("title")) or as_text(meta.get("name"))
+
+    def _project(self):
+        try:
+            meta = as_dict(json.loads((self.path / "meta.json").read_bytes()))
+        except (OSError, ValueError, RecursionError):
+            return None
+        paths = meta.get("workspacePaths")
+        return clean_project(as_text(paths[0]) if isinstance(paths, list) and paths else None)
 
     def _usage(self):
         try:
@@ -222,7 +232,7 @@ class Follower:
             origin = "human" if turn.id in order else "unknown"
             out.turns.append(Turn(**common, id=turn.id, origin=origin, start_ns=turn.start_ns,
                                   end_ns=turn.end_ns, outcome=outcome, client="cli",
-                                  title=self.title, prompt=turn.prompt))
+                                  project=self.project, title=self.title, prompt=turn.prompt))
             items = list(usage_by_turn.get(turn.id, {}).items())
             for index, (model, used) in enumerate(items):
                 tokens, calls = _tokens(used), max(1, as_count(used.get("modelCalls")))
@@ -231,14 +241,14 @@ class Follower:
                     start_ns=min(turn.start_ns or turn.end_ns, turn.end_ns), end_ns=turn.end_ns, complete=True,
                     error=outcome == "error", stop_reason=None, tokens=tokens, calls=calls,
                     cost_nano_usd=cost_nano_usd(model, tokens, calls=calls, at_ns=turn.end_ns), client="cli",
-                    output=turn.output if index == len(items) - 1 else None,
+                    project=self.project, output=turn.output if index == len(items) - 1 else None,
                 ))
             if not items and outcome in CUT_OFF.values() and turn.answered:
                 # Tokens were used, but Grok did not write down how many.
                 out.model_calls.append(ModelCall(
                     **common, turn_id=turn.id, id=f"{turn.id}/unknown", model=None, start_ns=turn.start_ns,
                     end_ns=turn.end_ns, complete=True, error=outcome == "error", stop_reason=None, tokens=None,
-                    client="cli", output=turn.output,
+                    client="cli", project=self.project, output=turn.output,
                 ))
             for tool_id, start, end in turn.tools:
                 name, error, tool_input, tool_output = self.tools.get(tool_id, (None, False, None, None))
