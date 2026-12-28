@@ -558,7 +558,7 @@ class Identity(unittest.TestCase):
             (BEFORE,),
         )
         self.store.db.execute("INSERT OR REPLACE INTO meta VALUES ('metrics_sent_ns', ?)", (AFTER,))
-        self.store.apply_identity("new-host", {"team": "platform"}, AFTER)
+        self.store.rewrite_waiting(None, None, "new-host", {"team": "platform"}, AFTER)
         body = json.loads(self.store.next_trace(AFTER)[1])
         keys = {item["key"]: item["value"]["stringValue"] for item in body["resourceSpans"][0]["resource"]["attributes"]}
         self.assertEqual((keys["host.name"], keys["service.instance.id"], keys["team"]),
@@ -572,7 +572,7 @@ class Identity(unittest.TestCase):
             "INSERT INTO counters (name, labels, start_ns, value, sent) VALUES ('stintd.cost.usd', '{}', ?, 0, 0)",
             (BEFORE,),
         )
-        self.store.apply_identity("new-host", {}, AFTER)
+        self.store.rewrite_waiting(None, None, "new-host", {}, AFTER)
         self.assertEqual([(c.name, c.value) for c in self.store.counters()], [("stintd.cost.usd", 0)])
 
     def test_attributes_alone_leave_counters(self):
@@ -580,7 +580,7 @@ class Identity(unittest.TestCase):
             "INSERT INTO counters (name, labels, start_ns, value, sent) VALUES ('stintd.turns', '{}', ?, 5, 5)",
             (BEFORE,),
         )
-        self.store.apply_identity("old-host", {"team": "a"}, AFTER)
+        self.store.rewrite_waiting(None, None, "old-host", {"team": "a"}, AFTER)
         self.assertEqual(self.store.counters()[0].value, 5)
 
     def test_largest_attributes_stay_under_a_megabyte(self):
@@ -723,7 +723,7 @@ class Reload(SyncCase):
             (AFTER,),
         )
         self.store.db.execute("INSERT OR REPLACE INTO meta VALUES ('metrics_sent_ns', ?)", (AFTER,))
-        self.store.apply_identity("old-host", {}, AFTER)
+        self.store.rewrite_waiting(None, None, "old-host", {}, AFTER)
         write_config(self.settings.directory, {
             "host_name": "new-host",
             "traces_url": f"{self.backend.url}/v1/traces",

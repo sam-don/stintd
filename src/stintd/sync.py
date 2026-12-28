@@ -193,8 +193,8 @@ def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns,
             problems += early
             if traces:
                 problems += sender.send_traces(store, traces, clock, stop=stop)
-            if metrics:
-                problems += sender.send_metrics(store, metrics, clock)
+            if metrics and not (stop is not None and stop()):
+                problems += sender.send_metrics(store, metrics, clock, stop=stop)
             return new, store.waiting_spans(), problems
         finally:
             store.close()

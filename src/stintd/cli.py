@@ -22,6 +22,7 @@ from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folde
 from stintd.store import better
 from stintd.settings import (
     SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_header_name, check_host_name, check_project_path,
+    settings_stamp,
 )
 from stintd.sync import state_dir, sync
 
@@ -434,34 +435,27 @@ def web_address(text):
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
-def _settings_stamp(directory):
-    found = []
-    for name in ("config.json", "credentials.json", "prices.json"):
-        try:
-            info = (directory / name).stat()
-            found.append((info.st_ino, info.st_size, info.st_mtime_ns))
-        except FileNotFoundError:
-            found.append(None)
-    return tuple(found)
-
-
 def run_sync(args):
     settings = Settings()
+    stamp = settings_stamp(settings.directory)
     config = settings.load()
     traces = settings.backend("traces", args.traces_url) if args.traces_url else config.backends["traces"]
     metrics = settings.backend("metrics", args.metrics_url) if args.metrics_url else config.backends["metrics"]
     if not (traces or metrics):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
-    stamp = _settings_stamp(settings.directory)
+    changed = lambda: settings_stamp(settings.directory) != stamp
     new, waiting, problems = sync(
         open_sources(config), traces, metrics, content=config.content, host=config.host,
         attributes=config.attributes, project_path=config.project_path,
-        stop=lambda: _settings_stamp(settings.directory) != stamp,
+        stop=changed,
     )
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
+    if changed():
+        print("stintd: settings changed, so some data was not sent. Run `stintd sync` again.", file=sys.stderr)
+        return 1
     return 1 if problems else 0
 
 
@@ -628,6 +622,7 @@ def set_config(args):
             where = destination or "the traces address once you set it"
             print(f"Content ({mode}) will be sent to {where}. Secrets are masked, but masking is never perfect.",
                   file=sys.stderr)
+            print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
         return 0
     if args.name == "project-path":
         mode = check_project_path(args.value) if args.value is not None else None
@@ -636,7 +631,10 @@ def set_config(args):
         if effective != "none":
             destination = settings.url("traces")
             where = destination or "the traces address once you set it"
-            print(f"Project path ({effective}) will be sent to {where}.", file=sys.stderr)
+            label = "Project folder name" if effective == "folder" else "Project path"
+            print(f"{label} ({effective}) will be sent to {where}.", file=sys.stderr)
+            if settings.content() != DEFAULT_CONTENT:
+                print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
         elif settings.content() != DEFAULT_CONTENT:
             print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
         return 0
@@ -662,6 +660,7 @@ def set_config(args):
         if mode != DEFAULT_CONTENT:
             print(f"Content ({mode}) will be sent to {url}. Secrets are masked, but masking is never perfect.",
                   file=sys.stderr)
+            print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
     return 0
 
 

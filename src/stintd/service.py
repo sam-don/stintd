@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from stintd import feed, sender
 from stintd.pricing import use as use_prices
-from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS
+from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS, settings_stamp
 from stintd.sources import folder_problem, is_dir, known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
 from stintd.sync import STATE, Collector, only_one, open_store
@@ -83,25 +83,17 @@ class Service:
         self.watch_settings()
         self.load_settings(startup=True)
 
-    def _file_stamp(self, name):
-        try:
-            info = (self.settings.directory / name).stat()
-        except FileNotFoundError:
-            return None
-        return (info.st_ino, info.st_size, info.st_mtime_ns)
-
-    def _settings_stamp(self):
-        return tuple(self._file_stamp(name) for name in (SETTINGS, CREDENTIALS, PRICES))
-
     def settings_changed(self):
         """Whether a settings file changed since the last successful or kept snapshot."""
-        return self._settings_stamp() != self.settings_stamp
+        return settings_stamp(self.settings.directory) != self.settings_stamp
 
     def watch_settings(self):
         self.settings.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.watcher.add(self.settings.directory)
 
     def load_settings(self, startup=False):
+        # Stamp first, so a write during loading is still seen as a change.
+        stamp = settings_stamp(self.settings.directory)
         try:
             config = self.settings.load()
             sources = self.sources if self.pinned else open_sources(config)
@@ -110,7 +102,7 @@ class Service:
                 raise
             # Keep using the last good settings.
             self.problems.update("settings", [f"settings: {error}"])
-            self.settings_stamp = self._settings_stamp()
+            self.settings_stamp = stamp
             return
         backends_changed = config.backends != self.backends
         identity_changed = self.config is None or config.host != self.config.host or config.attributes != self.config.attributes
@@ -125,7 +117,7 @@ class Service:
         self.collector.set_content(config.content)
         self.collector.set_project_path(config.project_path)
         self.config = config
-        self.settings_stamp = self._settings_stamp()
+        self.settings_stamp = stamp
         use_prices(config.prices or None)
         self.problems.update("settings", [])
         warnings = [*config.warnings, *config.price_warnings]
@@ -262,7 +254,7 @@ class Service:
         """
         if self.settings_changed():
             self.load_settings()
-        traces, metrics = self.backends["traces"], self.backends["metrics"]
+        traces = self.backends["traces"]
         if traces and self.store.next_trace(now):
             self.problems.update(
                 "traces", sender.send_traces(self.store, traces, self.clock, stop=self.settings_changed),
@@ -276,9 +268,15 @@ class Service:
                             self.store, self.backends["traces"], self.clock, stop=self.settings_changed,
                         ),
                     )
-        if metrics and self.metrics_at <= now:
-            self.problems.update("metrics", sender.send_metrics(self.store, metrics, self.clock))
-            self.metrics_at = now + METRICS_EVERY_NS
+        if self.settings_changed():
+            self.load_settings()
+        metrics = self.backends["metrics"]
+        if metrics and self.metrics_at <= now and not self.settings_changed():
+            self.problems.update(
+                "metrics", sender.send_metrics(self.store, metrics, self.clock, stop=self.settings_changed),
+            )
+            if not self.settings_changed():
+                self.metrics_at = now + METRICS_EVERY_NS
 
     def finish(self):
         """Save and send what is already known before stopping."""

@@ -384,10 +384,6 @@ class Store:
             return self.installed_ns
         return max(owned, key=lambda item: len(Path(item[0]).parts))[1]
 
-    def apply_identity(self, host, attributes, now_ns):
-        """Give waiting traces the new identity. Restart counters when the host changes."""
-        return self.rewrite_waiting(None, None, host, attributes, now_ns)
-
     def rewrite_waiting(self, content, project, host, attributes, now_ns):
         """Apply identity, content privacy, and project privacy to waiting traces in one pass."""
         attributes = dict(attributes or {})
@@ -397,7 +393,8 @@ class Store:
         if not identity_changed and not privacy:
             return False
         with self._transaction():
-            for row_id, body in self.db.execute("SELECT id, body FROM outbox").fetchall():
+            for (row_id,) in self.db.execute("SELECT id FROM outbox").fetchall():
+                body = self.db.execute("SELECT body FROM outbox WHERE id = ?", (row_id,)).fetchone()[0]
                 rewritten = otlp.rewrite(
                     body,
                     content if privacy else "full",
@@ -585,18 +582,6 @@ class Store:
         if limited != body:
             self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (limited, row_id))
         return len(body) - len(limited)
-
-    def limit_content(self, mode):
-        """Remove content that is no longer allowed from the traces still waiting."""
-        self.limit(mode, "full")
-
-    def limit(self, content, project):
-        """Remove content and project attributes that are no longer allowed."""
-        with self._transaction():
-            for row_id, body in self.db.execute("SELECT id, body FROM outbox").fetchall():
-                limited = otlp.limit(body, content, project)
-                if limited != body:
-                    self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (limited, row_id))
 
     def _drop(self, row_id, spans):
         self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))

@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest import mock
 
 from stintd import cli, doctor, otlp, sender, service
+from stintd import store as store_module
 from stintd.claude_transcript import Claude, encode_folder
 from stintd.events import ModelCall, Tokens, ToolCall, Turn
-from stintd.settings import Settings
-from stintd.store import Store
+from stintd.settings import Settings, file_stamp
 from stintd.sync import open_store, sync
 from stintd.watcher import Watcher
 from test_sync import AFTER, HOUR, SyncCase, attributes
@@ -105,6 +105,23 @@ class ProjectExport(unittest.TestCase):
             under = attributes(otlp.span(turn(f"{HOME}/{MARKER}"), project_path="folder"))
             self.assertEqual(under["stintd.project.name"], MARKER)
             self.assertNotIn(HOME_USER, json.dumps(under))
+            dotted = attributes(otlp.span(turn(f"{HOME}/."), project_path="folder"))
+            self.assertEqual(dotted["stintd.project.name"], "~")
+            self.assertNotIn(HOME_USER, json.dumps(dotted))
+
+    def test_home_symlink_uses_the_resolved_folder(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        real = Path(temp.name) / HOME_USER
+        real.mkdir()
+        link = Path(temp.name) / "home-link"
+        link.symlink_to(real)
+        with mock.patch.dict(os.environ, HOME=str(link)):
+            recorded = attributes(otlp.span(turn(str(real)), project_path="folder"))
+            self.assertEqual(recorded["stintd.project.name"], "~")
+            self.assertNotIn(HOME_USER, json.dumps(recorded))
+            via_link = attributes(otlp.span(turn(str(link)), project_path="folder"))
+            self.assertEqual(via_link["stintd.project.name"], "~")
 
     def test_values_are_masked(self):
         secret = "sk-ant-api03-1234567890abcdef"
@@ -189,9 +206,28 @@ class ProjectQueueAndSend(SyncCase):
                     text = body.decode()
                     self.assertEqual("A TITLE" in text, content != "metadata_only")
                     self.assertEqual("gen_ai.tool.call.arguments" in text, content == "full")
-                    metrics = otlp.metrics([], "host", READY)
-                    self.assertNotIn(b"stintd.project", metrics)
-                    self.assertNotIn(PROJECT.encode(), metrics)
+
+    def test_metrics_never_include_the_project(self):
+        settings = Settings(self.state / "settings")
+        settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
+        for content in ("metadata_only", "no_tool_content", "full"):
+            for project_path in ("none", "folder", "full"):
+                with self.subTest(content=content, project_path=project_path):
+                    self.backend.metrics.clear()
+                    self.backend.requests.clear()
+                    saved = self.store(f"{content}-{project_path}")
+                    self.queue(saved, content=content, project_path=project_path)
+                    self.assertTrue(saved.counters())
+                    sender.send_metrics(saved, settings.backend("metrics"), lambda: READY)
+                    self.assertTrue(self.backend.metrics)
+                    for request in self.backend.requests:
+                        self.assertNotIn(b"stintd.project", request["body"])
+                        self.assertNotIn(PROJECT.encode(), request["body"])
+                        self.assertNotIn(MARKER.encode(), request["body"])
+                    encoded = json.dumps(self.backend.metrics)
+                    self.assertNotIn("stintd.project", encoded)
+                    self.assertNotIn(PROJECT, encoded)
+                    self.assertNotIn(MARKER, encoded)
 
     def test_queued_downgrade_keeps_ids_and_counts(self):
         saved = self.store()
@@ -199,18 +235,18 @@ class ProjectQueueAndSend(SyncCase):
         before = json.loads(saved.next_trace(READY)[1])
         ids = [item["spanId"] for item in before["resourceSpans"][0]["scopeSpans"][0]["spans"]]
         count = saved.waiting_spans()
-        saved.limit("metadata_only", "folder")
+        saved.rewrite_waiting("metadata_only", "folder", saved.host, saved.attributes, READY)
         folder = saved.next_trace(READY)[1]
         self.assertIn(b"stintd.project.name", folder)
         self.assertNotIn(b"stintd.project.path", folder)
         self.assertNotIn(PROJECT.encode(), folder)
-        saved.limit("metadata_only", "none")
+        saved.rewrite_waiting("metadata_only", "none", saved.host, saved.attributes, READY)
         none = saved.next_trace(READY)[1]
         self.assertNotIn(b"stintd.project", none)
         after = json.loads(none)
         self.assertEqual([item["spanId"] for item in after["resourceSpans"][0]["scopeSpans"][0]["spans"]], ids)
         self.assertEqual(saved.waiting_spans(), count)
-        saved.limit("metadata_only", "full")
+        saved.rewrite_waiting("metadata_only", "full", saved.host, saved.attributes, READY)
         self.assertNotIn(b"stintd.project", saved.next_trace(READY)[1])
 
     def test_change_while_stopped_applies_through_sync_and_service(self):
@@ -267,20 +303,163 @@ class ProjectQueueAndSend(SyncCase):
             self.assertNotIn(b"stintd.project.path", body)
             self.assertNotIn(b"stintd.project.name", body)
 
-    def test_full_queue_and_too_large_keep_the_allowed_project(self):
+    def test_full_queue_keeps_the_allowed_project(self):
         saved = self.store()
-        self.queue(saved, content="full", project_path="folder")
-        saved.limit_content("metadata_only")
+        tools = [
+            ToolCall("claude", "s", "t", f"x{i}", "m", "Bash", AFTER, AFTER, False,
+                     input="in" * 9000, output="é" * 16_000)
+            for i in range(60)
+        ]
+        with mock.patch.object(store_module, "MAX_OUTBOX_BYTES", 2_000_000):
+            saved.record(
+                [("f", (1, 1), [turn(), call(), *tools])], READY, content="full", project_path="folder",
+            )
+        bodies = [body for body, in saved.db.execute("SELECT body FROM outbox ORDER BY id")]
+        self.assertTrue(bodies)
+        self.assertLessEqual(sum(map(len, bodies)), 2_000_000)
+        self.assertEqual(saved.dropped_spans, 0)
+        joined = b"".join(bodies)
+        self.assertIn(b"stintd.project.name", joined)
+        self.assertIn(MARKER.encode(), joined)
+        self.assertNotIn(PROJECT.encode(), joined)
+        self.assertNotIn(b"A TITLE", bodies[0])
+        self.assertNotIn(b"gen_ai.tool.call.result", bodies[0])
+
+    def test_too_large_span_keeps_the_allowed_project(self):
+        saved = self.store()
+        huge = turn(prompt="x" * 80_000, title="A TITLE")
+        saved.record([("f", (1, 1), [huge])], READY, content="full", project_path="folder")
+        row_id, body, spans, _ = saved.next_trace(READY)
+        self.assertEqual(spans, 1)
+        self.assertIn(b"A TITLE", body)
+        self.assertTrue(saved.trace_too_large(row_id, body))
+        smaller = saved.next_trace(READY)[1]
+        self.assertIn(b"stintd.project.name", smaller)
+        self.assertIn(MARKER.encode(), smaller)
+        self.assertNotIn(PROJECT.encode(), smaller)
+        self.assertNotIn(b"A TITLE", smaller)
+
+    def test_identity_content_and_project_change_together(self):
+        saved = self.store()
+        self.queue(saved, content="full", project_path="full")
+        saved.rewrite_waiting("metadata_only", "none", "new-host", {"team": "synth"}, READY)
         body = saved.next_trace(READY)[1]
-        self.assertIn(b"stintd.project.name", body)
+        payload = json.loads(body)
+        keys = {
+            item["key"]: item["value"]["stringValue"]
+            for item in payload["resourceSpans"][0]["resource"]["attributes"]
+        }
+        self.assertEqual(keys["host.name"], "new-host")
+        self.assertEqual(keys["team"], "synth")
         self.assertNotIn(b"A TITLE", body)
-        limited = otlp.smaller(body)
-        self.assertTrue(limited)
-        # A single span that is still too large loses content, not the allowed project.
-        one, _ = next(otlp.traces([turn()], "host", content="full", project_path="folder"))
-        stripped = otlp.limit_content(one, "metadata_only")
-        self.assertIn(b"stintd.project.name", stripped)
-        self.assertNotIn(b"A TITLE", stripped)
+        self.assertNotIn(b"stintd.project", body)
+        self.assertNotIn(PROJECT.encode(), body)
+        self.assertEqual(saved.host, "new-host")
+
+    def test_sync_stop_leaves_waiting_data(self):
+        settings = Settings(self.state / "settings")
+        settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
+        saved = self.store()
+        self.queue(saved, content="metadata_only", project_path="none")
+        waiting = saved.waiting_spans()
+        self.assertGreater(waiting, 0)
+        self.assertTrue(saved.counters())
+        saved.close()
+        new, left, problems = sync(
+            [], settings.backend("traces"), settings.backend("metrics"),
+            self.state / "state", lambda: READY, stop=lambda: True,
+        )
+        self.assertEqual((new, problems), (0, []))
+        self.assertEqual(left, waiting)
+        self.assertEqual(self.backend.traces, [])
+        self.assertEqual(self.backend.metrics, [])
+
+    def test_send_early_pauses_then_resumes(self):
+        settings = Settings(self.state / "settings")
+        settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        settings.set_project_path("full")
+        saved = self.store()
+        self.queue(saved, content="metadata_only", project_path="full")
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
+        settings.set_project_path("none")
+        running.send_early()
+        self.assertEqual(self.backend.traces, [])
+        self.assertGreater(saved.waiting_spans(), 0)
+        running.load_settings()
+        running.send_early()
+        self.assertTrue(self.backend.traces)
+        sent = json.dumps(self.backend.traces)
+        self.assertNotIn(PROJECT, sent)
+        self.assertNotIn("stintd.project", sent)
+
+    def test_change_during_loading_is_seen(self):
+        settings = Settings(self.state / "settings")
+        settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        settings.set_project_path("full")
+        saved = self.store()
+        self.queue(saved, content="metadata_only", project_path="full")
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
+        original = settings.load
+
+        def load():
+            config = original()
+            settings.set_project_path("none")
+            return config
+
+        with mock.patch.object(settings, "load", load):
+            running.load_settings()
+        self.assertTrue(running.settings_changed())
+        self.assertEqual(running.config.project_path, "full")
+        running.send(READY)
+        self.assertTrue(self.backend.traces)
+        sent = json.dumps(self.backend.traces)
+        self.assertNotIn(PROJECT, sent)
+        self.assertNotIn("stintd.project.path", sent)
+        self.assertFalse(running.settings_changed())
+
+    def test_metrics_follow_an_address_changed_while_sending(self):
+        other = type(self.backend)()
+        self.addCleanup(other.close)
+        settings = Settings(self.state / "settings")
+        settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
+        saved = self.store()
+        self.queue(saved, content="metadata_only", project_path="none")
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
+        original = sender.post
+
+        def post(backend, body):
+            if b"resourceSpans" in body:
+                settings.set_url("metrics", f"{other.url}/v1/metrics")
+            return original(backend, body)
+
+        with mock.patch("stintd.sender.post", post):
+            running.send(READY)
+        self.assertTrue(self.backend.traces)
+        self.assertEqual(self.backend.metrics, [])
+        self.assertTrue(other.metrics)
+        encoded = json.dumps(other.metrics)
+        self.assertNotIn("stintd.project", encoded)
+        self.assertNotIn(PROJECT, encoded)
+
+    def test_unreadable_settings_count_as_a_change(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        folder = self.state / "locked"
+        folder.mkdir()
+        path = folder / "config.json"
+        path.write_text("{}", encoding="utf-8")
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        stamp = file_stamp(path)
+        self.assertEqual(stamp[0], "error")
+        self.assertIsInstance(stamp[1], int)
 
     def test_local_history_keeps_the_full_path(self):
         saved = self.store()
@@ -304,15 +483,25 @@ class ProjectCommands(SyncCase):
         self.cli("set", "traces-url", "https://tempo.example/v1/traces")
         code, _, err = self.cli("set", "project-path", "folder")
         self.assertEqual(code, 0)
+        self.assertIn("Project folder name (folder) will be sent to", err)
         self.assertIn("https://tempo.example/v1/traces", err)
         self.assertEqual(Settings(self.state / "stintd").project_path(), "folder")
         code, _, err = self.cli("set", "project-path", "full")
         self.assertEqual(code, 0)
-        self.assertIn("full", err)
+        self.assertIn("Project path (full) will be sent to", err)
         code, _, err = self.cli("set", "project-path", "path")
         self.assertEqual(code, 1)
         self.assertIn("project-path must be one of", err)
-        self.cli("set", "content", "full")
+        code, _, err = self.cli("set", "content", "full")
+        self.assertEqual(code, 0)
+        self.assertIn("can still contain paths", err)
+        code, _, err = self.cli("set", "traces-url", "https://tempo.example/v1/traces")
+        self.assertEqual(code, 0)
+        self.assertIn("can still contain paths", err)
+        code, _, err = self.cli("set", "project-path", "folder")
+        self.assertEqual(code, 0)
+        self.assertIn("Project folder name (folder) will be sent to", err)
+        self.assertIn("can still contain paths", err)
         code, _, err = self.cli("set", "project-path", "none")
         self.assertEqual(code, 0)
         self.assertIn("can still contain paths", err)
@@ -355,6 +544,37 @@ class ProjectCommands(SyncCase):
             self.assertEqual(cli.main(["events", "--content", str(path)]), 0)
         projects = {json.loads(line).get("project") for line in stdout.getvalue().splitlines() if '"project"' in line}
         self.assertIn("/work/demo", projects)
+
+    def test_sync_says_when_settings_changed(self):
+        config = self.state / "stintd"
+        settings = Settings(config)
+        settings.set_url("traces", f"{self.backend.url}/v1/traces")
+        settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
+        config.joinpath("config.json").write_text(json.dumps({
+            "traces_url": f"{self.backend.url}/v1/traces",
+            "metrics_url": f"{self.backend.url}/v1/metrics",
+            "sources": {name: {"enabled": False} for name in
+                        ("claude", "claude-cowork", "antigravity", "antigravity-app",
+                         "grok", "grok-app", "opencode")},
+        }))
+        state = self.state / "xdg-state" / "stintd"
+        saved = open_store(state, AFTER)
+        saved.record([("f", (1, 1), events())], READY, content="metadata_only", project_path="none")
+        saved.close()
+        original = sender.post
+
+        def post(backend, body):
+            settings.set_project_path("folder")
+            return original(backend, body)
+
+        out, err = io.StringIO(), io.StringIO()
+        env = {"XDG_CONFIG_HOME": str(self.state), "XDG_STATE_HOME": str(self.state / "xdg-state")}
+        with mock.patch.dict(os.environ, env), mock.patch("stintd.sender.post", post):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["sync"])
+        self.assertEqual(code, 1)
+        self.assertIn("settings changed, so some data was not sent", err.getvalue())
+        self.assertIn("stintd sync", err.getvalue())
 
 
 if __name__ == "__main__":

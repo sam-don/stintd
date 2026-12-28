@@ -53,6 +53,21 @@ def settings_dir(environ=os.environ):
     return Path(environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stintd"
 
 
+def file_stamp(path):
+    """Identity of a settings file. An unreadable file is a change, not a crash."""
+    try:
+        info = Path(path).stat()
+    except OSError as error:
+        return ("error", error.errno)
+    return (info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def settings_stamp(directory):
+    """Stamp config, credentials, and prices. Take this before loading."""
+    directory = Path(directory)
+    return tuple(file_stamp(directory / name) for name in (SETTINGS, CREDENTIALS, PRICES))
+
+
 @dataclass(frozen=True)
 class Backend:
     url: str

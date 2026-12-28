@@ -76,27 +76,38 @@ def _home(home=None):
     return str(Path(os.environ.get("HOME") or Path.home()))
 
 
-def project_name(path, home=None):
+def home_roots(home=None):
+    """HOME and its resolved path, both normalised, so a symlink still matches."""
+    raw = _home(home)
+    roots = {os.path.normpath(raw)}
+    try:
+        roots.add(os.path.normpath(os.path.realpath(raw)))
+    except OSError:
+        pass
+    return roots
+
+
+def project_name(path, home=None, homes=None):
     """The folder name to export, `~` for the home folder, or None when there is none."""
     if not path:
         return None
-    trimmed = path.rstrip("/") or "/"
-    if trimmed == "/":
+    normalised = os.path.normpath(path)
+    if normalised == "/":
         return None
-    root = _home(home).rstrip("/") or "/"
-    if trimmed == root:
+    roots = home_roots(home) if homes is None else homes
+    if normalised in roots:
         return "~"
-    return Path(trimmed).name or None
+    return Path(normalised).name or None
 
 
-def project_attributes(path, mode, home=None):
+def project_attributes(path, mode, home=None, homes=None):
     """Project attributes allowed by `mode`. Unknown paths stay unknown."""
     if mode not in PROJECT_MODES:
         raise ValueError(f"project-path must be one of {', '.join(PROJECT_MODES)}")
     if mode == DEFAULT_PROJECT or not path:
         return {}
     found = {}
-    name = project_name(path, home)
+    name = project_name(path, home, homes)
     if name is not None:
         found[PROJECT_NAME] = mask(name)
     if mode == "full":
@@ -104,7 +115,7 @@ def project_attributes(path, mode, home=None):
     return found
 
 
-def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None):
+def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None, homes=None):
     """One span. Its ids depend only on the event, so sending twice is harmless."""
     event = filter_content(event, content)
     agent, session = event.agent, event.session_id
@@ -128,7 +139,7 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
             "stintd.turn.outcome": event.outcome,
             "stintd.session.title": prepare(event.title, MAX_TITLE_CHARS),
             "gen_ai.input.messages": _messages(role, event.prompt),
-            **project_attributes(event.project, project_path, home),
+            **project_attributes(event.project, project_path, home, homes),
         }
     elif event.type == "model_call":
         span_id = _id(16, agent, "model_call", event.id)
@@ -247,16 +258,6 @@ def _trace_request(resource, scope, spans):
             + b',"spans":[' + b",".join(spans) + b"]}]}]}")
 
 
-def reidentify(body, host, attributes=None):
-    """The same trace request with a new host and resource attributes. `service.name` stays."""
-    payload = json.loads(body)
-    for resource in payload["resourceSpans"]:
-        current = {item["key"]: item["value"] for item in resource["resource"]["attributes"]}
-        service = current.get("service.name", {}).get("stringValue")
-        resource["resource"] = _resource(service, host, attributes)
-    return _encode(payload)
-
-
 def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None, attributes=None,
            project_path=DEFAULT_PROJECT, home=None):
     """OTLP trace requests for events from one agent, as (body, number of spans) pairs.
@@ -264,9 +265,10 @@ def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None
     A single span over `max_bytes` still gets a request of its own.
     """
     resource = _resource(events[0].agent, host, attributes)
+    homes = home_roots(home) if project_path != DEFAULT_PROJECT else None
     spans, size = [], 0
     for event in events:
-        encoded = _encode(span(event, content, project_path, home))
+        encoded = _encode(span(event, content, project_path, home, homes))
         if spans and (len(spans) == max_spans or (max_bytes and size + len(encoded) > max_bytes)):
             yield _trace_request(resource, SCOPE, spans), len(spans)
             spans, size = [], 0

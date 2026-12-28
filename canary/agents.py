@@ -170,13 +170,14 @@ def check(agent, home):
 
 def project_problems(events, work):
     """Each CLI should record the folder it ran in. This is a local check, not an export."""
-    expected = str(work)
+    expected = str(work.resolve())
     found = []
     for event in events:
         if event.get("type") not in ("turn", "model_call"):
             continue
         project = event.get("project")
-        if project != expected:
+        recorded = str(Path(project).resolve()) if project else None
+        if recorded != expected:
             found.append(f"{event['type']} project is {project!r}, not the work folder")
             break
     return found

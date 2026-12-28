@@ -363,10 +363,12 @@ def send_traces(store, backend, clock=time.time_ns, stop=None):
     return problems
 
 
-def send_metrics(store, backend, clock=time.time_ns):
+def send_metrics(store, backend, clock=time.time_ns, stop=None):
     """Send the running totals. A failure needs no queue: the next total covers it."""
     counters = store.counters()
     if not counters:
+        return []
+    if stop is not None and stop():
         return []
     try:
         try:
@@ -376,6 +378,8 @@ def send_metrics(store, backend, clock=time.time_ns):
                 raise
             # An earlier request may have arrived although its answer was lost. The zeros
             # of new counters are then too old, and would be refused for ever.
+            if stop is not None and stop():
+                return []
             warning = post(backend, otlp.metrics(counters, store.host, clock(), zeros=False, attributes=store.attributes))
     except (Refused, Unavailable) as error:
         return [f"metrics: will retry: {error}"]
