@@ -50,7 +50,7 @@ class Doctor(SyncCase):
     def test_a_new_computer(self):
         found = self.examine([Claude(self.temp / "none")])
         self.assertEqual({n: c.status for n, c in found.items()},
-                         {"claude": "off", "service": "warn", "saved": "off", "traces": "off", "metrics": "off"})
+                         {"settings": "ok", "claude": "off", "service": "warn", "saved": "off", "traces": "off", "metrics": "off"})
         self.assertTrue(doctor.healthy(self.checks))
         self.assertFalse((self.state / "state.db").exists())
         self.assertFalse((self.state / "lock").exists())

@@ -264,10 +264,12 @@ class Follower:
 
 class Grok:
     agent = AGENT
+    id = "grok"
     name = "grok"
 
     def __init__(self, home=None):
-        self.root = Path(home or os.environ.get("GROK_HOME") or Path.home() / ".grok") / "agent-host" / "sessions"
+        self.directory = Path(home or os.environ.get("GROK_HOME") or Path.home() / ".grok")
+        self.root = self.directory / "agent-host" / "sessions"
 
     def watches(self, parts):
         return len(parts) < 2

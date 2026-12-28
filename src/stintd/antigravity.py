@@ -289,12 +289,14 @@ class Follower:
 
 class Antigravity:
     agent = AGENT
+    id = "antigravity"
     name = "antigravity"
     client = "cli"
     folder = "antigravity-cli"
 
     def __init__(self, home=None):
-        self.root = Path(home or Path.home() / ".gemini" / self.folder) / "brain"
+        self.directory = Path(home or Path.home() / ".gemini" / self.folder)
+        self.root = self.directory / "brain"
 
     def watches(self, parts):
         """Whether to watch a folder, given as its path below the root.
@@ -327,6 +329,7 @@ class Antigravity:
 class AntigravityApp(Antigravity):
     """The desktop app. It writes the same files as the CLI, in a folder of its own."""
 
+    id = "antigravity-app"
     name = "antigravity app"
     client = "app"
     folder = "antigravity"

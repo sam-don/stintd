@@ -91,6 +91,38 @@ before anything leaves the machine, though masking is never perfect. The first r
 past sessions as traces. Metrics count from then on. Prometheus needs
 `--web.enable-otlp-receiver`.
 
+## Choose what to read
+
+Each agent has a source id, such as `claude` or `grok`. By default stintd reads the usual
+folder, which `CLAUDE_CONFIG_DIR`, `GROK_HOME`, and the XDG variables can move. To also
+read another profile:
+
+```bash
+stintd config source add-dir claude ~/.claude-work
+stintd config source list
+```
+
+`set-dirs` replaces the list. Leave out `default` to ignore the usual folder. A folder is
+read once, even through a symlink. The same event is counted once, whichever profile it
+came from. `stintd config source disable grok` stops reading that agent and keeps what was
+already saved or is waiting to be sent.
+
+Use a different host name on each computer, or their totals will be mixed:
+
+```bash
+stintd config set host-name work-laptop
+stintd config resource set deployment.environment.name home
+```
+
+Prometheus puts extra attributes on `target_info` unless you join that series or set
+`promote_resource_attributes`. Names that become the same Prometheus label as a
+protected attribute, such as `host_name` or `stintd_project_path`, are refused.
+A broken `config.json`, `credentials.json`, or `prices.json` stops the service
+from starting. While it is running, a broken file keeps the last good settings.
+
+`prices.json` is loaded and checked with the other settings. Costing still uses the
+bundled prices; applying a user's own prices is a later change.
+
 ## Where it is going
 
 - **One small service** that reads several coding agents' local files, starting

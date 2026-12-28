@@ -365,7 +365,7 @@ class GrokCase(Case):
     def test_usage_says_which_turns_are_missing(self):
         self.grok.save("s1", [("t1", 1000, [])], usage=[("unfinished:t1", 10, 0, 0, 0, 0)])
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch("stintd.cli.all_sources", return_value=[self.grok.source]), redirect_stdout(out), redirect_stderr(err):
+        with mock.patch("stintd.cli.configured_sources", return_value=[self.grok.source]), redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(cli.main(["usage"]), 0)
         self.assertIn("1 turns that were cut off in the Grok CLI are not included", err.getvalue())
         self.assertNotIn("app", err.getvalue())

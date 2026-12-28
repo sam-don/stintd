@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from stintd import claude_state, grok_app
+from stintd.sources import is_dir
 from stintd.antigravity import Antigravity, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
@@ -327,24 +328,81 @@ READERS = {"claude": claude_state.read_sessions, "antigravity": antigravity, "an
            "grok": grok, "grok app": grok_build, "opencode": opencode}
 
 
-def folders():
+def _live_one(source, proc=PROC):
+    if source.id == "claude":
+        return claude_state.read_sessions(source.directory, proc)
+    if source.id == "antigravity":
+        return antigravity(source.directory, proc)
+    if source.id == "antigravity-app":
+        return antigravity_app(source.directory, proc)
+    if source.id == "grok":
+        return grok(source.directory, proc)
+    if source.id == "grok-app":
+        return grok_build(source.directory, proc)
+    if source.id == "opencode":
+        return opencode(source.directory, proc)
+    return []
+
+
+def _live_folders(source):
+    if source.id == "claude":
+        return [source.directory / "sessions"]
+    if source.id in ("antigravity", "antigravity-app"):
+        return [source.directory / "conversations", source.directory / "presence"]
+    if source.id == "grok":
+        found = [source.root, source.directory / "session-writers"]
+        try:
+            found += [source.root / lock.stem for lock in (source.directory / "session-writers").glob("*.lock")]
+        except OSError:
+            pass
+        return found
+    if source.id in ("grok-app", "opencode"):
+        return [source.root]
+    return []
+
+
+def folders(sources=None):
     """The folders whose files change when the answer of read_all() may change."""
-    grok_root = Grok().root
-    found = [claude_state.config_dir() / "sessions", grok_root, grok_root.parent / "session-writers",
-             grok_app.GrokApp().root, OpenCode().root]
-    # Grok keeps each session in a folder of its own.
-    found += [grok_root / lock.stem for lock in (grok_root.parent / "session-writers").glob("*.lock")]
-    for source in (Antigravity(), AntigravityApp()):
-        found += [source.root.parent / "conversations", source.root.parent / "presence"]
-    return [folder for folder in found if folder.is_dir()]
+    if sources is None:
+        grok_root = Grok().root
+        found = [claude_state.config_dir() / "sessions", grok_root, grok_root.parent / "session-writers",
+                 grok_app.GrokApp().root, OpenCode().root]
+        # Grok keeps each session in a folder of its own.
+        try:
+            found += [grok_root / lock.stem for lock in (grok_root.parent / "session-writers").glob("*.lock")]
+        except OSError:
+            pass
+        for source in (Antigravity(), AntigravityApp()):
+            found += [source.root.parent / "conversations", source.root.parent / "presence"]
+        return [folder for folder in found if is_dir(folder)]
+    found = []
+    for source in sources:
+        found += _live_folders(source)
+    return [folder for folder in found if is_dir(folder)]
 
 
-def read_all(readers=None):
+def read_all(readers=None, sources=None):
     """Return (sessions, problems). An agent that cannot be read does not hide the others."""
     sessions, problems = [], []
-    for agent, read in (readers or READERS).items():
-        try:
-            sessions += read()
-        except (OSError, ValueError, sqlite3.Error) as error:
-            problems.append(f"cannot read {agent} sessions: {error}")
-    return sessions, problems
+    if readers is None and sources is not None:
+        for source in sources:
+            try:
+                sessions += _live_one(source)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                problems.append(f"cannot read {source.name} sessions: {error}")
+    else:
+        for agent, read in (readers or READERS).items():
+            try:
+                sessions += read()
+            except (OSError, ValueError, sqlite3.Error) as error:
+                problems.append(f"cannot read {agent} sessions: {error}")
+    seen, unique = set(), []
+    for session in sessions:
+        if not hasattr(session, "session_id"):
+            unique.append(session)
+            continue
+        key = (session.agent, session.session_id, session.pid)
+        if key not in seen:
+            seen.add(key)
+            unique.append(session)
+    return unique, problems

@@ -111,6 +111,15 @@ class Feed(threading.Thread):
         self.watcher = None
         self.shown, self.line, self.number = None, None, 0
         self.looked = self.look_at = 0
+        self.replace_watches = False
+
+    def use(self, sources):
+        """Read these sources from now on. Clients stay connected."""
+        sources = tuple(sources)
+        self.read = lambda: live.read_all(sources=sources)
+        self.folders = lambda: live.folders(sources)
+        self.replace_watches = True
+        self.nudge()
 
     def nudge(self):
         """New usage was saved. Can be called from any thread."""
@@ -214,6 +223,10 @@ class Feed(threading.Thread):
         self.clients.append(client)
 
     def look(self):
+        if self.replace_watches and self.watcher:
+            self.watcher.close()
+            self.watcher = None
+            self.replace_watches = False
         if self.watcher is None:
             self.watcher = Watcher()
         # Before reading, so that no change is missed. Adding one again does nothing.

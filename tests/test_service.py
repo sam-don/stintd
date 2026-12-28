@@ -326,6 +326,7 @@ class Systemd(unittest.TestCase):
         text = systemd.unit_text('/a b/$x/50%/stintd', {"CLAUDE_CONFIG_DIR": '/c "d"\\e'})
         self.assertIn('ExecStart="/a b/$$x/50%%/stintd" run\n', text)
         self.assertIn('Environment="CLAUDE_CONFIG_DIR=/c \\"d\\"\\\\e"\n', text)
+        self.assertEqual(systemd.unquote(systemd.quote('/c "d"\\e%')), '/c "d"\\e%')
         with self.assertRaises(ValueError):
             systemd.unit_text("/a\nExecStart=/evil", {})
 

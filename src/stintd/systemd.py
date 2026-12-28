@@ -36,6 +36,25 @@ def quote(text):
     return f'"{text}"'
 
 
+def unquote(text):
+    """Undo quote() for one Environment= value."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
+    found, index = [], 0
+    while index < len(text):
+        if text[index] == "\\" and index + 1 < len(text):
+            found.append(text[index + 1])
+            index += 2
+        elif text[index:index + 2] == "%%":
+            found.append("%")
+            index += 2
+        else:
+            found.append(text[index])
+            index += 1
+    return "".join(found)
+
+
 def unit_text(program, environ=os.environ):
     environment = "".join(
         f"Environment={quote(f'{name}={environ[name]}')}\n" for name in PASSED_ON if environ.get(name)
