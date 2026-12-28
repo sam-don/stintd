@@ -443,12 +443,12 @@ class Reports(SyncCase):
         self.addCleanup(restore_tz)
         hours = 1_000_000_000 * 3600
         cases = (
-            ("Africa/Cairo", date(2026, 4, 24), 23),
-            ("Africa/Cairo", date(2026, 10, 29), 25),
-            ("America/Havana", date(2026, 3, 8), 23),
-            ("America/Havana", date(2026, 11, 1), 25),
-            ("Europe/Rome", date(2026, 3, 29), 23),
-            ("Europe/Rome", date(2026, 10, 25), 25),
+            ("Africa/Cairo", date(2025, 4, 25), 23),
+            ("Africa/Cairo", date(2025, 10, 30), 25),
+            ("America/Havana", date(2025, 3, 9), 23),
+            ("America/Havana", date(2025, 11, 2), 25),
+            ("Europe/Rome", date(2025, 3, 30), 23),
+            ("Europe/Rome", date(2025, 10, 26), 25),
         )
         for zone, day, length in cases:
             os.environ["TZ"] = zone
