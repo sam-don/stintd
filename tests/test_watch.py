@@ -477,6 +477,30 @@ class FeedAndPoll(Timed):
         text = watch.render(snapshot, source="standalone", now_ms=NOW)
         self.assertIn("saved usage  unknown", text)
 
+    def test_standalone_poll_reads_configured_sources(self):
+        config_home = self.temp / "xdg"
+        (config_home / "stintd").mkdir(parents=True)
+        (config_home / "stintd" / "config.json").write_text(
+            json.dumps({"sources": {"grok": {"enabled": False}}}), encoding="utf-8")
+        seen = {}
+
+        def fake(readers=None, sources=None):
+            seen["ids"] = None if sources is None else [source.id for source in sources]
+            return [], []
+
+        env = {"XDG_CONFIG_HOME": str(config_home), "HOME": str(self.temp / "home")}
+        with mock.patch.dict(os.environ, env), mock.patch("stintd.watch.live.read_all", side_effect=fake):
+            snapshot = watch.poll_snapshot(usage=lambda: None)
+        self.assertIn("claude", seen["ids"])
+        self.assertNotIn("grok", seen["ids"])
+        self.assertEqual(snapshot["problems"], [])
+
+        (config_home / "stintd" / "config.json").write_text("{", encoding="utf-8")
+        with mock.patch.dict(os.environ, env), mock.patch("stintd.watch.live.read_all", side_effect=fake):
+            snapshot = watch.poll_snapshot(usage=lambda: None)
+        self.assertEqual(snapshot["sessions"], [])
+        self.assertTrue(snapshot["problems"][0].startswith("settings: "))
+
     def test_real_stored_usage_is_shown_as_saved(self):
         from stintd.events import ModelCall, Tokens, Turn
 

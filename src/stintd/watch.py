@@ -388,9 +388,21 @@ def today_usage(directory=None, now_ns=None):
         return None
 
 
+def configured_read():
+    """Live sessions from the configured sources, as `stintd status` reads them."""
+    from stintd.settings import Settings
+    from stintd.sources import open_sources
+
+    try:
+        sources = open_sources(Settings().load())
+    except (OSError, ValueError) as error:
+        return [], [f"settings: {error}"]
+    return live.read_all(sources=sources)
+
+
 def poll_snapshot(read=None, usage=None):
     """Live sessions and usage, without talking to the service or writing anything."""
-    sessions, problems = (read or live.read_all)()
+    sessions, problems = (read or configured_read)()
     today = (usage or today_usage)()
     shown = [session.to_dict() if hasattr(session, "to_dict") else session for session in sessions]
     return {"sessions": shown, "today": today, "problems": list(problems)}
