@@ -79,8 +79,23 @@ class Service:
         self.gather_until = None
         self.look_at = 0
         self.metrics_at = 0
+        self.settings_stamp = None
         self.watch_settings()
         self.load_settings(startup=True)
+
+    def _file_stamp(self, name):
+        try:
+            info = (self.settings.directory / name).stat()
+        except FileNotFoundError:
+            return None
+        return (info.st_ino, info.st_size, info.st_mtime_ns)
+
+    def _settings_stamp(self):
+        return tuple(self._file_stamp(name) for name in (SETTINGS, CREDENTIALS, PRICES))
+
+    def settings_changed(self):
+        """Whether a settings file changed since the last successful or kept snapshot."""
+        return self._settings_stamp() != self.settings_stamp
 
     def watch_settings(self):
         self.settings.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -95,18 +110,22 @@ class Service:
                 raise
             # Keep using the last good settings.
             self.problems.update("settings", [f"settings: {error}"])
+            self.settings_stamp = self._settings_stamp()
             return
         backends_changed = config.backends != self.backends
         identity_changed = self.config is None or config.host != self.config.host or config.attributes != self.config.attributes
         prices_changed = self.config is None or config.prices != self.config.prices
-        # Before anything can be sent, because content may just have been turned off.
-        self.store.limit_content(config.content)
-        self.store.apply_identity(config.host, config.attributes, self.clock())
+        # Before anything can be sent, because content or the project may just have been turned off.
+        self.store.rewrite_waiting(
+            config.content, config.project_path, config.host, config.attributes, self.clock(),
+        )
         if not self.pinned:
             self._swap_sources(sources)
         self.backends = config.backends
         self.collector.set_content(config.content)
+        self.collector.set_project_path(config.project_path)
         self.config = config
+        self.settings_stamp = self._settings_stamp()
         use_prices(config.prices or None)
         self.problems.update("settings", [])
         warnings = [*config.warnings, *config.price_warnings]
@@ -227,17 +246,36 @@ class Service:
     def send_early(self):
         """Send traces while a long history is still being saved."""
         now = self.clock()
+        # Reloading mid-read would drop the followers in use, so pause instead.
+        if self.settings_changed():
+            return
         if self.backends["traces"] and self.store.next_trace(now) and not self.store.backing_off(now):
-            self.problems.update("traces", sender.send_traces(self.store, self.backends["traces"], self.clock))
+            self.problems.update(
+                "traces",
+                sender.send_traces(self.store, self.backends["traces"], self.clock, stop=self.settings_changed),
+            )
 
     def send(self, now):
         """Send traces that are due, and the totals once a minute.
 
         Totals are sent even when unchanged, or Prometheus treats them as gone.
         """
+        if self.settings_changed():
+            self.load_settings()
         traces, metrics = self.backends["traces"], self.backends["metrics"]
         if traces and self.store.next_trace(now):
-            self.problems.update("traces", sender.send_traces(self.store, traces, self.clock))
+            self.problems.update(
+                "traces", sender.send_traces(self.store, traces, self.clock, stop=self.settings_changed),
+            )
+            if self.settings_changed():
+                self.load_settings()
+                if self.backends["traces"] and self.store.next_trace(now):
+                    self.problems.update(
+                        "traces",
+                        sender.send_traces(
+                            self.store, self.backends["traces"], self.clock, stop=self.settings_changed,
+                        ),
+                    )
         if metrics and self.metrics_at <= now:
             self.problems.update("metrics", sender.send_metrics(self.store, metrics, self.clock))
             self.metrics_at = now + METRICS_EVERY_NS

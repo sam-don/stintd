@@ -165,7 +165,21 @@ def check(agent, home):
     problems = [f"doctor says: {c['message']}" for c in report if c["status"] != "ok"]
     events = read_events(agent, home)
     details += "\n--- events\n" + "\n".join(map(json.dumps, events))
-    return version, problems + problems_with(events, statuses), details
+    return version, problems + problems_with(events, statuses) + project_problems(events, work), details
+
+
+def project_problems(events, work):
+    """Each CLI should record the folder it ran in. This is a local check, not an export."""
+    expected = str(work)
+    found = []
+    for event in events:
+        if event.get("type") not in ("turn", "model_call"):
+            continue
+        project = event.get("project")
+        if project != expected:
+            found.append(f"{event['type']} project is {project!r}, not the work folder")
+            break
+    return found
 
 
 def read_events(agent, home):

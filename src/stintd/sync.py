@@ -10,6 +10,7 @@ from pathlib import Path
 
 from stintd import sender
 from stintd.events import DEFAULT_CONTENT
+from stintd.otlp import DEFAULT_PROJECT
 from stintd.sources import owner_of
 from stintd.store import SECOND, Store, better, ready_at
 
@@ -46,10 +47,11 @@ def open_store(directory, now_ns, sources=None):
 class Collector:
     """Saves new events from every agent, reading each session only as it changes."""
 
-    def __init__(self, store, sources, content=DEFAULT_CONTENT):
+    def __init__(self, store, sources, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT):
         self.store = store
         self.sources = sources
         self.content = content
+        self.project_path = project_path
         self.followers = {}
 
     def set_content(self, content):
@@ -57,6 +59,10 @@ class Collector:
         if content != self.content:
             self.content = content
             self.followers.clear()
+
+    def set_project_path(self, project_path):
+        """Change which project attributes newly queued traces include."""
+        self.project_path = project_path
 
     def collect(self, now_ns, paths=None, send=lambda: None):
         """Look at some sessions, or all of them. Return (new events, problems).
@@ -152,7 +158,9 @@ class Collector:
             group.append(file)
             size += len(file[2])
             if size >= GROUP_EVENTS or number == len(files):
-                new += self.store.record(group, now_ns, content=self.content, copies=copies)
+                new += self.store.record(
+                    group, now_ns, content=self.content, copies=copies, project_path=self.project_path,
+                )
                 group, size = [], 0
                 if number < len(files):
                     send()
@@ -163,26 +171,28 @@ class Collector:
 
 
 def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns, content=DEFAULT_CONTENT,
-         host=None, attributes=None):
+         host=None, attributes=None, project_path=DEFAULT_PROJECT, stop=None):
     """Do one round. Return (new events, spans still waiting, problems)."""
     directory = directory or state_dir()
     with only_one(directory):
         store = open_store(directory, clock(), sources)
         try:
-            store.limit_content(content)
-            if host is not None:
-                store.apply_identity(host, attributes or {}, clock())
+            use_host = store.host if host is None else host
+            use_attributes = store.attributes if host is None else (attributes or {})
+            store.rewrite_waiting(content, project_path, use_host, use_attributes, clock())
             store.ensure_roots(sources, clock())
             early = []
 
             def send():
                 if traces and not store.backing_off(clock()):
-                    early.extend(sender.send_traces(store, traces, clock))
+                    early.extend(sender.send_traces(store, traces, clock, stop=stop))
 
-            new, problems = Collector(store, sources, content=content).collect(clock(), send=send)
+            new, problems = Collector(store, sources, content=content, project_path=project_path).collect(
+                clock(), send=send,
+            )
             problems += early
             if traces:
-                problems += sender.send_traces(store, traces, clock)
+                problems += sender.send_traces(store, traces, clock, stop=stop)
             if metrics:
                 problems += sender.send_metrics(store, metrics, clock)
             return new, store.waiting_spans(), problems

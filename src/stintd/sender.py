@@ -330,11 +330,13 @@ def wait_ns(attempts):
     return int(seconds * random.uniform(0.5, 1) * 1_000_000_000)
 
 
-def send_traces(store, backend, clock=time.time_ns):
+def send_traces(store, backend, clock=time.time_ns, stop=None):
     """Send everything that is due. Return a list of problems."""
     problems = []
     accepted = traces_key(backend)
     while waiting := store.next_trace(clock()):
+        if stop is not None and stop():
+            break
         row_id, body, spans, attempts = waiting
         try:
             warning = post(backend, body)

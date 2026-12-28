@@ -1,9 +1,9 @@
 # Design
 
 Live session state, the [events](events.md) of each agent, the service with its
-Unix socket, optional masked content, local history reports, and the Grafana
-dashboards exist so far. Incoming OTLP telemetry, the settings app, price
-overrides, and project-path export options are planned.
+Unix socket, optional masked content, local history reports, project-path export
+options, and the Grafana dashboards exist so far. Incoming OTLP telemetry, the
+settings app, and price overrides are planned.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -195,9 +195,20 @@ paths when two projects share a name. JSON and CSV keep the full path.
 
 - Secrets are masked in every mode, but masking is never perfect.
 - A stricter mode also applies to traces already waiting to be sent.
-- The project path is kept in the local database for reports on this computer. It
-  is not sent by itself yet. Choosing the full path, the folder name, or nothing
-  for export is planned. Prompts, replies, and tool data can still contain paths.
+- The project path is kept in the local database for reports on this computer.
+  Export is a separate choice: `project-path` is `none` unless you change it.
+  `folder` sends `stintd.project.name`, and `full` also sends `stintd.project.path`,
+  on turn spans only. A project is never a metric label, a resource attribute, or
+  part of a span id. If the project is the home folder, the name is `~`. `/` has
+  no name. An unknown project stays unknown.
+- A stricter project choice removes what is no longer allowed from traces waiting
+  to be sent. A looser one adds nothing to them. Content privacy, project privacy,
+  and identity changes are applied to waiting traces together, before sending.
+- Settings are checked before each request. If they changed, sending stops and
+  they are reloaded. One request already being sent can still use the previous
+  setting.
+- Prompts, replies, and tool data can still contain paths when content is turned
+  on. Local logs and the live feed can contain paths. stintd does not export logs.
 - No product telemetry. Incoming telemetry, once it is built, will be accepted from this
   machine only.
 - Passwords, tokens, and secret headers are kept in their own file that only the user

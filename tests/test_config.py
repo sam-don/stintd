@@ -41,6 +41,7 @@ class SettingsLoad(unittest.TestCase):
     def test_defaults(self):
         config = self.settings.load()
         self.assertEqual(config.content, "metadata_only")
+        self.assertEqual(config.project_path, "none")
         self.assertEqual(config.attributes, {})
         self.assertTrue(all(source.enabled and source.directories == ("default",) for source in config.sources.values()))
 
@@ -76,6 +77,8 @@ class SettingsLoad(unittest.TestCase):
             {"sources": {"claude": {"directories": ["$HOME/x"]}}},
             {"sources": {"claude": {"options": {}}}},
             {"sources": {"claude": {"enabled": "no"}}},
+            {"project_path": "path"},
+            {"project_path": ""},
         ]
         for data in cases:
             with self.subTest(data=data):

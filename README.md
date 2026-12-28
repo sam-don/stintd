@@ -121,12 +121,15 @@ Sending
 ```
 
 By default it sends models, tokens, prices, times, tool names, ids, and the name of your
-computer, never titles, prompts, replies, or tool data. To include content in traces, run
-`stintd config set content no_tool_content` (titles, prompts, and replies) or
-`stintd config set content full` (also tool inputs and results). Secrets are masked
-before anything leaves the machine, though masking is never perfect. The first run sends
-past sessions as traces. Metrics count from then on. Prometheus needs
-`--web.enable-otlp-receiver`.
+computer, never titles, prompts, replies, tool data, or project paths. To include content
+in traces, run `stintd config set content no_tool_content` (titles, prompts, and replies)
+or `stintd config set content full` (also tool inputs and results). Secrets are masked
+before anything leaves the machine, though masking is never perfect. To include a
+project, run `stintd config set project-path folder` (the folder name) or
+`stintd config set project-path full` (also the full path). The default is `none`.
+Content, if you turn it on, can still contain paths. Local logs and the live feed can
+contain paths too. The first run sends past sessions as traces. Metrics count from then
+on. Prometheus needs `--web.enable-otlp-receiver`.
 
 ## Choose what to read
 

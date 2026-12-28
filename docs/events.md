@@ -24,7 +24,9 @@ An implementation is correct when it turns `tests/fixtures/claude` into
   `null`. Cowork's project is always `null`, because its `cwd` may be a sandbox
   path. Claude Code uses `cwd`, and if that path or one of its parents encodes to
   the transcript folder name, that parent is the project. `stintd events` prints
-  `project` as `null` unless `--content` is given.
+  `project` as `null` unless `--content` is given. Export of the project is a
+  separate setting, `project-path`. The default sends neither the path nor the
+  folder name.
 
 ## `turn`
 
