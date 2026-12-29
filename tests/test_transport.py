@@ -28,16 +28,16 @@ def _cli(directory, *args, stdin=""):
             return cli.main(["config", *args]), out.getvalue() + err.getvalue()
 
 
-def _expected_read_limit(secret):
+def _expected_read_limit(*secrets):
     """The documented rule, worked out here so that a change in sender is noticed."""
-    longest = max(len(secret), len(json.dumps(secret)[1:-1]))
+    longest = max(max(len(secret), len(json.dumps(secret)[1:-1])) for secret in secrets)
     return max(sender.ERROR_READ, longest + sender.ERROR_READ)
 
 
 def _echo_reply(secret, echo, kept, extra=" and more"):
     """An error reply that is `kept` bytes into `echo` when the read limit is reached.
 
-    `secret` and `echo` must be ASCII, so that one character is one byte.
+    `echo` must be ASCII, so that one character is one byte. `secret` can be any text.
     Only the start of an error is shown, so the padding is leading whitespace.
     It counts towards the limit, but is stripped before the reply is shown.
     The reply exactly fits the limit when `extra` is empty and `kept` is `len(echo)`.
@@ -45,6 +45,16 @@ def _echo_reply(secret, echo, kept, extra=" and more"):
     start = b'{"m": "bad key '
     padding = _expected_read_limit(secret) - len(start) - kept
     return b" " * padding + start + echo.encode() + extra.encode()
+
+
+def _echo_bytes_reply(secret, echo, kept, limit=None):
+    """Like _echo_reply, but `echo` is bytes, so `kept` can fall inside a character.
+
+    Pass `limit` when `secret` is not the only secret of the backend.
+    """
+    start = b'{"m": "bad key '
+    padding = (limit or _expected_read_limit(secret)) - len(start) - kept
+    return b" " * padding + start + echo + b" and more"
 
 
 class HeadersAndSettings(unittest.TestCase):
@@ -467,7 +477,9 @@ class Sending(SyncCase):
     def unauthorized_message(self, secret, answer):
         self.backend.answers = [401]
         self.backend.reason = answer
-        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-key", secret),), secrets=(secret,))
+        # Not every character fits in a header, and only the reply matters here.
+        headers = (("x-key", secret),) if secret.isascii() else ()
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=headers, secrets=(secret,))
         with self.assertRaises(sender.Unavailable) as raised:
             sender.post(backend, b'{"resourceSpans":[]}')
         return str(raised.exception)
@@ -504,6 +516,216 @@ class Sending(SyncCase):
             with self.subTest(name):
                 text = self.unauthorized_message(secret, answer)
                 self.assertTrue(text.endswith(f"bad key {piece}"), text)
+
+    def test_secret_cut_inside_a_character_is_redacted(self):
+        for character in ("\u00e4", "\u20ac", "\U0001f511"):
+            secret = f"made-up-p{character}ssword"
+            echo = secret.encode()
+            start = echo.index(character.encode())
+            limit = sender._read_limit([secret])
+            self.assertEqual(limit, _expected_read_limit(secret))
+            for kept in range(start + 1, start + len(character.encode())):
+                with self.subTest(character=character, kept=kept):
+                    answer = _echo_bytes_reply(secret, echo, kept)
+                    self.assert_cut_inside_a_character(answer, limit)
+                    text = self.unauthorized_message(secret, answer)
+                    self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+
+    def assert_cut_inside_a_character(self, answer, limit):
+        # The first byte left out continues a character, so its lead byte was kept.
+        self.assertEqual(answer[limit] & 0xC0, 0x80)
+
+    def basic_message(self, password, answer):
+        """What is shown when the backend answers 401 to this Basic password."""
+        self.backend.answers = [401]
+        self.backend.reason = answer
+        backend = Backend(f"{self.backend.url}/v1/traces", authorization=basic("user", password))
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(backend, b'{"resourceSpans":[]}')
+        return str(raised.exception)
+
+    def basic_limit(self, password):
+        # The whole header and its token are secrets too.
+        header = basic("user", password)
+        limit = _expected_read_limit(header, header.split(" ")[1], password)
+        self.assertEqual(sender._read_limit(sender.authorization_secrets(header)), limit)
+        return limit
+
+    def test_non_ascii_basic_password_is_redacted(self):
+        password = "made-up-p\u00e4ssword"
+        limit = self.basic_limit(password)
+        echo = password.encode()
+        kept = echo.index(b"\xc3") + 1
+        answer = _echo_bytes_reply(password, echo, kept, limit)
+        self.assert_cut_inside_a_character(answer, limit)
+        with self.subTest("cut inside a character"):
+            text = self.basic_message(password, answer)
+            self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+        for escaped in ("made-up-p\\u00e4ssword", "made-up-p\\u00E4ssword"):
+            with self.subTest(escaped=escaped):
+                text = self.basic_message(password, f'{{"m": "bad key {escaped}"}}'.encode())
+                self.assertTrue(text.endswith(': {"m": "bad key [redacted]"}'), text)
+
+    def test_basic_password_with_unprintable_characters_is_redacted(self):
+        # No-break space, soft hyphen, ideographic space, zero-width joiner.
+        for character in ("\u00a0", "\u00ad", "\u3000", "\u200d"):
+            password = f"made-up{character}p\u00e4ssword"
+            self.assertFalse(character.isprintable())
+            for echo in (password, json.dumps(password)[1:-1]):
+                with self.subTest(echo=ascii(echo)):
+                    text = self.basic_message(password, f'{{"m": "bad key {echo}"}}'.encode())
+                    self.assertTrue(text.endswith(': {"m": "bad key [redacted]"}'), text)
+
+    def test_cut_off_basic_password_with_unprintable_characters_is_redacted(self):
+        for character in ("\u00a0", "\u00ad", "\u3000", "\u200d"):
+            password = f"made-up{character}p\u00e4ssword"
+            limit = self.basic_limit(password)
+            for echo in (password.encode(), json.dumps(password)[1:-1].encode()):
+                # Every cut: before, inside and just after each special character.
+                for kept in range(4, len(echo)):
+                    with self.subTest(echo=echo, kept=kept):
+                        text = self.basic_message(password, _echo_bytes_reply(password, echo, kept, limit))
+                        self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+
+    def test_basic_password_with_a_space_at_either_end_is_redacted(self):
+        for space in (" ", "\u00a0"):
+            for password in (f"{space}made-up-password", f"made-up-password{space}"):
+                with self.subTest(password=ascii(password)):
+                    text = self.basic_message(password, password.encode())
+                    self.assertEqual(text, "HTTP 401 Unauthorized: [redacted]")
+
+    def test_warning_with_an_unprintable_basic_password_is_redacted(self):
+        handler = self.backend.server.RequestHandlerClass
+        password = "made-up\u00a0p\u00e4ssword"
+
+        def warning(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            message = f"bad\x1bkey {echoed[0]}"
+            answer = json.dumps({"partialSuccess": {"rejectedSpans": 5, "errorMessage": message}}).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(answer)))
+            request.end_headers()
+            request.wfile.write(answer)
+
+        # A password under four characters hides all of the server's words.
+        cases = ((password, "5 rejected: bad key [redacted]"), ("a\u00a0b", "5 rejected"))
+        echoed = [password]
+        for secret, expected in cases:
+            echoed[0] = secret
+            backend = Backend(f"{self.backend.url}/v1/traces", authorization=basic("user", secret))
+            with self.subTest(expected), mock.patch.object(handler, "do_POST", warning):
+                self.assertEqual(sender.post(backend, b'{"resourceSpans":[]}'), expected)
+
+    def test_status_line_with_an_unprintable_secret_is_redacted(self):
+        handler = self.backend.server.RequestHandlerClass
+        password = "made-up\u00a0p\u00e4ssword"
+
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            # Written, and read by http.client, as Latin-1.
+            request.send_response(401, f"bad\tkey {password}")
+            request.send_header("Content-Length", "0")
+            request.end_headers()
+
+        backend = Backend(f"{self.backend.url}/v1/traces", authorization=basic("user", password))
+        with mock.patch.object(handler, "do_POST", reply):
+            with self.assertRaises(sender.Unavailable) as raised:
+                sender.post(backend, b'{"resourceSpans":[]}')
+        self.assertEqual(str(raised.exception), "HTTP 401 bad key [redacted]")
+
+    def test_replacement_characters_from_the_server_are_kept(self):
+        secret = "made-up-p\u00e4ssword"
+        answers = {
+            "written by the server": "bad key made-up-p\ufffd".encode(),
+            "half a character, but not cut by stintd": b"bad key made-up-p\xc3",
+        }
+        for name, answer in answers.items():
+            with self.subTest(name):
+                text = self.unauthorized_message(secret, answer)
+                self.assertTrue(text.endswith("bad key made-up-p\ufffd"), text)
+        with self.subTest("before the cut"):
+            echo = "caf\ufffd made-up-p\u00e4".encode()
+            text = self.unauthorized_message(secret, _echo_bytes_reply(secret, echo, len(echo) - 1))
+            self.assertTrue(text.endswith("bad key caf\ufffd [redacted]"), text)
+
+    def test_ascii_escaped_secret_is_redacted(self):
+        # Uppercase escapes by secret. An escaped backslash before "u00e4" is not an escape.
+        uppercase = {
+            "made-up-p\u00e4ssword": "made-up-p\\u00E4ssword",
+            "made-up-p\U0001f511ssword": "made-up-p\\uD83D\\uDD11ssword",
+            'made-up-"p\\u00e4\u00e4': 'made-up-\\"p\\\\u00e4\\u00E4',
+        }
+        for secret, upper in uppercase.items():
+            lower = json.dumps(secret)[1:-1]
+            for echo in (lower, upper):
+                with self.subTest(echo=echo):
+                    self.assertEqual(json.loads(f'"{echo}"'), secret)
+                    text = self.unauthorized_message(secret, f'{{"m": "bad key {echo}"}}'.encode())
+                    self.assertTrue(text.endswith(': {"m": "bad key [redacted]"}'), text)
+
+    def test_ascii_escaped_secret_cut_off_by_the_read_limit_is_redacted(self):
+        secret = "made-up-p\u00e4ssword"
+        for echo in ("made-up-p\\u00e4ssword", "made-up-p\\u00E4ssword"):
+            # From just after the backslash, through the whole escape, to the last character.
+            for kept in range(echo.index("\\") + 1, len(echo)):
+                with self.subTest(echo=echo, kept=kept):
+                    text = self.unauthorized_message(secret, _echo_reply(secret, echo, kept))
+                    self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+
+    def test_the_longest_cut_off_piece_is_redacted(self):
+        # The last "\\u00" is also the start of both escaped forms.
+        secret = "\u00e4\u00f6made-up\u00fc\u00e4"
+        for echo in (json.dumps(secret)[1:-1], "\\u00E4\\u00F6made-up\\u00FC\\u00E4"):
+            for kept in (10, len(echo) - 8, len(echo) - 2):
+                with self.subTest(echo=echo, kept=kept):
+                    text = self.unauthorized_message(secret, _echo_reply(secret, echo, kept))
+                    self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+
+    def test_protobuf_error_with_a_non_ascii_secret(self):
+        secret = "made-up-p\u00e4ssword"
+        limit = _expected_read_limit(secret)
+        self.assertEqual(sender._read_limit([secret]), limit)
+
+        def answer(message):
+            size = len(message)
+            return b"\x12" + bytes([size & 0x7F | 0x80, size >> 7]) + message
+
+        def padded(kept):
+            start = b"bad key "
+            return answer(b" " * (limit - 3 - len(start) - kept) + start + secret.encode() + b" and more")
+
+        # The limit falls between this whole message and the next field.
+        message = b"bad key made-up"
+        before = b"\x12" + bytes([len(message)]) + message
+        size = limit - len(before) - 3
+        between = before + b"\x1a" + bytes([size & 0x7F | 0x80, size >> 7]) + b"x" * size
+        self.assertEqual(len(between), limit)
+        half = secret.encode().index(b"\xc3") + 1
+        whole = "bad key " + json.dumps(secret)[1:-1]
+        cases = {
+            # A message that was cut is not shown at all.
+            "cut inside a character": (padded(half), "HTTP 401 Unauthorized"),
+            # The server wrote only a piece of the secret, so nothing was cut off.
+            "cut after the message": (between + b"\x22\x01x", "HTTP 401 Unauthorized: bad key made-up"),
+            "escaped, not cut": (answer(whole.encode() + b" " * 200), "HTTP 401 Unauthorized: bad key [redacted]"),
+        }
+        self.assertEqual(cases["cut inside a character"][0][:limit][-1:], b"\xc3")
+        handler = self.backend.server.RequestHandlerClass
+        for name, (reply, expected) in cases.items():
+            def error(request, reply=reply):
+                request.rfile.read(int(request.headers.get("Content-Length") or 0))
+                request.send_response(401)
+                request.send_header("Content-Type", "application/x-protobuf")
+                request.send_header("Content-Length", str(len(reply)))
+                request.end_headers()
+                request.wfile.write(reply)
+
+            backend = Backend(f"{self.backend.url}/v1/traces", encoding="protobuf", secrets=(secret,))
+            with self.subTest(name), mock.patch.object(handler, "do_POST", error):
+                with self.assertRaises(sender.Unavailable) as raised:
+                    sender.post(backend, b'{"resourceSpans":[]}')
+                self.assertEqual(str(raised.exception), expected)
 
     def test_short_public_header_keeps_rejection_count(self):
         handler = self.backend.server.RequestHandlerClass
