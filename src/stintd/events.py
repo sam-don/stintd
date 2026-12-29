@@ -5,12 +5,54 @@ implementation gets exactly the same numbers.
 """
 
 import json
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 
 ORIGINS = ("human", "agent", "system", "unknown")
 OUTCOMES = ("completed", "error", "interrupted")
 CONTENT_MODES = ("metadata_only", "no_tool_content", "full")
 DEFAULT_CONTENT = "metadata_only"
+MAX_PROJECT = 4096
+
+
+def clean_text(value):
+    """Replace lone surrogates so SQLite can store the string."""
+    if not isinstance(value, str):
+        return value
+    return value.encode("utf-8", "replace").decode("utf-8")
+
+
+def clean_project(value):
+    """An absolute path of at most 4,096 characters, or None when it is unknown.
+
+    Lone surrogates are replaced first, because SQLite refuses them and would
+    stop the whole save.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    value = clean_text(value)
+    if not value or len(value) > MAX_PROJECT or not value.startswith("/"):
+        return None
+    return value
+
+
+# Content fields are not stored in the history tables.
+_HISTORY_SKIP = {"prompt", "title", "output", "input", "type"}
+
+
+def clean_event(event):
+    """Make every history text field safe to bind to SQLite."""
+    changes = {}
+    for item in fields(event):
+        value = getattr(event, item.name)
+        if item.name == "project":
+            cleaned = clean_project(value)
+            if cleaned != value:
+                changes[item.name] = cleaned
+        elif item.name not in _HISTORY_SKIP and isinstance(value, str):
+            cleaned = clean_text(value)
+            if cleaned != value:
+                changes[item.name] = cleaned
+    return replace(event, **changes) if changes else event
 
 
 @dataclass(frozen=True)
@@ -48,6 +90,8 @@ class Turn:
     outcome: str | None = None
     # The program it ran in, such as cli or claude-desktop, when the agent says.
     client: str | None = None
+    # The full local folder, or None when the agent does not record one.
+    project: str | None = None
     title: str | None = field(default=None, metadata={"content": True})
     prompt: str | None = field(default=None, metadata={"content": True})
     type: str = "turn"
@@ -79,6 +123,7 @@ class ModelCall:
     # Who served the model, when the agent can use several.
     provider: str | None = None
     client: str | None = None
+    project: str | None = None
     output: str | None = field(default=None, metadata={"content": True})
     type: str = "model_call"
 

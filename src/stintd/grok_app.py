@@ -14,7 +14,7 @@ import sqlite3
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from stintd.events import DEFAULT_CONTENT, ModelCall, ToolCall, Turn
+from stintd.events import DEFAULT_CONTENT, ModelCall, ToolCall, Turn, clean_project
 from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 
 AGENT, CLIENT = "grok", "app"
@@ -46,6 +46,7 @@ class _Session:
     parent: str | None = None
     kind: str | None = None
     title: str | None = None
+    project: str | None = None
     # What was read last time, or None when it can still change without notice.
     seen: int | None = None
     turns: list = field(default_factory=list)
@@ -178,6 +179,7 @@ class Follower:
         self.keep_messages = content in ("no_tool_content", "full")
         self.keep_tools = content == "full"
         self.sessions = {}
+        self.projects = {}
 
     def update(self):
         out = Transcript(NAME)
@@ -189,8 +191,10 @@ class Follower:
                     copied = {h["bubbleId"] for h in headers
                               if h.get("type") == 1 and owners.setdefault(h["bubbleId"], session_id) != session_id}
                     session = found[session_id] = self.sessions.get(session_id) or _Session()
-                    if session.seen == marker:
+                    if session.seen == marker and session_id in self.projects:
+                        session.project = self.projects[session_id]
                         continue
+                    session.project = self._project(db, session_id)
                     helper = as_dict(about.get("subagentInfo"))
                     session.parent = as_text(helper.get("parentComposerId"))
                     session.kind = as_text(helper.get("subagentTypeName"))
@@ -201,6 +205,7 @@ class Follower:
                     )
                     unfinished = any(t.outcome is None for t in session.turns)
                     session.seen = None if unfinished else marker
+                self.projects = {session_id: session.project for session_id, session in found.items()}
         except sqlite3.Error as error:
             raise ValueError(f"cannot read {self.path}: {error}") from None
         self.sessions = found
@@ -221,6 +226,15 @@ class Follower:
             return above and (above[0], above[1], launch[1])
         return parent, *launch
 
+    def _project(self, db, session_id):
+        try:
+            row = db.execute("SELECT value FROM composerHeaders WHERE composerId = ?", (session_id,)).fetchone()
+        except sqlite3.Error:
+            return None
+        about = as_dict(_load(row[0])) if row and row[0] else {}
+        path = as_text(as_dict(as_dict(about.get("workspaceIdentifier")).get("uri")).get("fsPath"))
+        return clean_project(path)
+
     def _add(self, out, session_id, session):
         root, link, helper = session_id, None, {}
         if session.parent:
@@ -229,18 +243,19 @@ class Follower:
             root = link[0] if link else session.parent
             helper = {"subagent_id": session_id, "subagent_name": session.kind, "parent_tool_id": link and link[2]}
         common = {"agent": AGENT, "session_id": root}
+        project = self.projects.get(root)
         for turn in session.turns:
             turn_id = (link and link[1]) if session.parent else turn.id
             done = turn.outcome is not None
             if not session.parent:
                 out.turns.append(Turn(**common, id=turn.id, origin="human", start_ns=turn.start_ns,
                                       end_ns=turn.end_ns, outcome=turn.outcome, client=CLIENT,
-                                      title=session.title, prompt=turn.prompt))
+                                      project=project, title=session.title, prompt=turn.prompt))
             if turn.replies:
                 out.model_calls.append(ModelCall(
                     **common, turn_id=turn_id, id=turn.id, model=turn.model, start_ns=turn.start_ns, end_ns=turn.end_ns,
                     complete=done and (link is not None or not session.parent), error=False, stop_reason=None,
-                    tokens=None, client=CLIENT, output="\n\n".join(turn.outputs) or None, **helper,
+                    tokens=None, client=CLIENT, project=project, output="\n\n".join(turn.outputs) or None, **helper,
                 ))
             for tool_id, name, start, end, error, tool_input, tool_output in turn.tools:
                 out.tool_calls.append(ToolCall(

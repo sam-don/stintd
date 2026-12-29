@@ -1,9 +1,9 @@
 # Design
 
 Live session state, the [events](events.md) of each agent, the service with its
-Unix socket, optional masked content, and the Grafana dashboards exist so far.
-Incoming OTLP telemetry, the settings app, price overrides, and project-path
-options are planned.
+Unix socket, optional masked content, local history reports, and the Grafana
+dashboards exist so far. Incoming OTLP telemetry, the settings app, price
+overrides, and project-path export options are planned.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -64,8 +64,16 @@ to these buckets, so nothing later needs to know which agent it came from.
 
 ## Delivery
 
-- What was read, the running totals, and the traces to send are saved in one SQLite
-  transaction, so a crash cannot lose or repeat part of it.
+- What was read, the running totals, the local history, and the traces to send are
+  saved in one SQLite transaction, so a crash cannot lose or repeat part of it.
+- The database keeps one metadata row per finished turn, model call, and tool call.
+  Turns and model calls keep the full project path when the agent records one.
+  Titles, prompts, replies, and tool data are never stored in these tables. `null`
+  means unknown. The first saved version of an event is kept, and only an unknown
+  project can be filled in later.
+- An upgrade from an older database fills `roots` first, then clears `files` so
+  every session is read again. Events already counted or sent are not counted or
+  sent again.
 - Traces wait in a queue of up to 64 MB. When it is full, the oldest lose their content. If
   that is not enough, the oldest are dropped and counted.
 - A request stays under 1 MB. If a backend says that is too large, it is sent in halves, and
@@ -168,6 +176,15 @@ client connects and reads. Each message is one line of JSON:
   was missed. That is at most twice a second.
 - The view has a thread of its own. If it fails, collecting goes on.
 
+## Local reports
+
+`stintd usage`, `stintd sessions`, and `stintd show` read the local database
+without writing or migrating it. If the database is missing, older, or behind,
+they also read the configured sources for sessions that are not saved yet.
+Disabled sources keep the history already saved. Days are local calendar days.
+Usage belongs to the day a call or turn ended. Tables show folder names, or full
+paths when two projects share a name. JSON and CSV keep the full path.
+
 ## Privacy
 
 | Mode | What leaves the machine |
@@ -178,8 +195,9 @@ client connects and reads. Each message is one line of JSON:
 
 - Secrets are masked in every mode, but masking is never perfect.
 - A stricter mode also applies to traces already waiting to be sent.
-- The project path is not sent by itself yet. Choosing the full path, the folder name, or
-  nothing is planned. Prompts, replies, and tool data can still contain paths.
+- The project path is kept in the local database for reports on this computer. It
+  is not sent by itself yet. Choosing the full path, the folder name, or nothing
+  for export is planned. Prompts, replies, and tool data can still contain paths.
 - No product telemetry. Incoming telemetry, once it is built, will be accepted from this
   machine only.
 - Passwords, tokens, and secret headers are kept in their own file that only the user

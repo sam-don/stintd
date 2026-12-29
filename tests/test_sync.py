@@ -197,7 +197,7 @@ class Delivery(SyncCase):
         self.assertEqual(self.sync(), (0, 0, []))
         ids = [s["spanId"] for s in self.backend.spans()]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(self.backend.totals()[("stintd.tokens", "claude", "claude-opus-5-6", "output")], 155)
+        self.assertEqual(self.backend.totals()[("stintd.tokens", "claude", "claude-opus-5-6", "output")], 159)
 
     def _queue(self, spans=1):
         saved = store.Store(self.state / "state.db", "host", self.now)
@@ -290,11 +290,11 @@ class Metrics(SyncCase):
         self.install()
         self.sync()
         totals = self.backend.totals()
-        self.assertEqual(totals[("stintd.tokens", "claude", "claude-opus-5-6", "input")], 130)
+        self.assertEqual(totals[("stintd.tokens", "claude", "claude-opus-5-6", "input")], 138)
         self.assertEqual(totals[("stintd.tokens", "claude", "claude-opus-5-6", "cache_read")], 7300)
         self.assertEqual(totals[("stintd.tokens", "claude", "made-up-model", "output")], 3)
         self.assertNotIn(("stintd.cost.usd", "claude", "made-up-model"), totals)
-        self.assertEqual(totals[("stintd.turns", "claude", "human", "completed")], 3)
+        self.assertEqual(totals[("stintd.turns", "claude", "human", "completed")], 5)
         self.assertEqual(totals[("stintd.turns", "claude", "agent", "error")], 1)
 
     def test_a_new_series_starts_at_zero_until_accepted(self):

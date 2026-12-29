@@ -38,14 +38,24 @@ $ stintd usage
 AGENT   MODEL                      CALLS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  API PRICE
 claude  claude-haiku-4-5-20251001      2      7           0          400       4      $0.00
 claude  claude-haiku-5-5               3  2,500     100,000            0     250      $0.03
-claude  claude-opus-5-6                6    130       7,300          500     155      $0.01
+claude  claude-opus-5-6                8    138       7,300          500     159      $0.01
 claude  made-up-model                  1      7           0            0       3    unknown
 ```
 
 The price is what the same tokens would cost on the public API, not what you pay on
 a subscription. For Grok it is a rougher guess, because Grok records tokens per turn.
+`stintd usage --by day,project` groups the same totals by local day, project, agent,
+or model. `stintd sessions` lists saved sessions, and `stintd show SESSION` shows one
+session's turns. These reports read the local database and do not write it. If the
+service is stopped or still indexing, they also read sessions the database does not
+yet reflect. `--project` matches a folder name, or an exact path when the value
+contains `/`. `--since` and `--until` take `today`, `7d`, or `YYYY-MM-DD`; `--until`
+includes that whole day.
+
 `stintd events FILE` prints what happened in a transcript, without
-prompts or tool data unless you add `--content`. `status` and `usage` take `--json`.
+prompts or tool data unless you add `--content`. Without `--content`, `project` is
+also left out, so a pasted line does not gain a home path. `status`, `usage`,
+`sessions`, and `show` take `--json`. `usage`, `sessions`, and `show` also take `--csv`.
 
 ## Try it
 
