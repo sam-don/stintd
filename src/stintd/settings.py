@@ -469,17 +469,23 @@ class Settings:
     def __init__(self, directory=None):
         self.directory = directory or settings_dir()
 
+    def _read(self, name):
+        return _load(self.directory / name)
+
+    def _write(self, name, data):
+        _save(self.directory / name, data)
+
     def load(self):
         """Read settings, credentials and prices once, and return one validated snapshot."""
         from stintd.pricing import load_user
 
-        data = _load(self.directory / SETTINGS)
-        credentials = _load(self.directory / CREDENTIALS)
+        data = self._read(SETTINGS)
+        credentials = self._read(CREDENTIALS)
         prices, price_warnings = load_user(self.directory)
         return parse_config(data, credentials, prices, price_warnings)
 
     def url(self, signal):
-        url = _load(self.directory / SETTINGS).get(f"{signal}_url")
+        url = self._read(SETTINGS).get(f"{signal}_url")
         if url is None:
             return None
         if not isinstance(url, str):
@@ -487,50 +493,50 @@ class Settings:
         return check_url(url)
 
     def set_url(self, signal, url):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop(f"{signal}_url", None)
         if url is not None:
             data[f"{signal}_url"] = check_signal(signal, check_url(url))
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def content(self):
-        mode = _load(self.directory / SETTINGS).get("content")
+        mode = self._read(SETTINGS).get("content")
         return DEFAULT_CONTENT if mode is None else check_content(mode)
 
     def set_content(self, mode):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop("content", None)
         if mode is not None:
             data["content"] = check_content(mode)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def project_path(self):
-        mode = _load(self.directory / SETTINGS).get("project_path")
+        mode = self._read(SETTINGS).get("project_path")
         return DEFAULT_PROJECT if mode is None else check_project_path(mode)
 
     def set_project_path(self, mode):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop("project_path", None)
         if mode is not None:
             data["project_path"] = check_project_path(mode)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def host_name(self):
-        name = _load(self.directory / SETTINGS).get("host_name")
+        name = self._read(SETTINGS).get("host_name")
         return default_host() if name is None else check_host_name(name)
 
     def set_host_name(self, name):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop("host_name", None)
         if name is not None:
             data["host_name"] = check_host_name(name)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def attributes(self):
-        return check_attributes(_load(self.directory / SETTINGS).get("resource_attributes"))
+        return check_attributes(self._read(SETTINGS).get("resource_attributes"))
 
     def set_attribute(self, key, value):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         attributes = dict(data.get("resource_attributes") or {})
         if value is None:
             attributes.pop(key, None)
@@ -541,10 +547,10 @@ class Settings:
             data["resource_attributes"] = attributes
         else:
             data.pop("resource_attributes", None)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def source_entry(self, source_id):
-        sources = _load(self.directory / SETTINGS).get("sources") or {}
+        sources = self._read(SETTINGS).get("sources") or {}
         if not isinstance(sources, dict):
             raise ValueError("sources must be an object")
         return sources.get(source_id)
@@ -554,10 +560,10 @@ class Settings:
             data["sources"] = sources
         else:
             data.pop("sources", None)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def _edit_source(self, source_id, change):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         sources = dict(data.get("sources") or {})
         current = sources.get(source_id)
         if source_id in SOURCE_IDS:
@@ -651,36 +657,36 @@ class Settings:
         self.set_source_directories(source_id, directories)
 
     def reset_source(self, source_id):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         sources = dict(data.get("sources") or {})
         if source_id not in SOURCE_IDS and source_id not in sources:
             raise ValueError(f"unknown source {source_id}")
         sources.pop(source_id, None)
         self._save_sources(data, sources)
     def encoding(self, signal):
-        value = _load(self.directory / SETTINGS).get(f"{signal}_encoding")
+        value = self._read(SETTINGS).get(f"{signal}_encoding")
         return "json" if value is None else check_encoding(value)
 
     def set_encoding(self, signal, value):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop(f"{signal}_encoding", None)
         if value is not None:
             data[f"{signal}_encoding"] = check_encoding(value)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def compression(self, signal):
-        value = _load(self.directory / SETTINGS).get(f"{signal}_compression")
+        value = self._read(SETTINGS).get(f"{signal}_compression")
         return "none" if value is None else check_compression(value)
 
     def set_compression(self, signal, value):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop(f"{signal}_compression", None)
         if value is not None:
             data[f"{signal}_compression"] = check_compression(value)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def ca_file(self, signal):
-        value = _load(self.directory / SETTINGS).get(f"{signal}_ca_file")
+        value = self._read(SETTINGS).get(f"{signal}_ca_file")
         if value is None:
             return None
         if not isinstance(value, str) or not value:
@@ -688,20 +694,20 @@ class Settings:
         return value
 
     def set_ca_file(self, signal, path):
-        data = _load(self.directory / SETTINGS)
+        data = self._read(SETTINGS)
         data.pop(f"{signal}_ca_file", None)
         if path is not None:
             saved = os.path.abspath(Path(path).expanduser())
             data[f"{signal}_ca_file"] = check_ca_file(saved)
-        _save(self.directory / SETTINGS, data)
+        self._write(SETTINGS, data)
 
     def listed_headers(self, signal):
         """Return (name, public value or None, secret, stale) for display."""
-        config = _load(self.directory / SETTINGS)
+        config = self._read(SETTINGS)
         url = config.get(f"{signal}_url")
         here = server(url) if isinstance(url, str) else None
         public_server, public = _public_block(config.get(f"{signal}_headers"), signal)
-        saved = _load(self.directory / CREDENTIALS).get(signal)
+        saved = self._read(CREDENTIALS).get(signal)
         secret_server = saved.get("server") if isinstance(saved, dict) else None
         secret = _secret_headers(saved, signal) if isinstance(saved, dict) else {}
         names = sorted(set(public) | set(secret))
@@ -727,8 +733,8 @@ class Settings:
         if url is None:
             raise ValueError(f"set {signal}-url first")
         here = server(url)
-        config = _load(self.directory / SETTINGS)
-        credentials = _load(self.directory / CREDENTIALS)
+        config = self._read(SETTINGS)
+        credentials = self._read(CREDENTIALS)
         public_server, public_values = _public_block(config.get(f"{signal}_headers"), signal)
         dropped_public = bool(public_values) and public_server != here
         if public_server != here:
@@ -747,29 +753,29 @@ class Settings:
             secret_values.pop(name, None)
             config[f"{signal}_headers"] = {"server": here, "values": public_values}
             # Write the new location first, then drop the old copy.
-            _save(self.directory / SETTINGS, config)
+            self._write(SETTINGS, config)
             entry["headers"] = secret_values
             credentials[signal] = _clean_entry(entry)
             if set(credentials[signal]) <= {"server"}:
                 credentials.pop(signal, None)
-            _save(self.directory / CREDENTIALS, credentials)
+            self._write(CREDENTIALS, credentials)
         else:
             secret_values[name] = value
             public_values.pop(name, None)
             entry["headers"] = secret_values
             credentials[signal] = _clean_entry(entry)
-            _save(self.directory / CREDENTIALS, credentials)
+            self._write(CREDENTIALS, credentials)
             if public_values:
                 config[f"{signal}_headers"] = {"server": here, "values": public_values}
             else:
                 config.pop(f"{signal}_headers", None)
-            _save(self.directory / SETTINGS, config)
+            self._write(SETTINGS, config)
         return warning
 
     def unset_header(self, signal, name):
         name = check_header_name(name)
-        config = _load(self.directory / SETTINGS)
-        credentials = _load(self.directory / CREDENTIALS)
+        config = self._read(SETTINGS)
+        credentials = self._read(CREDENTIALS)
         public_server, public_values = _public_block(config.get(f"{signal}_headers"), signal)
         public_values.pop(name, None)
         if public_values:
@@ -785,12 +791,12 @@ class Settings:
             credentials[signal] = _clean_entry(saved)
             if set(credentials[signal]) <= {"server"}:
                 credentials.pop(signal, None)
-        _save(self.directory / SETTINGS, config)
-        _save(self.directory / CREDENTIALS, credentials)
+        self._write(SETTINGS, config)
+        self._write(CREDENTIALS, credentials)
 
     def set_authorization(self, signal, authorization):
         """Save a password for the server now configured, or forget it with None."""
-        data = _load(self.directory / CREDENTIALS)
+        data = self._read(CREDENTIALS)
         if authorization is None:
             saved = data.get(signal)
             if isinstance(saved, dict):
@@ -801,7 +807,7 @@ class Settings:
                     data.pop(signal, None)
                 else:
                     data[signal] = saved
-            _save(self.directory / CREDENTIALS, data)
+            self._write(CREDENTIALS, data)
             return None
         url = self.url(signal)
         if url is None:
@@ -813,7 +819,7 @@ class Settings:
             entry["headers"] = _secret_headers(entry, signal)
         entry["authorization"] = authorization
         data[signal] = entry
-        _save(self.directory / CREDENTIALS, data)
+        self._write(CREDENTIALS, data)
         return warning
 
     def backend(self, signal, url=None):
@@ -821,6 +827,6 @@ class Settings:
         url = url or self.url(signal)
         if url is None:
             return None
-        config = _load(self.directory / SETTINGS)
-        saved = _load(self.directory / CREDENTIALS).get(signal)
+        config = self._read(SETTINGS)
+        saved = self._read(CREDENTIALS).get(signal)
         return _backend(config, saved, signal, url)
