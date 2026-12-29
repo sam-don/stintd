@@ -14,6 +14,7 @@ from unittest import mock
 
 from stintd import cli, doctor, init, settings, systemd
 from stintd.settings import Settings
+from test_transport import _write_ca
 
 COMPOSE = init.URLS["compose"]
 COLLECTOR = init.URLS["collector"]
@@ -22,6 +23,7 @@ GATEWAY = f"https://otlp-gateway-{REGION}.grafana.net/otlp/v1"
 TOKEN = "made-up-token-value"
 TRACES, METRICS = "https://traces.example.invalid/v1/traces", "https://metrics.example.invalid/v1/metrics"
 REAL_EXAMINE = doctor.examine
+REAL_PATH = os.environ.get("PATH", os.defpath)
 OK = [doctor.Check("sending", "traces", "ok", "works")]
 BAD = [*OK, doctor.Check("sending", "metrics", "fail", "made-up failure")]
 GRAFANA = ("--mode", "otlp", "--preset", "grafana-cloud", "--region", REGION, "--instance-id", "12345")
@@ -92,6 +94,16 @@ class InitCase(unittest.TestCase):
         if not self.directory.exists():
             return {}
         return {p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns) for p in self.directory.iterdir()}
+
+    def ca(self):
+        with mock.patch.dict(os.environ, PATH=REAL_PATH):
+            return str(_write_ca(self.home / "ca"))
+
+    def secure(self, url=TRACES):
+        """Save a custom traces backend with every option set. Return its CA file."""
+        ca = self.ca()
+        self.write(traces_url=url, traces_encoding="protobuf", traces_compression="gzip", traces_ca_file=ca)
+        return ca
 
     @contextlib.contextmanager
     def unchanged(self):
@@ -322,6 +334,93 @@ class NonInteractive(InitCase):
                              0, self.out + self.err)
         self.assertEqual(dict(received), {"/v1/traces": doctor.EMPTY["traces"], "/v1/metrics": doctor.EMPTY["metrics"]})
 
+    def test_a_removed_address_takes_its_options_along(self):
+        ca = self.secure()
+        self.assertEqual(self.quiet("--mode", "local", "--clear-backend"), 0, self.err)
+        self.assertEqual(self.saved(), {})
+        self.assertIn(f"CA file {ca} will be removed", self.out)
+        self.assertEqual(self.quiet(*CUSTOM, "--traces-url", TRACES), 0, self.err)
+        self.assertEqual(self.saved(), {"traces_url": TRACES})
+        self.secure()
+        self.assertEqual(self.quiet(*CUSTOM, "--traces-url", "none", "--metrics-url", METRICS), 0, self.err)
+        self.assertEqual(self.saved(), {"metrics_url": METRICS})
+
+    def test_grafana_to_local_resets_the_format(self):
+        self.quiet(*GRAFANA, stdin=f"{TOKEN}\n")
+        self.assertEqual(self.quiet("--mode", "local", "--clear-backend"), 0, self.err)
+        self.assertEqual(self.saved(), {})
+
+    def test_ca_file_option(self):
+        ca = self.ca()
+        self.assertEqual(self.quiet(*CUSTOM, "--traces-url", TRACES, "--traces-ca-file", ca), 0, self.err)
+        self.assertEqual(self.saved(), {"traces_url": TRACES, "traces_ca_file": ca})
+        with self.unchanged():
+            self.assertEqual(self.quiet(*CUSTOM, "--traces-url", TRACES), 0, self.err)
+        self.assertEqual(self.quiet(*CUSTOM, "--traces-ca-file", "none"), 0, self.err)
+        self.assertEqual(self.saved(), {"traces_url": TRACES})
+
+    def test_a_new_http_address_drops_the_ca_file(self):
+        plain = TRACES.replace("https:", "http:")
+        ca = self.secure()
+        self.assertEqual(self.quiet(*CUSTOM, "--traces-url", plain), 0, self.err)
+        self.assertEqual(self.saved(), {"traces_url": plain, "traces_encoding": "protobuf",
+                                        "traces_compression": "gzip"})
+        self.assertIn(f"CA file {ca} will be removed", self.out)
+        # One that is asked for is saved, as for https.
+        self.assertEqual(self.quiet(*CUSTOM, "--traces-url", plain, "--traces-ca-file", ca), 0, self.err)
+        self.assertEqual(self.saved()["traces_ca_file"], ca)
+        with self.unchanged():
+            self.assertEqual(self.quiet(*CUSTOM, "--traces-url", plain), 0, self.err)
+
+    def test_a_forgotten_public_header_is_reported(self):
+        self.write(traces_url=TRACES, traces_headers={"server": "https://traces.example.invalid:443",
+                                                      "values": {"x-made-up": "public"}})
+        draft = init.Draft()
+        draft.set_url("traces", COMPOSE["traces"])
+        self.assertRegex(" ".join(init.unused_secrets(draft, "traces")), "x-made-up.*stays saved")
+        draft.set_header("traces", "x-other", "hidden-value")
+        self.assertRegex(" ".join(init.unused_secrets(draft, "traces")), "x-made-up.*will be forgotten")
+
+    def test_a_bearer_token_is_not_a_grafana_login(self):
+        self.write(**{f"{signal}_url": f"{GATEWAY}/{signal}" for signal in ("traces", "metrics")})
+        entry = {"server": f"https://otlp-gateway-{REGION}.grafana.net:443"}
+        basic = {**entry, "authorization": settings.basic("12345", TOKEN)}
+        bearer = {**entry, "authorization": f"Bearer {TOKEN}"}
+        for metrics in (bearer, basic):
+            self.write("credentials.json", traces=bearer, metrics=metrics)
+            with self.subTest(metrics=metrics), self.unchanged():
+                self.assertEqual(self.quiet(*GRAFANA[:4]), 1)
+                self.assertIn("--instance-id", self.err)
+        # Asked for a new login at once, without an offer to keep that one.
+        self.assertEqual(self.answer("", "", "grafana-cloud", "", "12345", "", "", "y", "n", secrets=[TOKEN]),
+                         0, self.out + self.err)
+        self.assertEqual(self.saved("credentials.json"), {"traces": basic, "metrics": basic})
+
+    def test_unknown_sources_are_shown(self):
+        self.write(sources={"made-up-source-name": {"enabled": True}})
+        with self.unchanged():
+            self.assertEqual(self.quiet("--mode", "local"), 0, self.err)
+        self.assertRegex(self.out, r"made-up-source-name +unknown")
+
+    def test_two_sources_cannot_share_a_folder(self):
+        self.write(sources={"claude": {"directories": ["/made/up"]},
+                            "claude-cowork": {"directories": ["/made/up/projects"]}})
+        with self.unchanged():
+            self.assertEqual(self.quiet("--mode", "otlp", "--preset", "compose"), 1)
+        self.assertIn("share the folder", self.err)
+        self.examine.assert_not_called()
+
+    def test_a_failed_check_is_named_once(self):
+        fail = doctor.Check("agents", "claude", "fail", "made-up failure")
+        self.examine.return_value = [fail, *BAD, fail]
+        self.assertEqual(self.quiet("--mode", "local"), 1)
+        self.assertIn("failed: claude, metrics.", self.err)
+
+    def test_wrong_options_fail_before_the_token_is_read(self):
+        with mock.patch.object(cli, "_read_secret", side_effect=AssertionError("read a secret")):
+            self.assertEqual(self.quiet(*GRAFANA, "--traces-url", TRACES, stdin=f"{TOKEN}\n"), 1)
+        self.assertIn("--preset custom", self.err)
+
 
 class Service(InitCase):
     def test_only_with_the_flag(self):
@@ -465,6 +564,69 @@ class Interactive(InitCase):
             self.assertEqual(self.answer("", "otlp", "grafana-cloud", REGION, "12345",
                                          secrets=[KeyboardInterrupt]), 1)
         self.examine.assert_not_called()
+
+    def test_wrong_options_fail_before_any_question(self):
+        for flags, message in (
+            (("--mode", "local", "--preset", "compose"), "--mode otlp"),
+            (("--mode", "local", "--region", REGION), "grafana-cloud"),
+            (("--mode", "otlp", "--clear-backend"), "--mode local"),
+            (("--preset", "compose", "--clear-backend"), "--mode local"),
+            (("--preset", "compose", "--traces-url", TRACES), "--preset custom"),
+            (("--region", REGION, "--traces-url", TRACES), "different presets"),
+            (("--traces-url", "none", "--traces-encoding", "json"), "needs a traces address"),
+            (("--traces-url", "none", "--metrics-url", "none"), "at least one"),
+        ):
+            with self.subTest(flags=flags), mock.patch("builtins.input", side_effect=AssertionError("asked")):
+                self.assertEqual(self.answer(flags=flags), 1)
+                self.assertIn(message, self.err)
+        self.assertEqual(self.files(), {})
+
+    def test_options_that_an_answer_makes_useless_are_refused(self):
+        for answers, flags, message in (
+            (("", "local"), ("--preset", "compose"), "--preset needs --mode otlp"),
+            (("", "local"), ("--region", REGION), "grafana-cloud"),
+            (("", "otlp"), ("--clear-backend",), "--mode local"),
+            (("", "otlp", "compose"), ("--region", REGION), "grafana-cloud"),
+        ):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.answer(*answers, flags=flags), 1)
+                self.assertIn(message, self.err)
+        self.assertEqual(self.files(), {})
+
+    def test_a_new_http_address_drops_the_ca_file(self):
+        ca = self.secure()
+        plain = TRACES.replace("https:", "http:")
+        self.assertEqual(self.answer("", "", "custom", plain, "", "", "", "", "", "", "", "y", "n"),
+                         0, self.out + self.err)
+        self.assertNotIn("traces_ca_file", self.saved())
+        self.assertIn(f"CA file {ca} will be removed", self.out)
+
+    def test_removing_a_saved_login(self):
+        here = "https://traces.example.invalid:443"
+        self.write(traces_url=TRACES)
+        self.write("credentials.json", traces={"server": here, "authorization": "Bearer made-up",
+                                               "headers": {"x-made-up": "hidden-value"}})
+        self.assertEqual(self.answer("", "", "custom", *[""] * 5, "none", "", "", "", "y", "n"),
+                         0, self.out + self.err)
+        self.assertEqual(self.saved("credentials.json"),
+                         {"traces": {"server": here, "headers": {"x-made-up": "hidden-value"}}})
+
+    def test_no_login_keeps_the_one_of_another_server(self):
+        self.write(traces_url=TRACES)
+        self.write("credentials.json", traces={"server": "https://other.example.invalid:443",
+                                               "authorization": "Bearer made-up"})
+        with self.unchanged():
+            self.assertEqual(self.answer("", "", "custom", *[""] * 5, "none", "", "", "", "n"),
+                             0, self.out + self.err)
+        self.assertRegex(self.out, "the login.*stays saved")
+
+    def test_a_wrong_token_is_asked_again(self):
+        self.assertEqual(self.answer(
+            "", "otlp", "custom", TRACES, *[""] * 4, "token", "", "", "", "y", "n",
+            secrets=["made-up-t\u00f6ken", TOKEN]), 0, self.out + self.err)
+        self.assertIn("plain text", self.out)
+        self.assertNotIn("made-up-t", self.out + self.err)
+        self.assertEqual(self.saved("credentials.json")["traces"]["authorization"], f"Bearer {TOKEN}")
 
     def test_stopping_at_the_service_question_says_what_was_saved(self):
         self.assertEqual(self.answer("", "otlp", "compose", "", "", "y"), 1)

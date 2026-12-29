@@ -120,7 +120,6 @@ stay in `credentials.json`, and are used only with their own server.
 
 `stintd init` does this for you. These are the separate commands.
 
-
 No backends yet? The [Compose example](https://github.com/sam-don/stintd/tree/main/examples/compose) starts Tempo, Prometheus and
 Grafana with the dashboards on your computer.
 

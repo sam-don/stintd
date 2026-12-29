@@ -250,14 +250,16 @@ class Wizard:
 
     def list_sources(self):
         config = self.draft.load()
-        width = max(map(len, SOURCE_IDS))
+        width = max(map(len, (*SOURCE_IDS, *config.unknown_sources)))
         for source_id in SOURCE_IDS:
             state = "on" if config.sources[source_id].enabled else "disabled"
             for _, path in resolved_directories(source_id, config):
                 say(f"  {source_id:<{width}}  {state:<8}  {path} ({folder_problem(path) or 'found'})")
+        for source_id in config.unknown_sources:
+            say(f"  {source_id:<{width}}  unknown")
 
     def backend(self):
-        """Choose where to send, and return the options that this choice can use."""
+        """Choose where to send."""
         args, draft = self.args, self.draft
         configured = [url for url in self.old_urls.values() if url]
         mode = args.mode
@@ -267,6 +269,7 @@ class Wizard:
             mode = self.choose("Where should the data go?", {
                 "local": "keep it on this computer", "otlp": "send it to a backend you choose",
             }, "otlp" if configured else "local")
+            refuse_unused(args, mode, args.preset)
         if mode == "local":
             if configured:
                 where = " and ".join(dict.fromkeys(map(address, configured)))
@@ -275,11 +278,11 @@ class Wizard:
                         raise ValueError(f"stintd now sends to {where}. Add --clear-backend to remove that")
                     if not self.confirm(f"stintd now sends to {where}. Remove that and stop sending?", False):
                         say("The backend is kept, and stintd will still send to it.")
-                        return set()
+                        return
                 for signal in SIGNALS:
                     if draft.url(signal):
-                        draft.set_url(signal, None)
-            return {"clear_backend"}
+                        self.remove_backend(signal)
+            return
         preset = args.preset
         if preset is None:
             if self.asks:
@@ -291,11 +294,12 @@ class Wizard:
                 preset = "keep"
             else:
                 raise ValueError(f"--mode otlp needs --preset {', '.join(PRESETS)}")
+            refuse_unused(args, mode, preset)
         if preset == "keep":
-            return set()
+            return
         if preset == "custom":
             self.custom()
-            return {f"{signal}_{option}" for signal in SIGNALS for option in OPTIONS}
+            return
         if preset == "grafana-cloud":
             region = self.region()
             urls = {signal: GRAFANA.format(region=region, signal=signal) for signal in SIGNALS}
@@ -305,12 +309,12 @@ class Wizard:
             self.set_backend(signal, urls[signal], *FORMATS[preset], None)
         if preset == "grafana-cloud":
             self.grafana_login()
-            return {"region", "instance_id"}
-        return set()
 
     def set_backend(self, signal, url, encoding, compression, ca_file):
         """Change only what differs, so that equal answers change nothing."""
         draft = self.draft
+        if ca_file is None and draft.ca_file(signal):
+            say(f"The saved {signal} CA file {draft.ca_file(signal)} will be removed from the settings.")
         for current, new, default, save in (
             (draft.url(signal), url, None, draft.set_url),
             (draft.encoding(signal), encoding, "json", draft.set_encoding),
@@ -319,6 +323,10 @@ class Wizard:
         ):
             if new != current:
                 save(signal, None if new == default else new)
+
+    def remove_backend(self, signal):
+        """Remove an address with its format and CA file, so that a later one does not inherit them."""
+        self.set_backend(signal, None, "json", "none", None)
 
     def region(self):
         current = grafana_region(self.draft)
@@ -333,7 +341,9 @@ class Wizard:
 
     def grafana_login(self):
         saved = {self.draft.backend(signal).authorization for signal in SIGNALS}
-        user, kept = self.args.instance_id, None not in saved
+        user = self.args.instance_id
+        # Grafana Cloud uses Basic, so another kind of login is not one of its own.
+        kept = all(login and login.startswith("Basic ") for login in saved)
         if user is not None:
             check_instance(user)
         if self.asks:
@@ -353,7 +363,7 @@ class Wizard:
                 token = cli._read_secret("")
             except ValueError:
                 # The same command again, without the token, for the login that is already saved.
-                if kept and all(login.startswith("Basic ") and self.user_of(login) == user for login in saved):
+                if kept and all(self.user_of(login) == user for login in saved):
                     say("No token was given, so the saved login is kept.")
                     return
                 raise ValueError("the Grafana Cloud token must be given on stdin") from None
@@ -387,7 +397,7 @@ class Wizard:
                 if unused:
                     raise ValueError(f"{flag(f'{signal}_{unused}')} needs a {signal} address")
                 if current:
-                    draft.set_url(signal, None)
+                    self.remove_backend(signal)
                 continue
             # A preset's format belongs to its own server.
             reset = from_preset and url != current
@@ -426,7 +436,10 @@ class Wizard:
 
         if given is not None:
             return check(given)
-        if not self.asks or url.startswith("http://"):
+        if url.startswith("http://"):
+            # Not used without TLS, so a new address does not take it along.
+            return current if url == self.old_urls[signal] else None
+        if not self.asks:
             return current
         return self.ask(f"{signal} CA file, or none", current or "none", check)
 
@@ -440,20 +453,17 @@ class Wizard:
             if used and used[0] == here and self.confirm("Use the same login for metrics?", True):
                 self.draft.set_authorization(signal, used[1])
             else:
-                keep = {"keep": "the saved login"} if backend.authorization else {"none": "no login"}
+                options = {"none": "no login"}
+                if backend.authorization:
+                    options = {"keep": "the saved login", "none": "no login, and remove the saved one"}
                 kind = self.choose(f"How does stintd log in to {address(backend.url)}?", {
-                    **keep, "token": "a bearer token", "password": "a user name and password",
-                }, next(iter(keep)))
+                    **options, "token": "a bearer token", "password": "a user name and password",
+                }, next(iter(options)))
                 if kind in ("token", "password"):
                     self.warn_plain(backend.url)
-                    if kind == "password":
-                        user = self.ask("User name", check=check_user)
-                        login = basic(user, self.secret("Password: "))
-                    else:
-                        login = f"Bearer {self.secret('Token: ')}"
-                    # A mistake here, such as a token with an accent, ends the setup with nothing written.
-                    self.draft.set_authorization(signal, login)
-                    used = (here, login)
+                    used = (here, self.new_login(signal, kind))
+                elif kind == "none" and backend.authorization:
+                    self.draft.set_authorization(signal, None)
             while True:
                 name = self.ask(f"Secret header to add for {signal}, or press Enter to go on",
                                 check=lambda text: check_header_name(text) if text else "")
@@ -464,6 +474,20 @@ class Wizard:
                     self.draft.set_header(signal, name, self.secret("Value: "))
                 except ValueError as error:
                     say(f"  {error}")
+
+    def new_login(self, signal, kind):
+        """Ask for a login until it can be saved, and return it."""
+        while True:
+            try:
+                if kind == "password":
+                    user = self.ask("User name", check=check_user)
+                    login = basic(user, self.secret("Password: "))
+                else:
+                    login = f"Bearer {self.secret('Token: ')}"
+                self.draft.set_authorization(signal, login)
+                return login
+            except ValueError as error:
+                say(f"  {error}")
 
     @staticmethod
     def warn_plain(url):
@@ -588,10 +612,9 @@ def unused_secrets(draft, signal):
     """Say what happens to a login or headers saved for a server that is not used now."""
     url = draft.url(signal)
     here = server(url) if url else None
-    old, new = draft.before[CREDENTIALS].get(signal), draft.now[CREDENTIALS].get(signal)
-    public = draft.now[SETTINGS].get(f"{signal}_headers")
     notes = []
-    for saved, headers in ((old, "headers"), (public, "values")):
+    for file, key, headers in ((CREDENTIALS, signal, "headers"), (SETTINGS, f"{signal}_headers", "values")):
+        saved, new = draft.before[file].get(key), draft.now[file].get(key)
         if not isinstance(saved, dict) or saved.get("server") == here:
             continue
         names = ["the login"] if saved.get("authorization") else []
@@ -599,42 +622,58 @@ def unused_secrets(draft, signal):
         if not names:
             continue
         what = f"{signal}: {', '.join(names)} for {saved.get('server')}"
-        if saved is old and not (isinstance(new, dict) and new.get("server") == saved.get("server")):
+        if not (isinstance(new, dict) and new.get("server") == saved.get("server")):
             notes.append(f"{what} will be forgotten, because a new secret replaces it.")
         else:
             notes.append(f"{what} stays saved. It is used only with that server.")
     return notes
 
 
-def refuse_unused(args, used):
-    """An option that the chosen backend ignores is a mistake, so do not drop it silently."""
-    names = ["region", "instance_id", "clear_backend"]
-    names += [f"{signal}_{option}" for signal in SIGNALS for option in OPTIONS]
-    if args.preset is not None and args.mode == "local":
+def refuse_unused(args, mode, preset):
+    """An option that the chosen backend ignores is a mistake, so do not drop it silently.
+
+    A mode or preset of None is not chosen yet. Then only refuse what no choice could use.
+    """
+    needs = {"region": "--preset grafana-cloud", "instance_id": "--preset grafana-cloud"}
+    needs |= {f"{signal}_{option}": "--preset custom" for signal in SIGNALS for option in OPTIONS}
+    given = {name: needed for name, needed in needs.items() if getattr(args, name) is not None}
+    if args.preset is not None and mode == "local":
         raise ValueError("--preset needs --mode otlp")
-    for name in names:
-        if name not in used and getattr(args, name) not in (None, False):
-            needed = {"region": "--preset grafana-cloud", "instance_id": "--preset grafana-cloud",
-                      "clear_backend": "--mode local"}.get(name, "--preset custom")
+    for name, needed in given.items():
+        if mode == "local" or (preset is not None and needed != f"--preset {preset}"):
             raise ValueError(f"{flag(name)} is only for {needed}")
+    if args.clear_backend and (mode == "otlp" or args.preset is not None or given):
+        raise ValueError("--clear-backend is only for --mode local, without options for a backend")
+    if len(set(given.values())) > 1:
+        raise ValueError(f"{flag(next(iter(given)))} and {flag(list(given)[-1])} are for different presets")
+    without = [signal for signal in SIGNALS if getattr(args, f"{signal}_url") in ("", "none")]
+    for signal in without:
+        for option in OPTIONS[1:]:
+            if f"{signal}_{option}" in given:
+                raise ValueError(f"{flag(f'{signal}_{option}')} needs a {signal} address")
+    if len(without) == len(SIGNALS):
+        raise ValueError("custom needs at least one address, or use --mode local")
 
 
 def check():
     """Run the checks of `stintd doctor`, and return the names of those that failed."""
     checks = doctor.examine(None, Settings(), state_dir(), systemd.unit_path().exists(), time.time_ns())
     say(doctor.to_text(checks))
-    return [found.name for found in checks if found.status == "fail"]
+    # A source with two folders has two checks of the same name.
+    return list(dict.fromkeys(found.name for found in checks if found.status == "fail"))
 
 
 def prepare(args):
     """Collect the answers and save them. Return the wizard, or None if the user said no."""
+    # Before any question, and before a secret is read.
+    refuse_unused(args, args.mode, args.preset)
     draft = Draft()
     draft.load()
     wizard = Wizard(args, draft)
     wizard.sources()
     if wizard.asks:
         say()
-    refuse_unused(args, wizard.backend())
+    wizard.backend()
     wizard.privacy()
     problem = wizard.conflict()
     if problem:
