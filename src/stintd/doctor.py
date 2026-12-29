@@ -233,6 +233,7 @@ def check_backend(signal, settings, state, now_ns):
     try:
         backend = settings.backend(signal)
         mode = settings.content() if signal == "traces" else DEFAULT_CONTENT
+        project = settings.project_path() if signal == "traces" else None
     except (OSError, ValueError) as error:
         return result("fail", str(error))
     if backend is None:
@@ -271,6 +272,8 @@ def check_backend(signal, settings, state, now_ns):
                       hint or unused_ca or "This can be normal. Check that new data arrives.")
     sent = (state or {}).get(f"{signal}_sent_ns")
     extra = f", sending {mode}" if mode != DEFAULT_CONTENT else ""
+    if project is not None:
+        extra += f", project {project}"
     message = f"{address} works, " + (f"last sent {ago(sent, now_ns)}" if sent else "no send recorded yet") + extra
     if unused_ca:
         return result("warn", message, unused_ca)
@@ -329,6 +332,7 @@ def examine(sources, settings, directory, installed, now_ns):
     setting_checks, config = check_settings(settings)
     checks = list(setting_checks)
     if config is not None:
+        checks.append(Check("settings", "project-path", "ok", config.project_path))
         checks += check_environment(config)
     if sources is not None:
         checks += [check_agent(source, now_ns) for source in sources]

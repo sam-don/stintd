@@ -11,6 +11,7 @@ or email `security@samdon.dev`.
 
 - Sending titles, prompts, replies, or tool data when the content mode does not
   allow it.
+- Sending a project path or folder name when `project-path` does not allow it.
 - Exposing saved credentials or secret headers, logging them, or sending them to a
   different server.
 - Turning off certificate or host name checks, or accepting a CA file that holds a
@@ -21,7 +22,12 @@ or email `security@samdon.dev`.
 - Writing to an agent's own files or databases.
 
 Full local project paths are stored in the local `state.db`, which only the user
-can read (`0600`). Default export mode never sends those paths.
+can read (`0600`). Default export mode never sends those paths or their folder
+names. `folder` sends the folder name, and `full` also sends the path, on turn
+spans only.
+
+If content is enabled, prompts, replies, and tool data can still contain paths.
+Local logs and the live feed can contain paths. stintd does not export logs.
 
 Secret masking is best-effort and never perfect, which is why content stays off
 until you turn it on.

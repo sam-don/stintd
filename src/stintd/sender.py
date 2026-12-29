@@ -330,11 +330,13 @@ def wait_ns(attempts):
     return int(seconds * random.uniform(0.5, 1) * 1_000_000_000)
 
 
-def send_traces(store, backend, clock=time.time_ns):
+def send_traces(store, backend, clock=time.time_ns, stop=None):
     """Send everything that is due. Return a list of problems."""
     problems = []
     accepted = traces_key(backend)
     while waiting := store.next_trace(clock()):
+        if stop is not None and stop():
+            break
         row_id, body, spans, attempts = waiting
         try:
             warning = post(backend, body)
@@ -361,10 +363,12 @@ def send_traces(store, backend, clock=time.time_ns):
     return problems
 
 
-def send_metrics(store, backend, clock=time.time_ns):
+def send_metrics(store, backend, clock=time.time_ns, stop=None):
     """Send the running totals. A failure needs no queue: the next total covers it."""
     counters = store.counters()
     if not counters:
+        return []
+    if stop is not None and stop():
         return []
     try:
         try:
@@ -374,6 +378,8 @@ def send_metrics(store, backend, clock=time.time_ns):
                 raise
             # An earlier request may have arrived although its answer was lost. The zeros
             # of new counters are then too old, and would be refused for ever.
+            if stop is not None and stop():
+                return []
             warning = post(backend, otlp.metrics(counters, store.host, clock(), zeros=False, attributes=store.attributes))
     except (Refused, Unavailable) as error:
         return [f"metrics: will retry: {error}"]

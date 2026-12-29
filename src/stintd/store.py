@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from stintd import otlp
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
+from stintd.otlp import DEFAULT_PROJECT
 
 SCHEMA_VERSION = 3
 DAYS = """
@@ -383,28 +384,36 @@ class Store:
             return self.installed_ns
         return max(owned, key=lambda item: len(Path(item[0]).parts))[1]
 
-    def apply_identity(self, host, attributes, now_ns):
-        """Give waiting traces the new identity. Restart counters when the host changes."""
+    def rewrite_waiting(self, content, project, host, attributes, now_ns):
+        """Apply identity, content privacy, and project privacy to waiting traces in one pass."""
         attributes = dict(attributes or {})
-        if host == self.host and attributes == self.attributes:
-            return False
+        identity_changed = host != self.host or attributes != self.attributes
         host_changed = host != self.host
+        privacy = content is not None and project is not None
+        if not identity_changed and not privacy:
+            return False
         with self._transaction():
-            self._rewrite_identity(host, attributes)
+            for (row_id,) in self.db.execute("SELECT id FROM outbox").fetchall():
+                body = self.db.execute("SELECT body FROM outbox WHERE id = ?", (row_id,)).fetchone()[0]
+                rewritten = otlp.rewrite(
+                    body,
+                    content if privacy else "full",
+                    project if privacy else "full",
+                    host if identity_changed else None,
+                    attributes if identity_changed else None,
+                )
+                if rewritten != body:
+                    self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (rewritten, row_id))
             if host_changed:
                 self._restart_counters(now_ns)
-            self.db.execute(
-                "INSERT OR REPLACE INTO meta VALUES ('identity', ?)",
-                (json.dumps({"host": host, "attributes": attributes}, sort_keys=True),),
-            )
-        self.host, self.attributes = host, attributes
-        return True
-
-    def _rewrite_identity(self, host, attributes):
-        for row_id, body in self.db.execute("SELECT id, body FROM outbox").fetchall():
-            rewritten = otlp.reidentify(body, host, attributes)
-            if rewritten != body:
-                self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (rewritten, row_id))
+            if identity_changed:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('identity', ?)",
+                    (json.dumps({"host": host, "attributes": attributes}, sort_keys=True),),
+                )
+        if identity_changed:
+            self.host, self.attributes = host, attributes
+        return identity_changed
 
     def _restart_counters(self, now_ns):
         sent_ns = self.metrics_sent_ns()
@@ -420,7 +429,7 @@ class Store:
                     (start, left, name, labels),
                 )
 
-    def record(self, files, now_ns, content=DEFAULT_CONTENT, copies=None):
+    def record(self, files, now_ns, content=DEFAULT_CONTENT, copies=None, project_path=DEFAULT_PROJECT):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
 
         `stat` is (size, time). It must be from before the file was read, so that a later write is
@@ -460,7 +469,7 @@ class Store:
                     fresh.append((event, paths_for.get(key) or []))
             self._count(fresh, now_ns)
             self._count_days([event for event, _ in fresh])
-            self._queue([event for event, _ in fresh], content)
+            self._queue([event for event, _ in fresh], content, project_path)
         return len(fresh)
 
     def _save_history(self, event):
@@ -540,12 +549,14 @@ class Store:
                 (local_day(event.end_ns), event.agent, *amounts),
             )
 
-    def _queue(self, events, content=DEFAULT_CONTENT):
+    def _queue(self, events, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT):
         by_agent = {}
         for event in events:
             by_agent.setdefault(event.agent, []).append(event)
         for group in by_agent.values():
-            self._insert(otlp.traces(group, self.host, content, SPANS_PER_REQUEST, BYTES_PER_REQUEST, self.attributes))
+            self._insert(otlp.traces(
+                group, self.host, content, SPANS_PER_REQUEST, BYTES_PER_REQUEST, self.attributes, project_path,
+            ))
         size = self.db.execute("SELECT coalesce(sum(length(body)), 0) FROM outbox").fetchone()[0]
         if size > MAX_OUTBOX_BYTES:
             # Content goes first, because a turn without its text is better than no turn.
@@ -571,12 +582,6 @@ class Store:
         if limited != body:
             self.db.execute("UPDATE outbox SET body = ? WHERE id = ?", (limited, row_id))
         return len(body) - len(limited)
-
-    def limit_content(self, mode):
-        """Remove content that is no longer allowed from the traces still waiting."""
-        with self._transaction():
-            for (row_id,) in self.db.execute("SELECT id FROM outbox").fetchall():
-                self._limit_row(row_id, mode)
 
     def _drop(self, row_id, spans):
         self.db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))

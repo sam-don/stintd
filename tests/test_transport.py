@@ -517,7 +517,7 @@ class Sending(SyncCase):
         from stintd.events import Turn
         turn = Turn("claude", "s1", "t1", "human", 1, 2, "completed", title="Secret title", prompt="Secret prompt")
         saved.record([("f", (1, 1), [turn])], AFTER, content="full")
-        saved.limit_content("metadata_only")
+        saved.rewrite_waiting("metadata_only", "none", saved.host, saved.attributes, AFTER)
         backend = Backend(f"{self.backend.url}/v1/traces", encoding="protobuf")
         sender.send_traces(saved, backend, lambda: AFTER)
         sent = json.dumps(self.backend.traces)

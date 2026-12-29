@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.mask import _SECRET_FIELD, mask
+from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import authorization_secrets, check_url
 
 SIGNALS = ("traces", "metrics")
@@ -24,7 +25,7 @@ SOURCE_IDS = (
 )
 SOURCE_KEYS = {"enabled", "directories"}
 KNOWN_TOP = {
-    "content", "host_name", "metrics_url", "resource_attributes", "sources", "traces_url",
+    "content", "host_name", "metrics_url", "project_path", "resource_attributes", "sources", "traces_url",
     *(f"{signal}_{option}" for signal in SIGNALS
       for option in ("encoding", "compression", "ca_file", "headers")),
 }
@@ -52,6 +53,21 @@ def settings_dir(environ=os.environ):
     return Path(environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stintd"
 
 
+def file_stamp(path):
+    """Identity of a settings file. An unreadable file is a change, not a crash."""
+    try:
+        info = Path(path).stat()
+    except OSError as error:
+        return ("error", error.errno)
+    return (info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def settings_stamp(directory):
+    """Stamp config, credentials, and prices. Take this before loading."""
+    directory = Path(directory)
+    return tuple(file_stamp(directory / name) for name in (SETTINGS, CREDENTIALS, PRICES))
+
+
 @dataclass(frozen=True)
 class Backend:
     url: str
@@ -74,6 +90,7 @@ class SourceConfig:
 class Config:
     backends: dict
     content: str
+    project_path: str
     host: str
     attributes: dict
     sources: dict
@@ -102,6 +119,12 @@ def check_signal(signal, url):
 def check_content(mode):
     if not isinstance(mode, str) or mode not in CONTENT_MODES:
         raise ValueError(f"content must be one of {', '.join(CONTENT_MODES)}")
+    return mode
+
+
+def check_project_path(mode):
+    if not isinstance(mode, str) or mode not in PROJECT_MODES:
+        raise ValueError(f"project-path must be one of {', '.join(PROJECT_MODES)}")
     return mode
 
 
@@ -342,6 +365,7 @@ def parse_config(data, credentials, prices, price_warnings=()):
         if key not in KNOWN_TOP:
             warnings.append(f"unknown setting {key}")
     content = DEFAULT_CONTENT if data.get("content") is None else check_content(data.get("content"))
+    project_path = DEFAULT_PROJECT if data.get("project_path") is None else check_project_path(data.get("project_path"))
     host = default_host() if data.get("host_name") is None else check_host_name(data.get("host_name"))
     attributes = check_attributes(data.get("resource_attributes"))
     raw_sources = data.get("sources", {})
@@ -369,7 +393,7 @@ def parse_config(data, credentials, prices, price_warnings=()):
         url = check_signal(signal, check_url(url))
         backends[signal] = _backend(data, credentials.get(signal), signal, url)
     return Config(
-        backends, content, host, attributes, sources, unknown_sources, prices,
+        backends, content, project_path, host, attributes, sources, unknown_sources, prices,
         tuple(price_warnings), tuple(warnings), data,
     )
 def _headers_map(raw, where):
@@ -478,6 +502,17 @@ class Settings:
         data.pop("content", None)
         if mode is not None:
             data["content"] = check_content(mode)
+        _save(self.directory / SETTINGS, data)
+
+    def project_path(self):
+        mode = _load(self.directory / SETTINGS).get("project_path")
+        return DEFAULT_PROJECT if mode is None else check_project_path(mode)
+
+    def set_project_path(self, mode):
+        data = _load(self.directory / SETTINGS)
+        data.pop("project_path", None)
+        if mode is not None:
+            data["project_path"] = check_project_path(mode)
         _save(self.directory / SETTINGS, data)
 
     def host_name(self):

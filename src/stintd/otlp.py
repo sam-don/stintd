@@ -9,16 +9,33 @@ before anything is serialized.
 
 import hashlib
 import json
+import os
+from pathlib import Path
 
 from stintd import __version__
 from stintd.events import DEFAULT_CONTENT, filter_content
-from stintd.mask import MAX_TITLE_CHARS, prepare, prepare_data
+from stintd.mask import MAX_TITLE_CHARS, mask, prepare, prepare_data
 
 SCOPE = {"name": "stintd", "version": __version__}
 # The attributes that hold content.
 MESSAGE_CONTENT = ("stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages")
 TOOL_CONTENT = ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
 PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai", "grok": "x_ai"}
+PROJECT_MODES = ("none", "folder", "full")
+DEFAULT_PROJECT = "none"
+PROJECT_NAME = "stintd.project.name"
+PROJECT_PATH = "stintd.project.path"
+# Attributes a project mode no longer allows.
+PROJECT_BANNED = {
+    "full": (),
+    "folder": (PROJECT_PATH,),
+    "none": (PROJECT_PATH, PROJECT_NAME),
+}
+CONTENT_BANNED = {
+    "full": (),
+    "no_tool_content": TOOL_CONTENT,
+    "metadata_only": MESSAGE_CONTENT + TOOL_CONTENT,
+}
 
 
 def _id(length, *parts):
@@ -53,7 +70,52 @@ def _messages(role, text):
     )
 
 
-def span(event, content=DEFAULT_CONTENT):
+def _home(home=None):
+    if home is not None:
+        return str(home)
+    return str(Path(os.environ.get("HOME") or Path.home()))
+
+
+def home_roots(home=None):
+    """HOME and its resolved path, both normalised, so a symlink still matches."""
+    raw = _home(home)
+    roots = {os.path.normpath(raw)}
+    try:
+        roots.add(os.path.normpath(os.path.realpath(raw)))
+    except OSError:
+        pass
+    return roots
+
+
+def project_name(path, home=None, homes=None):
+    """The folder name to export, `~` for the home folder, or None when there is none."""
+    if not path:
+        return None
+    normalised = os.path.normpath(path)
+    if normalised == "/":
+        return None
+    roots = home_roots(home) if homes is None else homes
+    if normalised in roots:
+        return "~"
+    return Path(normalised).name or None
+
+
+def project_attributes(path, mode, home=None, homes=None):
+    """Project attributes allowed by `mode`. Unknown paths stay unknown."""
+    if mode not in PROJECT_MODES:
+        raise ValueError(f"project-path must be one of {', '.join(PROJECT_MODES)}")
+    if mode == DEFAULT_PROJECT or not path:
+        return {}
+    found = {}
+    name = project_name(path, home, homes)
+    if name is not None:
+        found[PROJECT_NAME] = mask(name)
+    if mode == "full":
+        found[PROJECT_PATH] = mask(path)
+    return found
+
+
+def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None, homes=None):
     """One span. Its ids depend only on the event, so sending twice is harmless."""
     event = filter_content(event, content)
     agent, session = event.agent, event.session_id
@@ -77,6 +139,7 @@ def span(event, content=DEFAULT_CONTENT):
             "stintd.turn.outcome": event.outcome,
             "stintd.session.title": prepare(event.title, MAX_TITLE_CHARS),
             "gen_ai.input.messages": _messages(role, event.prompt),
+            **project_attributes(event.project, project_path, home, homes),
         }
     elif event.type == "model_call":
         span_id = _id(16, agent, "model_call", event.id)
@@ -151,14 +214,41 @@ def _encode(payload):
 
 def limit_content(body, mode):
     """An encoded trace request without the content that `mode` does not allow."""
-    banned = {"full": (), "no_tool_content": TOOL_CONTENT, "metadata_only": MESSAGE_CONTENT + TOOL_CONTENT}[mode]
+    return limit(body, mode, "full")
+
+
+def limit(body, content, project):
+    """An encoded trace request without content or project attributes the modes forbid."""
+    banned = CONTENT_BANNED[content] + PROJECT_BANNED[project]
     if not any(name.encode() in body for name in banned):
         return body
     payload = json.loads(body)
+    _strip(payload, banned)
+    return _encode(payload)
+
+
+def _strip(payload, banned):
+    banned = set(banned)
     for resource in payload["resourceSpans"]:
         for scope in resource["scopeSpans"]:
             for item in scope["spans"]:
                 item["attributes"] = [a for a in item["attributes"] if a["key"] not in banned]
+
+
+def rewrite(body, content, project, host=None, attributes=None):
+    """Queued JSON with identity updated and disallowed content and project removed."""
+    banned = CONTENT_BANNED[content] + PROJECT_BANNED[project]
+    needs_limit = any(name.encode() in body for name in banned)
+    if host is None and not needs_limit:
+        return body
+    payload = json.loads(body)
+    if host is not None:
+        for resource in payload["resourceSpans"]:
+            current = {item["key"]: item["value"] for item in resource["resource"]["attributes"]}
+            service = current.get("service.name", {}).get("stringValue")
+            resource["resource"] = _resource(service, host, attributes)
+    if needs_limit:
+        _strip(payload, banned)
     return _encode(payload)
 
 
@@ -168,25 +258,17 @@ def _trace_request(resource, scope, spans):
             + b',"spans":[' + b",".join(spans) + b"]}]}]}")
 
 
-def reidentify(body, host, attributes=None):
-    """The same trace request with a new host and resource attributes. `service.name` stays."""
-    payload = json.loads(body)
-    for resource in payload["resourceSpans"]:
-        current = {item["key"]: item["value"] for item in resource["resource"]["attributes"]}
-        service = current.get("service.name", {}).get("stringValue")
-        resource["resource"] = _resource(service, host, attributes)
-    return _encode(payload)
-
-
-def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None, attributes=None):
+def traces(events, host, content=DEFAULT_CONTENT, max_spans=None, max_bytes=None, attributes=None,
+           project_path=DEFAULT_PROJECT, home=None):
     """OTLP trace requests for events from one agent, as (body, number of spans) pairs.
 
     A single span over `max_bytes` still gets a request of its own.
     """
     resource = _resource(events[0].agent, host, attributes)
+    homes = home_roots(home) if project_path != DEFAULT_PROJECT else None
     spans, size = [], 0
     for event in events:
-        encoded = _encode(span(event, content))
+        encoded = _encode(span(event, content, project_path, home, homes))
         if spans and (len(spans) == max_spans or (max_bytes and size + len(encoded) > max_bytes)):
             yield _trace_request(resource, SCOPE, spans), len(spans)
             spans, size = [], 0

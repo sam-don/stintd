@@ -20,7 +20,10 @@ from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
 from stintd.store import better
-from stintd.settings import SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_header_name, check_host_name
+from stintd.settings import (
+    SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_header_name, check_host_name, check_project_path,
+    settings_stamp,
+)
 from stintd.sync import state_dir, sync
 
 
@@ -434,18 +437,25 @@ def web_address(text):
 
 def run_sync(args):
     settings = Settings()
+    stamp = settings_stamp(settings.directory)
     config = settings.load()
     traces = settings.backend("traces", args.traces_url) if args.traces_url else config.backends["traces"]
     metrics = settings.backend("metrics", args.metrics_url) if args.metrics_url else config.backends["metrics"]
     if not (traces or metrics):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
+    changed = lambda: settings_stamp(settings.directory) != stamp
     new, waiting, problems = sync(
-        open_sources(config), traces, metrics, content=config.content, host=config.host, attributes=config.attributes
+        open_sources(config), traces, metrics, content=config.content, host=config.host,
+        attributes=config.attributes, project_path=config.project_path,
+        stop=changed,
     )
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     print(f"{new:,} new events, {waiting:,} spans waiting to be sent")
+    if changed():
+        print("stintd: settings changed, so some data was not sent. Run `stintd sync` again.", file=sys.stderr)
+        return 1
     return 1 if problems else 0
 
 
@@ -483,6 +493,7 @@ def show_config(args):
             else:
                 print(f"{signal}-header  {name}: {value}")
     print(f"content      {settings.content()}")
+    print(f"project-path {settings.project_path()}")
     print(f"host-name    {settings.host_name()}")
     return 0
 
@@ -611,6 +622,21 @@ def set_config(args):
             where = destination or "the traces address once you set it"
             print(f"Content ({mode}) will be sent to {where}. Secrets are masked, but masking is never perfect.",
                   file=sys.stderr)
+            print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
+        return 0
+    if args.name == "project-path":
+        mode = check_project_path(args.value) if args.value is not None else None
+        settings.set_project_path(mode)
+        effective = settings.project_path()
+        if effective != "none":
+            destination = settings.url("traces")
+            where = destination or "the traces address once you set it"
+            label = "Project folder name" if effective == "folder" else "Project path"
+            print(f"{label} ({effective}) will be sent to {where}.", file=sys.stderr)
+            if settings.content() != DEFAULT_CONTENT:
+                print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
+        elif settings.content() != DEFAULT_CONTENT:
+            print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
         return 0
     if args.name.endswith("-encoding"):
         settings.set_encoding(args.name.removesuffix("-encoding"), args.value)
@@ -634,6 +660,7 @@ def set_config(args):
         if mode != DEFAULT_CONTENT:
             print(f"Content ({mode}) will be sent to {url}. Secrets are masked, but masking is never perfect.",
                   file=sys.stderr)
+            print("Prompts, replies, and tool data can still contain paths.", file=sys.stderr)
     return 0
 
 
@@ -762,11 +789,12 @@ def main(argv=None):
         *(f"{signal}-compression" for signal in SIGNALS),
         *(f"{signal}-ca-file" for signal in SIGNALS),
         "content",
+        "project-path",
         "host-name",
     ]
-    change = changes.add_parser("set", help="save an address, format, content mode, or host name")
+    change = changes.add_parser("set", help="save an address, format, content mode, project path, or host name")
     change.add_argument("name", choices=names)
-    change.add_argument("value", help=f"an address, json or protobuf, none or gzip, a CA file, a host name, or one of: {', '.join(CONTENT_MODES)}")
+    change.add_argument("value", help=f"an address, json or protobuf, none or gzip, a CA file, a host name, one of: {', '.join(CONTENT_MODES)}, or none, folder, or full")
     change.set_defaults(run=set_config)
     change = changes.add_parser("unset", help="stop sending to an address, or reset a setting")
     change.add_argument("name", choices=names)

@@ -41,6 +41,7 @@ class Doctor(SyncCase):
             found = self.examine()
         self.assertEqual({c.status for c in found.values()}, {"ok"}, doctor.to_text(self.checks))
         self.assertIn("last sent 1m ago", found["traces"].message)
+        self.assertIn("project none", found["traces"].message)
         self.assertIn("last sent 1m ago", found["metrics"].message)
         # It sends a request with nothing in it, and leaves no files.
         self.assertEqual(len(self.backend.spans()), sent[0])
@@ -50,7 +51,9 @@ class Doctor(SyncCase):
     def test_a_new_computer(self):
         found = self.examine([Claude(self.temp / "none")])
         self.assertEqual({n: c.status for n, c in found.items()},
-                         {"settings": "ok", "claude": "off", "service": "warn", "saved": "off", "traces": "off", "metrics": "off"})
+                         {"settings": "ok", "project-path": "ok", "claude": "off", "service": "warn", "saved": "off",
+                          "traces": "off", "metrics": "off"})
+        self.assertEqual(found["project-path"].message, "none")
         self.assertTrue(doctor.healthy(self.checks))
         self.assertFalse((self.state / "state.db").exists())
         self.assertFalse((self.state / "lock").exists())
