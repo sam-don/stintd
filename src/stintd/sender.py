@@ -1,11 +1,13 @@
 """Send waiting traces and metrics to OTLP/HTTP backends."""
 
 import base64
+import codecs
 import gzip
 import http.client
 import json
 import os
 import random
+import re
 import ssl
 import time
 import urllib.error
@@ -108,14 +110,17 @@ def _secrets(backend):
 
 
 def _secret_forms(secret):
-    forms = [secret]
-    escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
-    if escaped != secret:
-        forms.append(escaped)
-    return forms
+    """The secret as it is, and as JSON encoders write it."""
+    escaped = json.dumps(secret)[1:-1]
+    # Some encoders write \u00E4 instead of \u00e4. Every escape is matched, so that
+    # an escaped backslash followed by "u00e4" is left alone.
+    upper = re.sub(r"\\(?:u([0-9a-f]{4})|.)", lambda m: "\\u" + m[1].upper() if m[1] else m[0], escaped)
+    return list(dict.fromkeys((secret, json.dumps(secret, ensure_ascii=False)[1:-1], escaped, upper)))
 
 
 def _read_limit(secrets):
+    # Characters are as good as bytes here: the ASCII-escaped form is counted too,
+    # and it is never shorter than the secret in UTF-8.
     longest = 0
     for secret in secrets:
         for form in _secret_forms(secret):
@@ -147,18 +152,24 @@ def _redact_tail(text, secrets):
     for secret in secrets:
         if secret and len(secret) >= 4:
             forms.extend(_secret_forms(secret))
-    for secret in sorted(set(forms), key=len, reverse=True):
-        for size in range(min(len(secret) - 1, len(text)), 3, -1):
-            if text.endswith(secret[:size]):
-                return text[:-size] + "[redacted]"
-    return text
+    # The longest piece of any form wins. The end of an escape can also look like the
+    # start of another form, and hiding only that would leave the rest visible.
+    longest = 0
+    for form in forms:
+        for size in range(min(len(form) - 1, len(text)), max(longest, 3), -1):
+            if text.endswith(form[:size]):
+                longest = size
+                break
+    return text[:-longest] + "[redacted]" if longest else text
 
 
 def _shown(text, secrets, truncated=False):
-    text = _redact(_plain(text), secrets)
+    # _plain comes last. A secret can hold characters that it replaces, such as a
+    # no-break space, and would then no longer match.
+    text = _redact(text, secrets)
     if truncated and text:
         text = _redact_tail(text, secrets)
-    return text
+    return _plain(text)
 
 
 def _protobuf(content_type):
@@ -169,18 +180,30 @@ def _plain(text):
     return "".join(c if c.isprintable() else " " for c in text)
 
 
+def _decode(raw, truncated):
+    """Decode a reply. A character that the read limit cut in half is left out.
+
+    As U+FFFD it would follow a secret prefix and hide it from _redact_tail.
+    """
+    return codecs.getincrementaldecoder("utf-8")("replace").decode(raw, final=not truncated)
+
+
 def _error_text(raw, content_type, secrets, truncated=False):
     """What the server says is wrong, if that is short enough to show."""
     if _protobuf(content_type):
         try:
-            text = wire.message(wire.fields(raw), 2).decode("utf-8", "replace").strip()
+            text = wire.message(wire.fields(raw), 2).decode("utf-8", "replace")
         except ValueError:
             text = ""
+        # A field that was cut is damaged data, so a message found here is whole.
+        truncated = False
     else:
-        text = raw.decode("utf-8", "replace").strip()
-        if text[:1] in ("", "<") or text == "{}":
+        text = _decode(raw, truncated)
+        start = text.strip()
+        if start[:1] in ("", "<") or start == "{}":
             return ""
-    text = _shown(text, secrets, truncated)
+    # Stripped only now, because a secret can start or end with a space.
+    text = _shown(text, secrets, truncated).strip()
     if not text:
         return ""
     return ": " + text[:ERROR_SHOW]
@@ -251,12 +274,12 @@ def _safe_warning(text, secrets):
     """Redact a backend warning and keep it short enough to log."""
     if not text:
         return None
-    plain = _plain(text)
-    redacted = _redact(plain, secrets)
+    # Redacted before _plain, for the same reason as in _shown.
+    redacted = _redact(text, secrets)
     if redacted:
-        return redacted[:ERROR_SHOW] or None
+        return _plain(redacted)[:ERROR_SHOW]
     # A short secret hides the server's words, not that data was rejected.
-    head, sep, _ = plain.partition(" rejected")
+    head, sep, _ = _plain(text).partition(" rejected")
     if sep and head.isdigit():
         return f"{head} rejected"
     return None
