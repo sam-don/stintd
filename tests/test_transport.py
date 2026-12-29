@@ -634,6 +634,77 @@ class Sending(SyncCase):
                 sender.post(backend, b'{"resourceSpans":[]}')
         self.assertEqual(str(raised.exception), "HTTP 401 bad key [redacted]")
 
+    def status_line_message(self, password, line):
+        """What is shown when the backend answers this Basic password with these raw bytes."""
+        def reply(request):
+            request.rfile.read(int(request.headers.get("Content-Length") or 0))
+            # Not send_response, which always writes Latin-1.
+            request.wfile.write(line + b"\r\nContent-Length: 0\r\n\r\n")
+            request.close_connection = True
+
+        backend = Backend(f"{self.backend.url}/v1/traces", authorization=basic("user", password))
+        with mock.patch.object(self.backend.server.RequestHandlerClass, "do_POST", reply):
+            with self.assertRaises(sender.Unavailable) as raised:
+                sender.post(backend, b'{"resourceSpans":[]}')
+        return str(raised.exception)
+
+    def test_utf_8_status_line_secret_is_redacted(self):
+        passwords = {
+            "in Latin-1": "made-up-p\u00e4ssword",
+            "outside Latin-1": "made-up-\u20ac-\U0001f511-password",
+            "no-break space": "made-up\u00a0p\u00e4ssword",
+            "tab": "made-up\tp\u00e4ssword",
+        }
+        for name, password in passwords.items():
+            with self.subTest(name):
+                text = self.status_line_message(password, f"HTTP/1.1 401 bad {password} given".encode())
+                self.assertEqual(text, "HTTP 401 bad [redacted] given")
+
+    def test_latin_1_status_line_secret_is_redacted(self):
+        for password in ("made-up-p\u00e4ssword", "made-up\u00a0p\u00e4ssword", "made-up\tp\u00e4ssword"):
+            with self.subTest(password):
+                text = self.status_line_message(password, f"HTTP/1.1 401 bad {password} given".encode("latin-1"))
+                self.assertEqual(text, "HTTP 401 bad [redacted] given")
+
+    def test_status_line_secret_that_loses_its_ends_is_redacted(self):
+        # http.client strips the reason. The last byte of "\u00e0" in UTF-8 reads as a no-break space.
+        lines = {
+            "last byte": ("made-up-\u00e0", "bad made-up-\u00e0".encode()),
+            "space at the end": ("made-up-password ", b"bad made-up-password "),
+            "space at the start": (" made-up-password", b" made-up-password given"),
+            "no-break space at the start": ("\u00a0made-up-password", b"\xa0made-up-password given"),
+        }
+        for name, (password, reason) in lines.items():
+            with self.subTest(name):
+                text = self.status_line_message(password, b"HTTP/1.1 401 " + reason)
+                self.assertIn(text, ("HTTP 401 bad [redacted]", "HTTP 401 [redacted] given"))
+
+    def test_cut_off_status_line_secret_is_redacted(self):
+        password = "made-up-p\u00e4ss\u20acword"
+        for encoding, secret in (("utf-8", password), ("latin-1", password.replace("\u20ac", "-"))):
+            echo = secret.encode(encoding)
+            # Every length, so that some cuts fall inside a character.
+            for kept in range(4, len(echo) + 1):
+                with self.subTest(encoding=encoding, kept=kept):
+                    text = self.status_line_message(secret, b"HTTP/1.1 401 bad " + echo[:kept])
+                    self.assertEqual(text, "HTTP 401 bad [redacted]")
+
+    def test_malformed_status_line_secret_is_redacted(self):
+        password = "made-up-p\u00e4ssword"
+        for encoding in ("utf-8", "latin-1"):
+            with self.subTest(encoding):
+                text = self.status_line_message(password, f"HTTP/1.1 bad {password}".encode(encoding))
+                self.assertEqual(text, "HTTP/1.1 bad [redacted]")
+
+    def test_short_secret_hides_the_status_line(self):
+        for line, expected in ((b"HTTP/1.1 401 bad p\xc3\xa4", "HTTP 401 "), (b"HTTP/1.1 bad p\xc3\xa4", "BadStatusLine")):
+            with self.subTest(expected):
+                self.assertEqual(self.status_line_message("p\u00e4", line), expected)
+
+    def test_status_line_without_a_secret_is_kept(self):
+        text = self.status_line_message("made-up-p\u00e4ssword", b"HTTP/1.1 401 Unauthorized")
+        self.assertEqual(text, "HTTP 401 Unauthorized")
+
     def test_replacement_characters_from_the_server_are_kept(self):
         secret = "made-up-p\u00e4ssword"
         answers = {

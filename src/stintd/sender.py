@@ -172,6 +172,20 @@ def _shown(text, secrets, truncated=False):
     return _plain(text)
 
 
+def _shown_status(text, secrets):
+    """Like _shown, for text from the status line.
+
+    http.client reads that line as Latin-1, so a secret written as UTF-8 looks different.
+    It also strips the ends of the reason. That can take a space, or half a character,
+    off a secret, so the text always counts as truncated.
+    """
+    found = []
+    for secret in secrets:
+        for form in (secret, secret.encode().decode("latin-1")):
+            found.extend((form, form.strip()))
+    return _shown(text.strip(), list(dict.fromkeys(found)), truncated=True)
+
+
 def _protobuf(content_type):
     return "application/x-protobuf" in (content_type or "").split(";")[0].strip().lower()
 
@@ -330,7 +344,7 @@ def post(backend, body):
             reply_type = response.headers.get("Content-Type", "")
     except urllib.error.HTTPError as error:
         with error:
-            reason = _shown(str(error.reason or ""), secrets)
+            reason = _shown_status(str(error.reason or ""), secrets)
             message = f"HTTP {error.code} {reason}{_reason(error, secrets)}"
         # These say the data itself is bad. Anything else, such as a wrong
         # address or password, can be fixed, so the data is kept.
@@ -343,6 +357,9 @@ def post(backend, body):
         # http.client puts a damaged header value in this error. Do not repeat it.
         raise Unavailable("a saved header or password is not valid") from None
     except (OSError, http.client.HTTPException) as error:
+        # This error repeats the status line. Its subclass for a closed connection does not.
+        if type(error) is http.client.BadStatusLine:
+            raise Unavailable(_shown_status(str(error), secrets) or type(error).__name__) from None
         raise Unavailable(str(getattr(error, "reason", error)) or type(error).__name__) from None
     return _safe_warning(_success(answer, reply_type), secrets)
 
