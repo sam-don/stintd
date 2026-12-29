@@ -47,13 +47,20 @@ account:
 python3 canary/agents.py              # every agent CLI that is installed
 python3 canary/backends.py            # the versions in the Compose example
 python3 canary/backends.py --latest   # the newest releases
+python3 canary/backends.py --protobuf # protobuf and gzip, not plain JSON
+python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --latest
 ```
 
 - `agents.py` runs the real CLIs in an empty home folder against a fake model, and checks the
   turn, tokens, tool, project folder and live state that stintd reads.
 - `backends.py` needs Docker. It sends a made-up turn, runs every dashboard query, and opens
   every dashboard in Chrome or Chromium.
+- `recipes.py` needs Docker too. It sends the same turn to the OpenTelemetry Collector, Jaeger,
+  or VictoriaMetrics with VictoriaTraces, and reads it back. It uses the settings in
+  [docs/backends.md](docs/backends.md), so change both together.
 - **Not covered on GitHub:** Grok Build CLI 2, which only people with an account can download.
   Run `agents.py grok` on a computer that has it.
+- **Hosted backends are not covered,** because the canary uses no accounts. Their recipes are
+  marked "from documentation".
 - **Not covered at all:** the desktop apps, sessions that wait for a permission or a question,
   and subagents.

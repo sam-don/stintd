@@ -183,7 +183,7 @@ def advice(signal, error, url="", accepted=False):
         if "no org id" in text or "x-scope-orgid" in text:
             return f"Save the tenant with `stintd config header set {signal} x-scope-orgid --public TENANT`."
         if "x-honeycomb-dataset" in text:
-            return f"Classic Honeycomb needs `stintd config header set {signal} x-honeycomb-dataset`."
+            return f"Classic Honeycomb needs `stintd config header set {signal} x-honeycomb-dataset`, as well as x-honeycomb-team."
         if _host(url, "honeycomb.io"):
             return f"Save the key with `stintd config header set {signal} x-honeycomb-team`, and check the US or EU address."
         if _host(url, "signoz.cloud"):
