@@ -20,6 +20,23 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 - If you copy code, add its source and licence to `THIRD_PARTY.md`.
 - Record a choice that would be hard to reverse in `docs/decisions/`.
 
+## Merging pull requests
+
+Pull requests are merged one at a time. After each merge, the next one is updated with `main`
+and tested again before it merges. GitHub checks each pull request only against `main`, not
+against other open ones, so two that pass alone can still break each other.
+
+These checks must pass:
+
+- `test (ubuntu-24.04, 3.11)`
+- `test (ubuntu-24.04, 3.14)`
+- `test (ubuntu-24.04-arm, 3.11)`
+- `test (ubuntu-24.04-arm, 3.14)`
+- `proto`
+- `panel`
+
+The canary is not required, because it runs only on pull requests that change certain paths.
+
 ## Updating bundled prices
 
 Bundled prices come from the makers' own pages. Other datasets only check them.
