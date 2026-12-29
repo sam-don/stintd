@@ -812,6 +812,7 @@ def run(compact=False, once_only=False, refresh=1.0, stdin=None, stdout=None, st
             if resized:
                 resized.clear()
             snapshot, source = watcher.update()
+        return 0
     except KeyboardInterrupt:
         return 0
     finally:
