@@ -53,6 +53,9 @@ class _Parser(argparse.ArgumentParser):
         argv = getattr(self, "_argv", [])
         if len(argv) >= 2 and argv[0] == "config" and argv[1] == "header":
             self.exit(2, f"{self.prog}: error: {_HEADER_PARSE_ERROR}\n")
+        if argv[:1] == ["init"] and message.startswith("unrecognized arguments"):
+            # Not repeated, because someone may have tried to give a token.
+            self.exit(2, f"{self.prog}: error: unknown option for init. A secret is read from a prompt or stdin\n")
         super().error(message)
 
 
@@ -938,9 +941,14 @@ def remove_service(args):
 
 
 def main(argv=None):
+    from stintd import init
+
     parser = _Parser(prog="stintd", description="Watch your coding agents.")
     parser.add_argument("--version", action="version", version=f"stintd {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("init", help="set up stintd step by step")
+    init.add_arguments(setup)
+    setup.set_defaults(run=init.run)
     status = commands.add_parser("status", help="show running agent sessions")
     status.add_argument("--json", action="store_true", help="print JSON")
     status.set_defaults(run=show_status)

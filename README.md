@@ -83,7 +83,43 @@ uvx stintd status
 It reads files the agents write on your machine, and sends nothing until you give it
 an address.
 
+## Set it up
+
+```bash
+uv tool install stintd
+stintd init
+```
+
+`stintd init` shows which agents it found, asks whether to keep everything on this
+computer or send it to a backend, and asks what may be sent. Content and project names
+stay off unless you turn them on, and it shows where they would go first. Then it saves
+the settings, runs the checks of `stintd doctor`, and offers to start the service.
+
+It knows the addresses of the [Compose example](https://github.com/sam-don/stintd/tree/main/examples/compose), an OpenTelemetry Collector on this
+computer, and Grafana Cloud. You can also give your own. Nothing is written until the end,
+so Ctrl-C before that changes nothing. Run it again to change something: Enter keeps what
+is saved.
+
+In a script, give the answers as options. Tokens are read from standard input, never from
+an option:
+
+```bash
+stintd init --non-interactive --mode local
+stintd init --non-interactive --mode otlp --preset compose --install-service
+stintd init --non-interactive --mode otlp --preset grafana-cloud \
+  --region prod-us-east-0 --instance-id 123456 < token.txt
+stintd init --non-interactive --mode otlp --preset custom \
+  --traces-url https://otlp.example.com/v1/traces --traces-encoding protobuf
+```
+
+It fails if something is missing, and exits with an error if a check fails after saving.
+To stop sending, `--mode local` also needs `--clear-backend`. Saved passwords and headers
+stay in `credentials.json`, and are used only with their own server.
+
 ## Send to your own backends
+
+`stintd init` does this for you. These are the separate commands.
+
 
 No backends yet? The [Compose example](https://github.com/sam-don/stintd/tree/main/examples/compose) starts Tempo, Prometheus and
 Grafana with the dashboards on your computer.
