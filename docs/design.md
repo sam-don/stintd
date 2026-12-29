@@ -124,8 +124,8 @@ A model with no known price has no cost series. A known zero creates a cost seri
 of zero. The session id is not a label, because it would grow without limit. Cost is
 worked out once, when the call is saved, from the user's `prices.json` when it
 matches and otherwise from the bundled price file. New prices apply only to later
-calls. `stintd usage` reads the transcripts again, so it can differ from Grafana
-after a price change.
+calls. Local reports use these saved costs too. Sessions a report reads directly
+from transcripts use the current prices, until the service saves them.
 
 ## Live state
 

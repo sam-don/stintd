@@ -69,7 +69,8 @@ stintd prices show ollama/qwen3:8b
 
 A user's entry replaces the whole bundled entry. An explicit `0` is free. A missing
 rate stays unknown. New prices apply only to calls saved after the change.
-`stintd usage` reads the transcripts again, so it uses the current prices.
+Local reports keep the saved cost of calls. Sessions read directly from transcripts,
+because the database does not yet reflect them, use the current prices.
 
 ## Try it
 
