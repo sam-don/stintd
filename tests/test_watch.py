@@ -677,6 +677,46 @@ class Terminal(Timed):
         self.assertEqual(termios.tcgetattr(slave), before)
         self.assertEqual(signal.getsignal(signal.SIGTERM), previous_term)
 
+    def _stop_during_update(self, number, target):
+        """Run the dashboard and raise the signal inside the given call to Watcher.update."""
+        master, slave, stdin, Tty = self.tty_pair()
+        before = termios.tcgetattr(slave)
+        previous = signal.getsignal(number)
+        out = Tty()
+        update = watch.Watcher.update
+        calls = []
+
+        def signalled(watcher, *args, **kwargs):
+            calls.append(kwargs)
+            result = update(watcher, *args, **kwargs)
+            if len(calls) == target:
+                signal.raise_signal(number)
+            return result
+
+        # No key arrives, so each read returns at once and the loop goes on to update.
+        with mock.patch.object(watch.Watcher, "update", signalled), \
+                mock.patch.object(watch, "_read_key", return_value=None):
+            code = watch.run(stdin=stdin, stdout=out, stderr=io.StringIO(), poll=lambda: SNAPSHOT,
+                             path=self._missing(), refresh=0.2, now_ms=NOW)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), target)
+        self.assertEqual(calls[0], {"wait_for_feed": True})
+        self.assertIn(watch.ALT_ON, out.getvalue())
+        self.assertIn(watch.ALT_OFF, out.getvalue())
+        self.assertIn(watch.SHOW, out.getvalue())
+        self.assertEqual(termios.tcgetattr(slave), before)
+        self.assertEqual(signal.getsignal(number), previous)
+
+    def test_stop_signal_during_first_update_returns_zero(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number):
+                self._stop_during_update(number, 1)
+
+    def test_stop_signal_during_later_update_returns_zero(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number):
+                self._stop_during_update(number, 2)
+
     def test_restore_runs_if_close_fails(self):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
