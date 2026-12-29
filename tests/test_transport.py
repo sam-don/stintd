@@ -28,6 +28,25 @@ def _cli(directory, *args, stdin=""):
             return cli.main(["config", *args]), out.getvalue() + err.getvalue()
 
 
+def _expected_read_limit(secret):
+    """The documented rule, worked out here so that a change in sender is noticed."""
+    longest = max(len(secret), len(json.dumps(secret)[1:-1]))
+    return max(sender.ERROR_READ, longest + sender.ERROR_READ)
+
+
+def _echo_reply(secret, echo, kept, extra=" and more"):
+    """An error reply that is `kept` bytes into `echo` when the read limit is reached.
+
+    `secret` and `echo` must be ASCII, so that one character is one byte.
+    Only the start of an error is shown, so the padding is leading whitespace.
+    It counts towards the limit, but is stripped before the reply is shown.
+    The reply exactly fits the limit when `extra` is empty and `kept` is `len(echo)`.
+    """
+    start = b'{"m": "bad key '
+    padding = _expected_read_limit(secret) - len(start) - kept
+    return b" " * padding + start + echo.encode() + extra.encode()
+
+
 class HeadersAndSettings(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -445,6 +464,47 @@ class Sending(SyncCase):
         self.assertNotIn(json.dumps(secret)[1:-1], text)
         self.assertIn("[redacted]", text)
 
+    def unauthorized_message(self, secret, answer):
+        self.backend.answers = [401]
+        self.backend.reason = answer
+        backend = Backend(f"{self.backend.url}/v1/traces", headers=(("x-key", secret),), secrets=(secret,))
+        with self.assertRaises(sender.Unavailable) as raised:
+            sender.post(backend, b'{"resourceSpans":[]}')
+        return str(raised.exception)
+
+    def test_secret_cut_off_by_the_read_limit_is_redacted(self):
+        secret = "made-up-secret-value"
+        # Four characters is the shortest piece that is hidden.
+        for kept in (4, 11, len(secret) - 1):
+            with self.subTest(kept=kept):
+                text = self.unauthorized_message(secret, _echo_reply(secret, secret, kept))
+                self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+
+    def test_json_escaped_secret_cut_off_by_the_read_limit_is_redacted(self):
+        secret = 'syn"thetic\\secret'
+        escaped = json.dumps(secret)[1:-1]
+        # 4 cuts between the backslash and the quote. The others keep a whole
+        # escape, so the piece left is not a prefix of the plain secret.
+        for kept in (4, 5, 13, len(escaped) - 1):
+            with self.subTest(kept=kept):
+                self.assertFalse(secret.startswith(escaped[:kept]))
+                text = self.unauthorized_message(secret, _echo_reply(secret, escaped, kept))
+                self.assertTrue(text.endswith(': {"m": "bad key [redacted]'), text)
+
+    def test_reply_that_is_not_cut_keeps_its_ending(self):
+        # The server itself wrote only this much, so nothing was cut off.
+        secret = "made-up-secret-value"
+        piece = secret[:7]
+        answers = {
+            "short": f"bad key {piece}".encode(),
+            "exactly at the limit": _echo_reply(secret, piece, len(piece), extra=""),
+        }
+        self.assertEqual(len(answers["exactly at the limit"]), _expected_read_limit(secret))
+        for name, answer in answers.items():
+            with self.subTest(name):
+                text = self.unauthorized_message(secret, answer)
+                self.assertTrue(text.endswith(f"bad key {piece}"), text)
+
     def test_short_public_header_keeps_rejection_count(self):
         handler = self.backend.server.RequestHandlerClass
 
@@ -633,6 +693,17 @@ class DoctorHints(SyncCase):
         with mock.patch.object(handler, "do_POST", refuse_json):
             found = self.examine()
         self.assertIn("protobuf", found.hint or found.message)
+
+    def test_cut_off_secret_is_not_shown(self):
+        secret = 'syn"thetic\\secret'
+        self.settings.set_header("traces", "x-key", secret)
+        for echo in (secret, json.dumps(secret)[1:-1]):
+            with self.subTest(echo=echo):
+                self.backend.answers = [401]
+                self.backend.reason = _echo_reply(secret, echo, 9)
+                found = self.examine()
+                self.assertEqual(found.status, "fail")
+                self.assertTrue(found.message.endswith("bad key [redacted]"), found.message)
 
     def test_tls_hints_come_before_is_it_running(self):
         error = sender.Unavailable("certificate verify failed: unable to get local issuer certificate")
