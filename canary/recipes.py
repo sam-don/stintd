@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).parent))
-from backends import ARRIVE_SECONDS, OUTPUT, ROOT, SESSION, Stack, fetch, free_port, newest, run, send, wait_for  # noqa: E402
+from backends import ARRIVE_SECONDS, OUTPUT, ROOT, SESSION, Stack, fetch, fetch_text, free_port, newest, run, send, wait_for  # noqa: E402
 
 # The Collector has no store to ask, so it writes what it received to files.
 COLLECTOR = {
@@ -50,6 +50,9 @@ RECIPES = {
     },
 }
 SPANS = ["chat", "chat", "execute_tool", "execute_tool", "invoke_agent"]
+# The attributes that hold content.
+CONTENT = {"stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages",
+           "gen_ai.tool.call.arguments", "gen_ai.tool.call.result"}
 
 
 def settings(recipe, url):
@@ -71,6 +74,8 @@ class Containers(Stack):
             },
             # The names that the dashboards use.
             "victoriametrics": {"command": ["-opentelemetry.usePrometheusNaming"]},
+            # By default it hides the last 30 seconds.
+            "victoriatraces": {"command": ["-search.latencyOffset=1s"]},
         }
         self.ports, self.versions, services = {}, {}, {}
         for service in dict.fromkeys(v[0] for v in RECIPES[recipe].values() if not isinstance(v, str)):
@@ -129,9 +134,11 @@ def collector_totals(stack):
 
 
 def jaeger_spans(stack):
+    """Jaeger streams its answer: one JSON object on each line, with some of the spans."""
     stamp = lambda ago: datetime.fromtimestamp(time.time() - ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     query = urlencode({"query.service_name": "claude", "query.start_time_min": stamp(3600), "query.start_time_max": stamp(-60)})
-    return otlp_spans([fetch(stack.url("jaeger answers", f"/api/v3/traces?{query}"))["result"]])
+    answer = fetch_text(stack.url("jaeger answers", f"/api/v3/traces?{query}"))
+    return otlp_spans([json.loads(line)["result"] for line in answer.split("\n") if line.strip()])
 
 
 def victoria_spans(stack):
@@ -174,6 +181,8 @@ def check_spans(spans):
     # Content is off unless someone turns it on.
     if any(text in json.dumps(spans) for text in ("Canary prompt", "Canary reply", "Canary title")):
         problems.append("traces: content was sent although it is off")
+    if found := sorted(CONTENT & set().union(*spans)):
+        problems.append(f"traces: {', '.join(found)} was sent although content is off")
     return problems
 
 

@@ -47,8 +47,9 @@ stintd config set metrics-url http://localhost:9090/api/v1/otlp/v1/metrics
 ```
 
 - Prometheus needs `--web.enable-otlp-receiver`.
-- If Tempo or Mimir has several tenants, name yours with
-  `stintd config header set traces x-scope-orgid --public TENANT`.
+- If Tempo has several tenants, name yours with
+  `stintd config header set traces x-scope-orgid --public TENANT`. For Mimir, which stores
+  metrics, use `metrics` in place of `traces`.
 
 ## OpenTelemetry Collector
 
@@ -152,7 +153,8 @@ stintd config set metrics-compression gzip
 
 - In the EU, the server is `api.eu1.honeycomb.io`.
 - Honeycomb Classic also needs a dataset:
-  `stintd config header set traces x-honeycomb-dataset --public DATASET`.
+  `stintd config header set traces x-honeycomb-dataset --public DATASET`. If you send
+  metrics, do the same for `metrics`.
 
 ## SigNoz
 

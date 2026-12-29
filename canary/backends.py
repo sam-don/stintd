@@ -56,15 +56,19 @@ def newest(repository):
         return json.load(response)["tag_name"]
 
 
-def fetch(url, body=None):
+def fetch_text(url, body=None):
     request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            return json.load(response)
+            return response.read().decode()
     except urllib.error.HTTPError as error:
         with error:
             raise ValueError(f"HTTP {error.code}: {error.read(300).decode(errors='replace')}") from None
+
+
+def fetch(url, body=None):
+    return json.loads(fetch_text(url, body))
 
 
 def transcript():
@@ -280,14 +284,18 @@ def send(folder, settings, signals=("traces", "metrics")):
     return wait_for("stintd sends everything", sent, 60)
 
 
-def check(stack, folder, protobuf=False):
-    settings = {"traces-url": stack.url("tempo", "/v1/traces"),
-                "metrics-url": stack.url("prometheus", "/api/v1/otlp/v1/metrics"),
-                "content": "no_tool_content"}
+def settings(url, protobuf=False):
+    """The settings in docs/backends.md, with addresses made by url(service, path)."""
+    found = {"traces-url": url("tempo", "/v1/traces"), "metrics-url": url("prometheus", "/api/v1/otlp/v1/metrics")}
     if protobuf:
         for signal in ("traces", "metrics"):
-            settings |= {f"{signal}-encoding": "protobuf", f"{signal}-compression": "gzip"}
-    if problems := send(folder, settings):
+            found |= {f"{signal}-encoding": "protobuf", f"{signal}-compression": "gzip"}
+    return found
+
+
+def check(stack, folder, protobuf=False):
+    # The timeline shows the prompt, so this also turns content on.
+    if problems := send(folder, settings(stack.url, protobuf) | {"content": "no_tool_content"}):
         return problems
 
     def started():

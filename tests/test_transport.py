@@ -591,7 +591,7 @@ class DoctorHints(SyncCase):
     def test_classic_honeycomb_needs_both_headers(self):
         error = sender.Unavailable("HTTP 401: missing x-honeycomb-dataset", 401)
         hint = doctor.advice("traces", error, "https://api.honeycomb.io/v1/traces")
-        self.assertIn("x-honeycomb-dataset", hint)
+        self.assertIn("`stintd config header set traces x-honeycomb-dataset --public DATASET`", hint)
         self.assertIn("x-honeycomb-team", hint)
 
     def test_victoria_and_collector_paths(self):
