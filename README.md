@@ -114,6 +114,9 @@ Header values are secret unless you pass `--public`. They are read from a prompt
 standard input, kept for the configured server, and never logged. Certificates and
 host names are always verified.
 
+[Backends](https://github.com/sam-don/stintd/blob/main/docs/backends.md) has the commands for the OpenTelemetry Collector,
+Grafana Cloud, Jaeger, Honeycomb, VictoriaMetrics, VictoriaTraces, SigNoz and ClickHouse.
+
 If something does not arrive, `stintd doctor` checks each step and says what to fix:
 
 ```console

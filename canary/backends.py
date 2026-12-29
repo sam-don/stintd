@@ -2,6 +2,7 @@
 
     python3 canary/backends.py             the versions in the Compose example
     python3 canary/backends.py --latest    the newest releases
+    python3 canary/backends.py --protobuf  protobuf and gzip, not plain JSON
 
 It starts a copy of examples/compose with a name, ports and volumes of its own, and
 removes it afterwards. Every query of every dashboard must find the activity, and every
@@ -55,15 +56,19 @@ def newest(repository):
         return json.load(response)["tag_name"]
 
 
-def fetch(url, body=None):
+def fetch_text(url, body=None):
     request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            return json.load(response)
+            return response.read().decode()
     except urllib.error.HTTPError as error:
         with error:
             raise ValueError(f"HTTP {error.code}: {error.read(300).decode(errors='replace')}") from None
+
+
+def fetch(url, body=None):
+    return json.loads(fetch_text(url, body))
 
 
 def transcript():
@@ -128,12 +133,13 @@ def wait_for(what, ready, seconds, every=1):
 
 
 class Stintd:
-    def __init__(self, home, stack):
+    def __init__(self, home, settings):
         self.home = home
         self.environment = {"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(ROOT / "src")}
-        self("config", "set", "traces-url", stack.url("tempo", "/v1/traces"))
-        self("config", "set", "metrics-url", stack.url("prometheus", "/api/v1/otlp/v1/metrics"))
-        self("config", "set", "content", "no_tool_content")
+        for name, value in settings.items():
+            code, output = self("config", "set", name, value)
+            if code:
+                raise ValueError(f"config set {name}: {output.strip()}")
 
     def __call__(self, *args):
         done = subprocess.run([sys.executable, "-m", "stintd", *args], env=self.environment, capture_output=True, text=True, timeout=60)
@@ -248,16 +254,17 @@ def check_pages(stack, turn, folder):
     return browser.wait_until_right(pages, wrong, folder / "browser", PAGE_SECONDS, binary)
 
 
-def check(stack, folder):
+def send(folder, settings, signals=("traces", "metrics")):
+    """Send the made-up turn with the real commands. Return what went wrong."""
     home = folder / "home"
     projects = home / ".claude" / "projects" / "canary"
     projects.mkdir(parents=True)
-    stintd = Stintd(home, stack)
+    stintd = Stintd(home, settings)
 
     def doctor():
-        """Both backends must accept what `stintd doctor` sends."""
+        """Every backend must accept what `stintd doctor` sends."""
         checks = json.loads(stintd("doctor", "--json")[1])["checks"]
-        return [f"doctor, {c['name']}: {c['message']}" for c in checks if c["area"] == "sending" and c["status"] != "ok"]
+        return [f"doctor, {c['name']}: {c['message']}" for c in checks if c["name"] in signals and c["status"] != "ok"]
 
     if problems := wait_for("backends accept data", doctor, START_SECONDS):
         return problems
@@ -274,7 +281,21 @@ def check(stack, folder):
         # One turn, two model calls and two tools.
         return found or ([] if saved.startswith("5 events, 0 spans waiting") else [f"sync: {saved}"])
 
-    if problems := wait_for("stintd sends everything", sent, 60):
+    return wait_for("stintd sends everything", sent, 60)
+
+
+def settings(url, protobuf=False):
+    """The settings in docs/backends.md, with addresses made by url(service, path)."""
+    found = {"traces-url": url("tempo", "/v1/traces"), "metrics-url": url("prometheus", "/api/v1/otlp/v1/metrics")}
+    if protobuf:
+        for signal in ("traces", "metrics"):
+            found |= {f"{signal}-encoding": "protobuf", f"{signal}-compression": "gzip"}
+    return found
+
+
+def check(stack, folder, protobuf=False):
+    # The timeline shows the prompt, so this also turns content on.
+    if problems := send(folder, settings(stack.url, protobuf) | {"content": "no_tool_content"}):
         return problems
 
     def started():
@@ -298,23 +319,29 @@ def check(stack, folder):
     return wait_for("every dashboard opens", lambda: check_pages(stack, turn, folder), 0)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--latest", action="store_true", help="use the newest releases, not those in the Compose example")
-    args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="stintd-canary-", ignore_cleanup_errors=True) as name:
-        stack = Stack(args.latest, Path(name))
-        try:
-            started = stack.compose("up", "-d", "--quiet-pull", check=False)
-            problems = check(stack, Path(name))
-            logs = started + stack.compose("logs", "--no-color", "--tail=40", check=False) if problems else ""
-        finally:
-            stack.compose("down", "-v", "--timeout", "0", check=False)
+def run(stack, folder, check):
+    """Start the containers, check them, and remove them. Return the exit code."""
+    try:
+        started = stack.compose("up", "-d", "--quiet-pull", check=False)
+        problems = check(stack, folder)
+        logs = started + stack.compose("logs", "--no-color", "--tail=40", check=False) if problems else ""
+    finally:
+        stack.compose("down", "-v", "--timeout", "0", check=False)
     print(f"{'FAIL' if problems else 'ok  '}  " + "  ".join(f"{k} {v}" for k, v in stack.versions.items()))
     for problem in problems:
         print(f"      {problem}")
     print(logs, end="")
     return 1 if problems else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--latest", action="store_true", help="use the newest releases, not those in the Compose example")
+    parser.add_argument("--protobuf", action="store_true", help="send protobuf with gzip, not plain JSON")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="stintd-canary-", ignore_cleanup_errors=True) as name:
+        folder = Path(name)
+        return run(Stack(args.latest, folder), folder, lambda *a: check(*a, protobuf=args.protobuf))
 
 
 if __name__ == "__main__":

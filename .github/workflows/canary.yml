@@ -5,7 +5,7 @@ on:
     - cron: "17 5 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [".github/workflows/canary.yml", "canary/**", "examples/compose/**", "grafana/**"]
+    paths: [".github/workflows/canary.yml", "canary/**", "examples/compose/**", "grafana/**", "src/stintd/**"]
 permissions:
   contents: read
 jobs:
@@ -48,6 +48,10 @@ jobs:
             option: ""
           - versions: newest
             option: --latest
+          - versions: pinned protobuf
+            option: --protobuf
+          - versions: newest protobuf
+            option: --latest --protobuf
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -58,6 +62,29 @@ jobs:
         with:
           python-version: "3.14"
       - run: python canary/backends.py ${{ matrix.option }}
+        env:
+          # Only to ask which releases are the newest.
+          GITHUB_TOKEN: ${{ github.token }}
+  recipes:
+    name: ${{ matrix.versions }} ${{ matrix.recipe }}
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [collector, jaeger, victoria]
+        versions: [pinned, newest]
+        include:
+          - versions: newest
+            option: --latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python canary/recipes.py ${{ matrix.recipe }} ${{ matrix.option }}
         env:
           # Only to ask which releases are the newest.
           GITHUB_TOKEN: ${{ github.token }}
