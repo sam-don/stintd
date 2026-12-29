@@ -280,6 +280,25 @@ def check_backend(signal, settings, state, now_ns):
     return result("ok", message)
 
 
+def check_prices(settings):
+    """Whether the user's prices.json is missing, valid, or broken."""
+    from stintd.pricing import USER_PRICES, load_user
+
+    path = settings.directory / USER_PRICES
+    if not path.exists():
+        return Check("settings", "prices", "off", "no file")
+    try:
+        table, warnings = load_user(settings.directory)
+    except (OSError, ValueError) as error:
+        return Check("settings", "prices", "fail", str(error))
+    models = len(table.get("models") or {})
+    aliases = len(table.get("aliases") or {})
+    message = f"{models} model{'s' if models != 1 else ''}, {aliases} alias{'es' if aliases != 1 else ''}"
+    if warnings:
+        return Check("settings", "prices", "warn", f"{message}; {warnings[0]}")
+    return Check("settings", "prices", "ok", message)
+
+
 def check_settings(settings):
     try:
         config = settings.load()
@@ -331,6 +350,7 @@ def examine(sources, settings, directory, installed, now_ns):
     """Run every check. Nothing is changed, and no activity is sent."""
     setting_checks, config = check_settings(settings)
     checks = list(setting_checks)
+    checks.append(check_prices(settings))
     if config is not None:
         checks.append(Check("settings", "project-path", "ok", config.project_path))
         checks += check_environment(config)

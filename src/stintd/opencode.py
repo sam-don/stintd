@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
-from stintd.pricing import cost_nano_usd
+from stintd.pricing import cost_nano_usd, resolve
 from stintd.transcript import Subagent, Transcript, as_count, as_dict, as_json_text, as_text, clip, read_only
 
 AGENT = "opencode"
@@ -70,12 +70,25 @@ def _tokens(value):
     )
 
 
-def _cost(model, tokens, recorded, at_ns):
-    known = cost_nano_usd(model, tokens, at_ns=at_ns)
-    if known is None and type(recorded) in (int, float) and 0 < recorded < 1e6:
+def _user_price_matched(model, provider):
+    """Whether a user entry or alias matched, including a dangling alias."""
+    _, source, rule, _ = resolve(model, provider)
+    return source == "user" or "alias" in rule or rule.startswith("exact user")
+
+
+def _cost(model, tokens, recorded, at_ns, provider=None):
+    known = cost_nano_usd(model, tokens, provider=provider, at_ns=at_ns)
+    if known is not None:
+        return known
+    # A matched user entry or alias is final, even when a needed rate is missing
+    # or the alias dangles. A bundled match with a missing rate still falls back
+    # to OpenCode's positive figure, as it did before user prices.
+    if _user_price_matched(model, provider):
+        return None
+    if type(recorded) in (int, float) and 0 < recorded < 1e6:
         # OpenCode's own figure. Zero can also mean that it has no price.
         return round(recorded * 1e9)
-    return known
+    return None
 
 
 def _load(data):
@@ -234,7 +247,8 @@ class Follower:
         turn.calls.append(ModelCall(
             agent=AGENT, session_id=session_id, turn_id=turn.id, id=row_id, model=name, start_ns=start, end_ns=end,
             complete=complete, error=failed, stop_reason=as_text(row.get("finish")), tokens=tokens,
-            cost_nano_usd=_cost(name, tokens, row.get("cost"), start), provider=as_text(model.get("providerID")),
+            cost_nano_usd=_cost(name, tokens, row.get("cost"), start, as_text(model.get("providerID"))),
+            provider=as_text(model.get("providerID")),
             project=self._project_at(session_id, turn.start_ns),
             output=output,
         ))

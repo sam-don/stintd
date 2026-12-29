@@ -20,6 +20,23 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 - If you copy code, add its source and licence to `THIRD_PARTY.md`.
 - Record a choice that would be hard to reverse in `docs/decisions/`.
 
+## Updating bundled prices
+
+Bundled prices come from the makers' own pages. Other datasets only check them.
+
+1. Run `python3 tools/check_prices.py`, then open the maker's page for each difference.
+   The check fails only when both datasets disagree with a bundled price, or when both
+   list a model newer than the newest bundled model in that family. Older, variant, and
+   alias names are notices.
+2. For a real price change, keep the old rates and add a dated `changes` item. Overwrite
+   only to correct a mistake.
+3. For a new model, add every published bucket and leave unpublished ones out.
+4. Update `checked` and run the tests.
+5. Link the maker's page in the pull request, and note when `stintd usage` will change
+   for past calls.
+
+The service never downloads prices.
+
 ## The canary
 
 The tests use made-up files, so they cannot notice that an agent or a backend has changed.

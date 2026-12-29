@@ -2,8 +2,8 @@
 
 Live session state, the [events](events.md) of each agent, the service with its
 Unix socket, optional masked content, local history reports, project-path export
-options, and the Grafana dashboards exist so far. Incoming OTLP telemetry, the
-settings app, and price overrides are planned.
+options, price overrides, and the Grafana dashboards exist so far. Incoming OTLP
+telemetry and the settings app are planned.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -120,10 +120,12 @@ stintd_turns_total{agent, client, host, origin, outcome}
 ```
 
 `client` is left out when the agent does not say.
-A model with no known price has no cost series, rather than a zero one. The session id
-is not a label, because it would grow without limit. Cost is worked
-out once, from the bundled price file. A user's `prices.json` is validated with the
-other settings, but those prices are not applied yet.
+A model with no known price has no cost series. A known zero creates a cost series
+of zero. The session id is not a label, because it would grow without limit. Cost is
+worked out once, when the call is saved, from the user's `prices.json` when it
+matches and otherwise from the bundled price file. New prices apply only to later
+calls. Local reports use these saved costs too. Sessions a report reads directly
+from transcripts use the current prices, until the service saves them.
 
 ## Live state
 
@@ -194,6 +196,8 @@ paths when two projects share a name. JSON and CSV keep the full path.
 | `full` | Also tool inputs and results |
 
 - Secrets are masked in every mode, but masking is never perfect.
+- A Bedrock ARN used as a model name can contain an AWS account id. stintd exports
+  the reported model name even in `metadata_only`, and a pricing alias does not hide it.
 - A stricter mode also applies to traces already waiting to be sent.
 - The project path is kept in the local database for reports on this computer.
   Export is a separate choice: `project-path` is `none` unless you change it.

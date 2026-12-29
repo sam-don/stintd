@@ -11,18 +11,21 @@ import sys
 import time
 from dataclasses import asdict, astuple, replace
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path, PurePath
 
 from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
 from stintd import doctor, history, live, service, systemd
+from stintd import doctor, live, service, systemd
+from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import STATES
 from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
 from stintd.store import better
 from stintd.settings import (
-    SIGNALS, SOURCE_IDS, Settings, basic, check_content, check_header_name, check_host_name, check_project_path,
-    settings_stamp,
+    SIGNALS, SOURCE_IDS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
+    settings_dir, settings_stamp,
 )
 from stintd.sync import state_dir, sync
 
@@ -84,7 +87,16 @@ def format_status(sessions, now_ms):
 
 
 def load_config():
-    return Settings().load()
+    config = Settings().load()
+    use_prices(config.prices or None)
+    return config
+
+
+def load_prices():
+    """Load the user's prices.json into the active table. A broken file raises."""
+    table, warnings = load_user(settings_dir())
+    use_prices(table or None)
+    return table, warnings
 
 
 def configured_sources(config=None):
@@ -133,6 +145,7 @@ def read_transcripts(source, paths, content="full"):
 
 
 def show_events(args):
+    load_prices()
     groups = {}
     try:
         sources = configured_sources()
@@ -176,7 +189,8 @@ def _open_report(args):
     span = history.parse_range(getattr(args, "since", None), getattr(args, "until", None))
     if getattr(args, "limit", 0) is not None and getattr(args, "limit", 0) < 0:
         raise history.ReportError("--limit must be 0 or more", 2)
-    report = history.open_history(configured_sources())
+    config = load_config()
+    report = history.open_history(configured_sources(config))
     for note in report.notes:
         print(f"stintd: {printable(note)}", file=sys.stderr)
     return report, span
@@ -265,6 +279,8 @@ def show_usage(args):
                                   tokens["cache_write_5m"] + tokens["cache_write_1h"], tokens["output"])
                         rows.append((agent, printable(model)[:40], *(f"{n:,}" for n in counts), _price_text(cost)))
                 _print_table(rows, right=range(2, 8))
+            if any(row["cost_nano_usd"] is None for models in agents.values() for row in models.values()):
+                print("stintd: some models have no known price; set one with `stintd prices set`", file=sys.stderr)
             return 0 if report.complete else 1
         fields = by or ["agent", "model"]
         rows = history.usage_rows(report, span, fields, args.agent, args.project)
@@ -439,6 +455,7 @@ def run_sync(args):
     settings = Settings()
     stamp = settings_stamp(settings.directory)
     config = settings.load()
+    use_prices(config.prices or None)
     traces = settings.backend("traces", args.traces_url) if args.traces_url else config.backends["traces"]
     metrics = settings.backend("metrics", args.metrics_url) if args.metrics_url else config.backends["metrics"]
     if not (traces or metrics):
@@ -721,6 +738,195 @@ def logout(args):
     return 0
 
 
+def _price_number(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("must be a finite number")
+    return value
+
+
+def _user_prices():
+    table, warnings = load_prices()
+    data = {
+        "version": 1,
+        "models": dict(table.get("models") or {}),
+        "aliases": dict(table.get("aliases") or {}),
+    }
+    for key in ("web_search_usd_per_1000", "us_only_multiplier"):
+        if key in table:
+            data[key] = table[key]
+    return data, warnings
+
+
+def _write_prices(data):
+    path = settings_dir() / "prices.json"
+    cleaned = {"version": 1}
+    if data.get("models"):
+        cleaned["models"] = data["models"]
+    if data.get("aliases"):
+        cleaned["aliases"] = data["aliases"]
+    for key in ("web_search_usd_per_1000", "us_only_multiplier"):
+        if key in data:
+            cleaned[key] = data[key]
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Refuse an invalid table before replacing the file the service and CLI load.
+    check_user(cleaned, path)
+    _save(path, cleaned)
+    load_prices()
+
+
+def _copy_entry(name):
+    user, _ = load_user(settings_dir())
+    if name in (user.get("models") or {}):
+        return json.loads(json.dumps(user["models"][name]))
+    if name in (user.get("aliases") or {}):
+        return _copy_entry(user["aliases"][name])
+    bundled = bundled_prices()["models"]
+    if name in bundled:
+        return json.loads(json.dumps(bundled[name]))
+    raise ValueError(f"{name} has no known price to copy")
+
+
+def _scale_rates(entry, times):
+    scaled = dict(entry)
+    factor = Decimal(str(times))
+    for bucket in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output"):
+        if bucket in scaled:
+            scaled[bucket] = _scaled_usd(scaled[bucket], factor)
+    if "long_prompt" in scaled:
+        prompt = dict(scaled["long_prompt"])
+        for bucket in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output"):
+            if bucket in prompt:
+                prompt[bucket] = _scaled_usd(prompt[bucket], factor)
+        scaled["long_prompt"] = prompt
+    if "changes" in scaled:
+        changes = []
+        for change in scaled["changes"]:
+            item = dict(change)
+            for bucket in ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output"):
+                if bucket in item:
+                    item[bucket] = _scaled_usd(item[bucket], factor)
+            changes.append(item)
+        scaled["changes"] = changes
+    return scaled
+
+
+def _scaled_usd(value, factor):
+    number = (Decimal(str(value)) * factor).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    if number == number.to_integral():
+        return int(number)
+    return float(number)
+
+
+def _saved_notice():
+    print("Saved totals and traces already sent will not change.")
+
+
+def show_prices(args):
+    table, warnings = load_prices()
+    path = settings_dir() / "prices.json"
+    models = dict(table.get("models") or {})
+    aliases = dict(table.get("aliases") or {})
+    if args.verb == "show":
+        found = explain(args.model, args.provider, at_ns=time.time_ns())
+        if args.json:
+            print(json.dumps(found, indent=2))
+        elif found["source"] == "unknown":
+            print(f"{printable(args.model)}  unknown")
+            print(f"rule  {found['rule']}")
+        else:
+            print(f"{printable(args.model)}  {found['source']}")
+            print(f"rule  {found['rule']}")
+            print(f"matched  {printable(found['matched'] or '')}")
+            for key, value in found["rates"].items():
+                print(f"{key}  {value}")
+        return 1 if found["source"] == "unknown" else 0
+    if args.verb == "set":
+        forms = [bool(args.free), bool(args.like), args.input is not None or args.output is not None]
+        if sum(forms) != 1:
+            raise ValueError("use exactly one of --free, --like, or --input and --output")
+        if args.free and (args.times is not None or args.cache_read is not None or args.cache_write_5m is not None
+                          or args.cache_write_1h is not None or args.fast_multiplier is not None
+                          or args.input is not None or args.output is not None or args.like):
+            raise ValueError("use exactly one of --free, --like, or --input and --output")
+        if args.like:
+            if (args.input is not None or args.output is not None or args.cache_read is not None
+                    or args.cache_write_5m is not None or args.cache_write_1h is not None
+                    or args.fast_multiplier is not None):
+                raise ValueError("use exactly one of --free, --like, or --input and --output")
+            entry = _copy_entry(args.like)
+            if args.times is not None:
+                if args.times <= 0:
+                    raise ValueError("--times must be above 0")
+                entry = _scale_rates(entry, args.times)
+        elif args.free:
+            entry = {"input": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "output": 0,
+                     "fast_multiplier": 1}
+        else:
+            if args.input is None or args.output is None:
+                raise ValueError("--input and --output are both required")
+            if args.times is not None:
+                raise ValueError("--times is only used with --like")
+            entry = {"input": args.input, "output": args.output}
+            for flag, key in ((args.cache_read, "cache_read"), (args.cache_write_5m, "cache_write_5m"),
+                              (args.cache_write_1h, "cache_write_1h"), (args.fast_multiplier, "fast_multiplier")):
+                if flag is not None:
+                    entry[key] = flag
+        data, _ = _user_prices()
+        data["models"][args.model] = entry
+        data["aliases"].pop(args.model, None)
+        _write_prices(data)
+        missing = unknown_buckets(entry)
+        if missing:
+            print(f"These rates stay unknown: {', '.join(missing)}.", file=sys.stderr)
+        _saved_notice()
+        return 0
+    if args.verb == "alias":
+        data, _ = _user_prices()
+        known = set(data["models"]) | set(bundled_prices()["models"])
+        if args.target in data["aliases"]:
+            raise ValueError(f"{args.target} is an alias, not a model")
+        if args.target not in known:
+            raise ValueError(f"{args.target} is not a user or bundled model")
+        data["models"].pop(args.name, None)
+        data["aliases"][args.name] = args.target
+        _write_prices(data)
+        _saved_notice()
+        return 0
+    if args.verb == "unset":
+        data, _ = _user_prices()
+        if args.name not in data["models"] and args.name not in data["aliases"]:
+            raise ValueError(f"{args.name} is not a user price or alias")
+        data["models"].pop(args.name, None)
+        data["aliases"].pop(args.name, None)
+        _write_prices(data)
+        _saved_notice()
+        return 0
+    listed = {"path": str(path), "models": models, "aliases": aliases}
+    if args.all:
+        listed["bundled"] = bundled_prices()["models"]
+    if args.json:
+        print(json.dumps(listed, indent=2, sort_keys=True))
+    else:
+        print(path)
+        if not models and not aliases and not args.all:
+            print("No user prices.")
+        for name, entry in sorted(models.items()):
+            print(f"{printable(name)}  input {entry['input']}  output {entry['output']}")
+        for name, target in sorted(aliases.items()):
+            print(f"{printable(name)}  alias {printable(target)}")
+        if args.all:
+            for name, entry in sorted(bundled_prices()["models"].items()):
+                if name not in models:
+                    print(f"{printable(name)}  bundled  input {entry['input']}  output {entry['output']}")
+        for warning in warnings:
+            print(f"stintd: {warning}", file=sys.stderr)
+    return 0
+
+
 def install_service(args):
     print(systemd.install())
     return 0
@@ -767,6 +973,37 @@ def main(argv=None):
     one.add_argument("--json", action="store_true", help="print JSON")
     one.add_argument("--csv", action="store_true", help="print CSV")
     one.set_defaults(run=show_one, since=None, until=None)
+    price = commands.add_parser("prices", help="show or change model prices")
+    price.add_argument("--all", action="store_true", help="also list bundled prices")
+    price.add_argument("--json", action="store_true", help="print JSON")
+    price.set_defaults(run=show_prices, verb=None, model=None, provider=None, free=False, like=None,
+                       times=None, input=None, output=None, cache_read=None, cache_write_5m=None,
+                       cache_write_1h=None, fast_multiplier=None, name=None, target=None, json=False)
+    price_verbs = price.add_subparsers(dest="verb")
+    shown = price_verbs.add_parser("show", help="show the price that a model name uses")
+    shown.add_argument("model")
+    shown.add_argument("--provider", help="provider name, when the agent reports one")
+    shown.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
+    shown.set_defaults(run=show_prices)
+    setter = price_verbs.add_parser("set", help="save a price for a model")
+    setter.add_argument("model")
+    setter.add_argument("--free", action="store_true", help="price every token bucket as zero")
+    setter.add_argument("--like", metavar="MODEL", help="copy another model's current prices")
+    setter.add_argument("--times", type=_price_number, help="scale copied rates")
+    setter.add_argument("--input", type=_price_number, help="USD per million input tokens")
+    setter.add_argument("--output", type=_price_number, help="USD per million output tokens")
+    setter.add_argument("--cache-read", type=_price_number, help="USD per million cache-read tokens")
+    setter.add_argument("--cache-write-5m", type=_price_number, help="USD per million 5-minute cache writes")
+    setter.add_argument("--cache-write-1h", type=_price_number, help="USD per million 1-hour cache writes")
+    setter.add_argument("--fast-multiplier", type=_price_number, help="multiplier for fast calls")
+    setter.set_defaults(run=show_prices)
+    alias = price_verbs.add_parser("alias", help="price one name as another model")
+    alias.add_argument("name")
+    alias.add_argument("target", metavar="MODEL")
+    alias.set_defaults(run=show_prices)
+    unset = price_verbs.add_parser("unset", help="remove a user price or alias")
+    unset.add_argument("name")
+    unset.set_defaults(run=show_prices)
     events = commands.add_parser("events", help="print the events in transcripts, one per line")
     events.add_argument("files", nargs="+", help="transcript files, Grok session folders, or an OpenCode database")
     events.add_argument("--content", action="store_true", help="include session titles, prompts, replies, and tool data")

@@ -39,7 +39,9 @@ class Doctor(SyncCase):
         sent = len(self.backend.spans()), len(self.backend.metrics)
         with only_one(self.state):
             found = self.examine()
-        self.assertEqual({c.status for c in found.values()}, {"ok"}, doctor.to_text(self.checks))
+        self.assertEqual({n: c.status for n, c in found.items() if n != "prices"},
+                         {n: "ok" for n in found if n != "prices"}, doctor.to_text(self.checks))
+        self.assertEqual(found["prices"].status, "off")
         self.assertIn("last sent 1m ago", found["traces"].message)
         self.assertIn("project none", found["traces"].message)
         self.assertIn("last sent 1m ago", found["metrics"].message)
@@ -51,7 +53,7 @@ class Doctor(SyncCase):
     def test_a_new_computer(self):
         found = self.examine([Claude(self.temp / "none")])
         self.assertEqual({n: c.status for n, c in found.items()},
-                         {"settings": "ok", "project-path": "ok", "claude": "off", "service": "warn", "saved": "off",
+                         {"settings": "ok", "prices": "off", "project-path": "ok", "claude": "off", "service": "warn", "saved": "off",
                           "traces": "off", "metrics": "off"})
         self.assertEqual(found["project-path"].message, "none")
         self.assertTrue(doctor.healthy(self.checks))

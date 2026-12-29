@@ -42,8 +42,9 @@ claude  claude-opus-5-6                8    138       7,300          500     159
 claude  made-up-model                  1      7           0            0       3    unknown
 ```
 
-The price is what the same tokens would cost on the public API, not what you pay on
-a subscription. For Grok it is a rougher guess, because Grok records tokens per turn.
+The price is what the same tokens would cost on the public API, or the price in
+your own `prices.json`, not what you pay on a subscription. For Grok it is a rougher
+guess, because Grok records tokens per turn.
 `stintd usage --by day,project` groups the same totals by local day, project, agent,
 or model. `stintd sessions` lists saved sessions, and `stintd show SESSION` shows one
 session's turns. These reports read the local database and do not write it. If the
@@ -56,6 +57,20 @@ includes that whole day.
 prompts or tool data unless you add `--content`. Without `--content`, `project` is
 also left out, so a pasted line does not gain a home path. `status`, `usage`,
 `sessions`, and `show` take `--json`. `usage`, `sessions`, and `show` also take `--csv`.
+
+To price a local or routed model:
+
+```bash
+stintd prices set ollama/qwen3:8b --free
+stintd prices set us.anthropic.claude-opus-5-6 --like claude-opus-5-6 --times 1.1
+stintd prices alias my-endpoint claude-opus-5-6
+stintd prices show ollama/qwen3:8b
+```
+
+A user's entry replaces the whole bundled entry. An explicit `0` is free. A missing
+rate stays unknown. New prices apply only to calls saved after the change.
+Local reports keep the saved cost of calls. Sessions read directly from transcripts,
+because the database does not yet reflect them, use the current prices.
 
 ## Try it
 
@@ -128,7 +143,9 @@ before anything leaves the machine, though masking is never perfect. To include 
 project, run `stintd config set project-path folder` (the folder name) or
 `stintd config set project-path full` (also the full path). The default is `none`.
 Content, if you turn it on, can still contain paths. Local logs and the live feed can
-contain paths too. The first run sends past sessions as traces. Metrics count from then
+contain paths too. A Bedrock ARN used as a model name can contain an AWS account id. stintd exports
+the reported model name even in `metadata_only`, and a pricing alias does not hide it.
+The first run sends past sessions as traces. Metrics count from then
 on. Prometheus needs `--web.enable-otlp-receiver`.
 
 ## Choose what to read
@@ -160,8 +177,9 @@ protected attribute, such as `host_name` or `stintd_project_path`, are refused.
 A broken `config.json`, `credentials.json`, or `prices.json` stops the service
 from starting. While it is running, a broken file keeps the last good settings.
 
-`prices.json` is loaded and checked with the other settings. Costing still uses the
-bundled prices; applying a user's own prices is a later change.
+Put your own prices in `prices.json` in the settings folder. A broken file stops the
+service from starting. While it is running, a broken file keeps the last good prices.
+Deleting the file returns to the bundled prices within five minutes.
 
 ## Where it is going
 

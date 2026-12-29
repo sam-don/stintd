@@ -57,7 +57,7 @@ turns.
 | `complete` | `false` while more output or tool results may arrive |
 | `tokens` | See below |
 | `calls` | How many requests this covers. More than 1 when the agent records only a sum |
-| `cost_nano_usd` | Estimate at the public API price, or `null` when the price is not known |
+| `cost_nano_usd` | Estimate at the public API price or the user's own price, or `null` when the price is not known |
 | `subagent_id`, `subagent_name`, `parent_tool_id` | The subagent and the tool call that launched it |
 | `provider` | Who served the model, when the agent can use several, or `null` |
 | `client` | As for a turn |
@@ -110,6 +110,8 @@ agent does not say.
 - OpenCode makes titles with extra model calls. It adds them to the session's total only,
   so they are missing here.
 - When a model has no known price, OpenCode's own figure is used if it has one.
+- A Bedrock ARN reported as a model name can contain an AWS account id. An alias
+  changes the price only; the reported name is still exported.
 - An OpenCode session from before version 2 does not mark where turns end. There, a turn
   ends when the model stops.
 

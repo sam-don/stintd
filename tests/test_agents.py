@@ -17,7 +17,7 @@ from stintd.claude_transcript import Claude
 from stintd.events import Tokens
 from stintd.grok import Grok
 from stintd.otlp import span
-from stintd.pricing import cost_nano_usd
+from stintd.pricing import cost_nano_usd, use as use_prices
 from stintd.settings import Settings
 from stintd.sources import source_for
 from stintd.store import SECOND, Store
@@ -492,6 +492,10 @@ class Everything(Case):
 
 
 class Prices(unittest.TestCase):
+    def setUp(self):
+        use_prices(None)
+        self.addCleanup(use_prices, None)
+
     def test_names_dates_and_long_prompts(self):
         million = Tokens(input=1_000_000)
         usd = lambda *a, **k: cost_nano_usd(*a, **k) / 1e9

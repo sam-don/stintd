@@ -12,6 +12,7 @@ from pathlib import Path
 
 from stintd.claude_transcript import find, read, remove_copies
 from stintd.events import to_json
+from stintd.pricing import use as use_prices
 
 ROOT = Path(__file__).parent / "fixtures" / "claude"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
@@ -163,6 +164,8 @@ moved = [
 
 
 def main_():
+    # Never read a developer's prices.json.
+    use_prices(None)
     project = ROOT / "projects" / "demo"
     shutil.rmtree(ROOT, ignore_errors=True)
     # The last line is still being written.
