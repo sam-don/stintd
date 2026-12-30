@@ -1,0 +1,322 @@
+"""The fault-injection script, run on small made-up projects. It never runs stintd's own tests here."""
+
+import ast
+import contextlib
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import plant_faults  # noqa: E402
+
+SHOP = """\
+FREE_FROM = 50
+
+
+def shipping(total):
+    if total >= FREE_FROM:
+        return 0
+    return 4
+
+
+def unused(total):
+    return total == 7
+"""
+# Notices every fault in shipping(), and none in unused().
+TESTS = """\
+import unittest
+
+from shop import shipping
+
+
+class Shipping(unittest.TestCase):
+    def test_shipping(self):
+        self.assertEqual([shipping(n) for n in (49, 50, 51)], [4, 0, 0])
+"""
+
+
+def faults(source, file="shop.py"):
+    return plant_faults.find_faults(file, source)
+
+
+def changes(source):
+    return {f.after.strip() for f in faults(source)}
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "project"
+        self.write("src/shop.py", SHOP)
+        self.write("tests/test_shop.py", TESTS)
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=Example", "-c", "user.email=me@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "test: example")
+
+    def run_tool(self, *args, files=("src/shop.py",)):
+        out, self.progress = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(self.progress):
+            code = plant_faults.main([*(str(self.root / f) for f in files), *args], root=self.root)
+        return code, out.getvalue()
+
+    def ids(self, line):
+        return [f.id for f in faults((self.root / "src/shop.py").read_text(encoding="utf-8"), "src/shop.py")
+                if f.line == line]
+
+    def contents(self):
+        return {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+
+
+class Runs(Project):
+    def test_missed_faults_are_listed_and_the_exit_code_is_0(self):
+        before = self.contents()
+        code, text = self.run_tool("--max-faults", "50")
+        self.assertEqual(code, 0)
+        self.assertIn("The tests missed **2 of 7** faults", text)
+        self.assertIn("src/shop.py:11\n\n```diff\n-    return total == 7\n+    return total != 7\n```", text)
+        self.assertIn("+    return total == 8\n", text)
+        self.assertNotIn("FREE_FROM", text)
+        # The working tree was only read, down to its caches.
+        self.assertEqual(self.contents(), before)
+
+    def test_nothing_is_planted_when_the_unchanged_code_fails(self):
+        self.write("src/shop.py", SHOP.replace("return 4", "return 5"))
+        summary = self.root / "summary.md"
+        code, text = self.run_tool("--summary", str(summary))
+        self.assertEqual(code, 1)
+        self.assertIn("Stopped: the tests fail on the unchanged code", text)
+        self.assertNotIn("missed", text)
+        self.assertIn("AssertionError", self.progress.getvalue())
+        self.assertNotIn("caught", self.progress.getvalue())
+        self.assertIn("Stopped", summary.read_text(encoding="utf-8"))
+
+    def test_a_project_without_tests_is_not_a_pass(self):
+        self.write("tests/test_shop.py", "")
+        self.assertEqual(self.run_tool()[0], 1)
+
+    def test_the_faults_run_in_a_copy_with_an_empty_home(self):
+        self.write("tests/test_where.py", f"""\
+import os, unittest
+from pathlib import Path
+import shop
+
+class Where(unittest.TestCase):
+    def test_where(self):
+        copy = Path.cwd()
+        self.assertNotIn(Path({str(self.root)!r}), [copy, *copy.parents])
+        self.assertEqual(Path(shop.__file__), copy / "src" / "shop.py")
+        self.assertEqual(list(Path.home().iterdir()), [])
+        self.assertNotIn("SECRET_TOKEN", os.environ)
+        self.assertFalse(Path("tests/test_plant_faults.py").exists())
+""")
+        self.write("tests/test_plant_faults.py", "raise SystemExit(3)\n")
+        with mock.patch.dict("os.environ", SECRET_TOKEN="made-up"):
+            code, text = self.run_tool("--max-faults", "1")
+        self.assertEqual(code, 0, self.progress.getvalue())
+
+    def test_the_same_seed_gives_the_same_report(self):
+        first = self.run_tool("--max-faults", "3", "--seed", "4", "--jobs", "2")
+        self.assertEqual(self.run_tool("--max-faults", "3", "--seed", "4"), first)
+        self.assertIn("Seed 4 picked 3 of 7", first[1])
+
+    def test_a_harmless_fault_is_listed_apart_and_not_run(self):
+        first, second = self.ids(11)
+        self.write(plant_faults.HARMLESS, json.dumps({
+            first: {"file": "src/shop.py", "reason": "nothing calls it"},
+            "0000000000": {"file": "src/shop.py", "reason": "the line is gone"},
+            "1111111111": {"file": "src/other.py", "reason": "not looked at"}}))
+        code, text = self.run_tool("--max-faults", "50")
+        self.assertEqual(code, 0)
+        self.assertIn("missed **1 of 6**", text)
+        self.assertIn("marked harmless: 1.", text)
+        self.assertIn(f"- `{first}` src/shop.py:11: nothing calls it", text)
+        self.assertNotIn(first, self.progress.getvalue())
+        self.assertIn(f"`{second}` src/shop.py:11\n\n```diff", text)
+        self.assertIn("match no fault any more: `0000000000`\n", text)
+
+    def test_a_harmless_mark_needs_a_reason(self):
+        for mark in ({"file": "src/shop.py"}, {"file": "src/shop.py", "reason": " "}, "fine"):
+            with self.subTest(mark=mark):
+                self.write(plant_faults.HARMLESS, json.dumps({"0000000000": mark}))
+                code, text = self.run_tool()
+                self.assertEqual(code, 2)
+                self.assertIn("needs a file and a reason", text)
+
+    def test_one_fault_can_be_tried_again(self):
+        code, text = self.run_tool("--fault", self.ids(11)[0])
+        self.assertEqual(code, 0)
+        self.assertIn("missed **1 of 1**", text)
+        self.assertEqual(self.run_tool("--fault", "0000000000")[0], 2)
+
+    def test_a_hang_and_a_crash_are_not_caught_or_missed(self):
+        self.write("src/shop.py", "HANG = False\nCRASH = False\n")
+        self.write("tests/test_shop.py", """\
+import os, time, unittest
+import shop
+
+class Shop(unittest.TestCase):
+    def test_shop(self):
+        if shop.HANG:
+            time.sleep(60)
+        if shop.CRASH:
+            os._exit(0)
+""")
+        code, text = self.run_tool("--timeout", "3", "--jobs", "2")
+        self.assertEqual(code, 0)
+        self.assertIn("missed **0 of 2**", text)
+        self.assertIn("Caught: 0, timed out: 1, crashed: 1", text)
+        self.assertRegex(text, r"(?s)### Timed out.*\+HANG = True.*### Crashed.*\+CRASH = True")
+
+    def test_faults_past_the_budget_are_counted_as_not_tried(self):
+        run = plant_faults.Runner.run
+
+        def late(runner, fault=None):
+            if fault:
+                runner.deadline = 0
+            return run(runner, fault)
+
+        with mock.patch.object(plant_faults.Runner, "run", late):
+            code, text = self.run_tool("--max-faults", "3")
+        self.assertEqual(code, 0)
+        self.assertIn("missed **0 of 0**", text)
+        self.assertIn("**3 were not tried**", text)
+
+
+class ChangedLines(Project):
+    def setUp(self):
+        super().setUp()
+        self.git("switch", "-q", "-c", "feature")
+
+    def test_only_changed_lines_get_faults(self):
+        # main moves on too, which is not this branch's change.
+        self.git("switch", "-q", "main")
+        self.write("src/shop.py", SHOP.replace("FREE_FROM = 50", "FREE_FROM = 50  # euro"))
+        self.commit()
+        self.git("switch", "-q", "feature")
+        self.write("src/shop.py", SHOP.replace("total == 7", "total == 9"))
+        self.write("README.md", "++ b/src/shop.py\n")
+        self.commit()
+        code, text = self.run_tool("--base", "main", files=())
+        self.assertEqual(code, 0)
+        # The made-up project has none of stintd's modules.
+        self.assertIn("no code that this covers is in the lines changed since `main`", text)
+        code, text = self.run_tool("--base", "main")
+        self.assertIn("missed **2 of 2**", text)
+        self.assertEqual(set(re.findall(r"src/shop\.py:(\d+)", text)), {"11"})
+
+    def test_default_files_are_the_target_modules(self):
+        self.write("src/stintd/mask.py", "LIMIT = 5\n")
+        self.write("src/stintd/cli.py", "WIDTH = 5\n")
+        code, text = self.run_tool("--base", "main", files=())
+        self.assertIn("missed **1 of 1**", text)
+        self.assertIn("src/stintd/mask.py:1", text)
+
+    def test_no_changed_lines_means_no_test_runs(self):
+        code, text = self.run_tool("--base", "main")
+        self.assertEqual((code, self.progress.getvalue()), (0, ""))
+        self.assertIn("nothing to plant", text)
+
+    def test_lines_are_found_whatever_they_look_like(self):
+        self.write("src/shop.py", SHOP.replace("    return 4\n", "    return (4\n++ 1\n-- 1)\n"))
+        self.git("mv", "tests/test_shop.py", "tests/test_renamed.py")
+        self.write("src/new.py", "A = 1\nB = 2\n")
+        changed = plant_faults.changed_lines(self.root, "main")
+        self.assertEqual(changed["src/shop.py"], {7, 8, 9})
+        self.assertLessEqual({1, 2}, changed["src/new.py"])
+        self.assertNotIn("tests/test_renamed.py", changed)
+
+    def test_an_unknown_base_is_refused(self):
+        code, text = self.run_tool("--base", "nowhere")
+        self.assertEqual(code, 2)
+        self.assertIn("merge-base failed", text)
+
+
+class Faults(unittest.TestCase):
+    def test_each_kind_of_fault(self):
+        for source, expected in {
+            "a < b": {"a <= b"},
+            "a >= b": {"a > b"},
+            "a is not b": {"a is b"},
+            "a not in b": {"a in b"},
+            "(a) < b == c": {"(a) <= b == c", "(a) < b != c"},
+            "a and b or c": {"a or b or c", "a and b and c"},
+            "not (a)": {"(a)"},
+            "x = True": {"x = False"},
+            "x = 0.5": {"x = 1.5"},
+            "a // b": {"a * b"},
+            "a += b": {"a -= b"},
+            "é + b": {"é - b"},
+            "x if a else b": {"x if not (a) else b"},
+            "[x for x in a if x]": {"[x for x in a if not (x)]"},
+            # Text, and an f-string's insides, stay as they are.
+            "x = '1 < 2'": set(),
+            "x = f'{a + 1}'": set(),
+            "x: int | None = None": set(),
+        }.items():
+            with self.subTest(source=source):
+                self.assertEqual(changes(source), expected)
+
+    def test_a_condition_is_negated_once(self):
+        self.assertEqual(changes("if a:\n    pass"), {"if not (a):"})
+        self.assertEqual(changes("if not a:\n    pass"), {"if a:"})
+        self.assertEqual(changes("if a == b:\n    pass"), {"if a != b:"})
+        self.assertEqual(changes("for a in b:\n    continue"), {"break"})
+
+    def test_every_fault_in_a_real_module_is_one_line_and_still_python(self):
+        source = (ROOT / "src/stintd/wire.py").read_text(encoding="utf-8")
+        lines, found = source.split("\n"), faults(source)
+        self.assertGreater(len(found), 20)
+        for fault in found:
+            with self.subTest(fault=fault):
+                self.assertEqual(fault.before, lines[fault.line - 1])
+                self.assertNotEqual(fault.before, fault.after)
+                ast.parse("\n".join([*lines[:fault.line - 1], fault.after, *lines[fault.line:]]))
+
+    def test_ids_are_unique_and_survive_a_change_elsewhere(self):
+        source = "def f(a):\n    x = 1\n    x = 1\n\n\ndef g(a):\n    x = 1\n"
+        ids = [f.id for f in faults(source)]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual([f.id for f in faults("import os\n\n" + source)], ids)
+        self.assertNotEqual([f.id for f in faults(source, "other.py")], ids)
+
+    def test_the_seed_chooses(self):
+        found = faults("\n".join(f"x{n} = {n}" for n in range(50)))
+        chosen = plant_faults.pick(found, 1, 5)
+        self.assertEqual(plant_faults.pick(found[::-1], 1, 5), chosen)
+        self.assertNotEqual(plant_faults.pick(found, 2, 5), chosen)
+
+
+class Settings(unittest.TestCase):
+    def test_every_target_exists_and_every_parser_is_one(self):
+        for file in plant_faults.TARGET_FILES:
+            self.assertTrue((ROOT / file).is_file(), file)
+        source = (ROOT / "src/stintd/sources.py").read_text(encoding="utf-8")
+        read_with = set(re.findall(r"^from stintd\.(\w+) import", source, re.M)) - {"settings"}
+        self.assertLessEqual(read_with, set(plant_faults.TARGETS["parsers"]))
+
+    def test_the_checked_in_harmless_file_is_valid(self):
+        plant_faults.load_harmless(ROOT)
+
+
+if __name__ == "__main__":
+    unittest.main()
