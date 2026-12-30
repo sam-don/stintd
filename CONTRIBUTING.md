@@ -66,10 +66,12 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
   {"1a2b3c4d5e": {"file": "src/stintd/pricing.py", "reason": "Only changes a log message."}}
   ```
 
-  An id stays the same until that line, its function's name, or its file's name changes.
+  An id stays the same until that line changes, or the name of its function, class, or file.
+  If the function has several identical lines, adding or removing one can change it too.
 
 On a pull request that touches `src/stintd`, GitHub runs this on the changed lines and puts the
-report in the summary of the `faults` workflow. To repeat it, use `--max-faults 20`.
+report in the summary of the `faults` workflow. To repeat it, run
+`python3 tools/plant_faults.py --base origin/main --max-faults 20`.
 
 ## Updating bundled prices
 

@@ -18,6 +18,7 @@ import ast
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import resource
@@ -67,8 +68,22 @@ EQUALITY = (ast.Eq, ast.NotEq, ast.Is, ast.IsNot, ast.In, ast.NotIn)
 FORMATTED = tuple(getattr(ast, name) for name in ("JoinedStr", "TemplateStr") if hasattr(ast, name))
 
 # For a fault that loops: how much memory it may reserve, and how large a file it may write.
-MAX_MEMORY = 8 << 30
-MAX_FILE = 256 << 20
+# The tests need less than 1 GiB, counting memory that is reserved but not used.
+MAX_MEMORY = 2 << 30
+MAX_FILE = 64 << 20
+# How much of a test run's output to keep, from its end.
+MAX_OUTPUT = 4000
+
+# Runs the tests like `python -m unittest`, and saves the result, so that nothing has to be
+# read from output that the code under test can also write to.
+RUN_TESTS = """\
+import json, sys, unittest
+path, sys.argv = sys.argv[1], ["python -m unittest", "discover", "-s", "tests", "--failfast"]
+result = unittest.main(module=None, exit=False).result
+with open(path, "w") as file:
+    json.dump({"ok": result.wasSuccessful(), "ran": result.testsRun - len(result.skipped)}, file)
+sys.exit(not result.wasSuccessful())
+"""
 
 
 class Problem(Exception):
@@ -91,6 +106,8 @@ class Fault:
 
 def find_faults(file, source):
     """Every fault that can be planted in this source, in order."""
+    # First, because it refuses unfinished code with a SyntaxError.
+    tree = ast.parse(source)
     lines = source.split("\n")
     tokens = [t for t in tokenize.generate_tokens(io.StringIO(source).readline)
               if t.type in (tokenize.OP, tokenize.NAME)]
@@ -127,7 +144,8 @@ def find_faults(file, source):
         elif isinstance(node, ast.Constant):
             if isinstance(node.value, bool):
                 edit(scope, start(node), end(node), str(not node.value))
-            elif isinstance(node.value, (int, float)):
+            # Adding 1 to a very large float changes nothing.
+            elif isinstance(node.value, (int, float)) and math.isfinite(node.value) and node.value + 1 != node.value:
                 edit(scope, start(node), end(node), str(node.value + 1))
         elif isinstance(node, ast.Compare):
             operands = [node.left, *node.comparators]
@@ -156,7 +174,7 @@ def find_faults(file, source):
         for child in ast.iter_child_nodes(node):
             visit(child, scope)
 
-    visit(ast.parse(source), ())
+    visit(tree, ())
     faults, seen = [], Counter()
     for (line, first), (_, last), text, scope in sorted(set(edits)):
         before = lines[line - 1]
@@ -176,16 +194,19 @@ def pick(faults, seed, limit):
 
 
 def git(root, *args):
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    result = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True)
     if result.returncode:
         raise Problem(f"git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout.decode("utf-8", "surrogateescape")
 
 
-def changed_lines(root, base):
-    """{file: line numbers} added or changed since the branch left base, saved in git or not."""
+def changed_lines(root, base, files):
+    """{file: line numbers} added or changed since the branch left base, saved in git or not.
+
+    A file that only lost lines has no line numbers. New files are read only if they are in files.
+    """
     fork = git(root, "merge-base", "--end-of-options", base, "HEAD").strip()
-    diff = git(root, "-c", "core.quotePath=false", "diff", "--unified=0", "--inter-hunk-context=0", "--no-color",
+    diff = git(root, "diff", "--unified=0", "--inter-hunk-context=0", "--no-color",
                "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames", "--src-prefix=a/",
                "--dst-prefix=b/", fork)
     changed, file, old, new = {}, None, 0, 0
@@ -196,14 +217,15 @@ def changed_lines(root, base):
             if text.startswith("-"):
                 old -= 1
             elif text.startswith("+"):
-                changed.setdefault(file, set()).add(line)
+                changed[file].add(line)
                 line, new = line + 1, new - 1
         elif hunk:
             old, line, new = int(hunk[1] or 1), int(hunk[2]), int(hunk[3] or 1)
         elif text.startswith("+++ "):
             file = text[4:].rstrip("\t").removeprefix("b/")
+            changed.setdefault(file, set())
     for file in git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
-        if file.endswith(".py"):
+        if file in files:
             changed[file] = set(range(1, (root / file).read_bytes().count(b"\n") + 2))
     return changed
 
@@ -255,6 +277,8 @@ class Runner:
                 path = copy / fault.file
                 lines = path.read_text(encoding="utf-8").split("\n")
                 lines[fault.line - 1] = fault.after
+                # A link could lead back to the working tree.
+                path.unlink()
                 path.write_text("\n".join(lines), encoding="utf-8")
             for name in ("home", "tmp"):
                 (folder / name).mkdir()
@@ -266,7 +290,7 @@ class Runner:
             }
             with open(folder / "output", "w+b") as output:
                 process = subprocess.Popen(
-                    [sys.executable, "-m", "unittest", "discover", "-s", "tests", "--failfast"],
+                    [sys.executable, "-c", RUN_TESTS, str(folder / "result")],
                     cwd=copy, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
                 try:
                     code = self._wait(process, limit)
@@ -277,16 +301,20 @@ class Runner:
                     except ProcessLookupError:
                         pass
                     process.wait()
-                output.seek(0)
+                output.seek(max(0, output.seek(0, os.SEEK_END) - MAX_OUTPUT))
                 text = output.read().decode("utf-8", "replace")
+            try:
+                result = json.loads((folder / "result").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                result = None
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         if code is None:
             return ("late" if limit == self.deadline else "timeout"), text
-        ran = re.search(r"^Ran (\d+) tests? in ", text, re.M)
-        if code == 0 and ran and int(ran[1]):
+        # No result means that the run ended early, whatever its exit code.
+        if result and code == 0 and result["ok"] and result["ran"]:
             return "passed", text
-        if code == 1 and ran and re.search(r"^FAILED \(", text, re.M):
+        if result and code == 1 and not result["ok"]:
             return "failed", text
         return "error", text
 
@@ -311,9 +339,16 @@ def show(faults):
     return parts
 
 
-def report(where, seed, found, results, harmless, marks, stale):
-    if not found:
-        return f"## Planted faults\n\nThere is nothing to plant a fault in: no code that this covers is in {where}.\n"
+def show_stale(stale):
+    if not stale:
+        return []
+    return [f"These ids in `{HARMLESS}` match no fault any more: " + ", ".join(f"`{s}`" for s in stale) + "\n"]
+
+
+def report(where, choice, results, harmless, marks, stale):
+    if not results and not harmless:
+        return "\n".join(["## Planted faults\n", "There is nothing to plant a fault in: no code that this covers is "
+                          f"in {where}.\n", *show_stale(stale)])
     by = {name: [f for f, outcome in results if outcome == name]
           for name in ("passed", "failed", "timeout", "error", "late")}
     tried = len(results) - len(by["late"])
@@ -322,7 +357,7 @@ def report(where, seed, found, results, harmless, marks, stale):
         f"The tests missed **{len(by['passed'])} of {tried}** faults planted in {where}. "
         f"Caught: {len(by['failed'])}, timed out: {len(by['timeout'])}, crashed: {len(by['error'])}, "
         f"marked harmless: {len(harmless)}.\n",
-        f"Seed {seed} picked {len(results)} of {found} possible faults.\n",
+        f"{choice}\n",
     ]
     if by["late"]:
         parts.append(f"**{len(by['late'])} were not tried**, because the time ran out.\n")
@@ -339,9 +374,7 @@ def report(where, seed, found, results, harmless, marks, stale):
         parts.append("### Harmless\n")
         parts += [f"- `{f.id}` {f.file}:{f.line}: {marks[f.id]['reason']}" for f in harmless]
         parts.append("")
-    if stale:
-        parts += [f"These ids in `{HARMLESS}` match no fault any more: " + ", ".join(f"`{s}`" for s in stale) + "\n"]
-    return "\n".join(parts)
+    return "\n".join(parts + show_stale(stale))
 
 
 def positive(text):
@@ -377,12 +410,14 @@ def check(args, root, work):
     for given, file in zip(args.files, files):
         if file.startswith("../") or not file.endswith(".py") or not (root / file).is_file():
             raise Problem(f"{given} is not a Python file in {root}")
+        if file == OWN_TESTS:
+            raise Problem(f"{given} is left out of the copy, because it only tests this script")
     files = sorted(set(files or (f for f in TARGET_FILES if (root / f).is_file())))
     where = "these files"
     changed = None
     if args.base:
         where = f"the lines changed since `{args.base}`"
-        changed = changed_lines(root, args.base)
+        changed = changed_lines(root, args.base, files)
         files = [file for file in files if file in changed]
 
     runner = Runner(work, args.timeout, time.monotonic() + args.budget)
@@ -393,12 +428,18 @@ def check(args, root, work):
         path = runner.original / file
         if not path.is_file():
             raise Problem(f"git ignores {file}")
+        if not path.parent.resolve().is_relative_to(runner.original):
+            raise Problem(f"{file} is in a linked folder outside the copy")
         try:
             faults += find_faults(file, path.read_text(encoding="utf-8"))
         except (SyntaxError, ValueError) as error:
             raise Problem(f"{file} cannot be parsed: {error}") from None
-    known = {f.id for f in faults}
-    stale = sorted(name for name, mark in marks.items() if mark["file"] in files and name not in known)
+    known = {f.id: f.file for f in faults}
+    for name, file in known.items():
+        if name in marks and marks[name]["file"] != file:
+            raise Problem(f"{HARMLESS}: {name} is a fault in {file}, not {marks[name]['file']}")
+    stale = sorted(name for name, mark in marks.items() if name not in known
+                   and (mark["file"] in files or not (root / mark["file"]).is_file()))
     if changed is not None:
         faults = [f for f in faults if f.line in changed[f.file]]
     if args.fault:
@@ -406,18 +447,21 @@ def check(args, root, work):
         if missing:
             raise Problem(f"no such fault here: {', '.join(sorted(missing))}")
         harmless, chosen = [], [f for f in faults if f.id in args.fault]
+        choice = "Chosen with `--fault`."
     else:
         harmless = [f for f in faults if f.id in marks]
-        chosen = pick([f for f in faults if f.id not in marks], args.seed, args.max_faults)
+        others = [f for f in faults if f.id not in marks]
+        chosen = pick(others, args.seed, args.max_faults)
+        choice = f"Seed {args.seed} picked {len(chosen)} of the {len(others)} faults that are not marked harmless."
     if not chosen:
-        return 0, report(where, args.seed, len(faults), [], harmless, marks, stale)
+        return 0, report(where, choice, [], harmless, marks, stale)
 
     print("Testing the unchanged code first...", file=sys.stderr, flush=True)
     outcome, output = runner.run()
     if outcome != "passed":
         why = {"failed": "fail", "error": "do not run", "timeout": f"take longer than {args.timeout} seconds",
                "late": f"take longer than the budget of {args.budget} seconds"}[outcome]
-        print(output[-4000:], file=sys.stderr)
+        print(output, file=sys.stderr)
         return 1, (f"## Planted faults\n\n**Stopped: the tests {why} on the unchanged code.** "
                    "No faults were planted, because every one would look caught.\n")
 
@@ -435,7 +479,7 @@ def check(args, root, work):
             runner.stopping.set()
             pool.shutdown(cancel_futures=True)
             raise
-    return 0, report(where, args.seed, len(faults), results, harmless, marks, stale)
+    return 0, report(where, choice, results, harmless, marks, stale)
 
 
 def main(argv=None, root=ROOT):
@@ -457,8 +501,7 @@ if __name__ == "__main__":
     # The tests inherit these.
     os.nice(10)
     for kind, most in ((resource.RLIMIT_AS, MAX_MEMORY), (resource.RLIMIT_FSIZE, MAX_FILE)):
-        hard = resource.getrlimit(kind)[1]
-        most = most if hard == resource.RLIM_INFINITY else min(most, hard)
+        most = min([most, *(limit for limit in resource.getrlimit(kind) if limit != resource.RLIM_INFINITY)])
         resource.setrlimit(kind, (most, most))
     try:
         sys.exit(main())

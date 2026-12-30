@@ -4,6 +4,10 @@ name: faults
 on:
   pull_request:
     paths: [".github/workflows/faults.yml", "src/stintd/**", "tools/harmless_faults.json", "tools/plant_faults.py"]
+# A newer push replaces the report.
+concurrency:
+  group: faults-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
