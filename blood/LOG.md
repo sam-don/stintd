@@ -84,3 +84,60 @@ unusable. At 21:35:48 the limit killed `compiler/runner/`. Both lanes were stopp
 with at most 4 jobs. A test group that cannot finish within that is a finding, not a reason to raise
 the limits. `pkg/` is skipped, because its native packages need root. A lock file enforces the
 "one at a time" part.
+
+### 21:36 to 21:53 `compiler/` and `apps/`, one folder at a time under the limits
+
+| Group | Passed | Failed | Refused | Skipped | Folders that finished |
+|---|---|---|---|---|---|
+| `std/` | 5642 | 2 | 0 | 10 | 1 of 1 |
+| `compiler/` | 5719 | 0 | 0 | 0 | 24 of 35 |
+| `apps/` | 3251 | 3 | 5 | 0 | 24 of 24 |
+| `pkg/` | not run | | | | 0 of 92 |
+
+The counts are as Blood prints them, one row per folder, summed. A few folders finished earlier in the
+evening, under the limits in use then.
+
+**Eleven `compiler/` folders did not finish.** Each reached 3 GB of memory and 1 GB of swap and was
+killed after 7 to 50 seconds, without printing a result: `check`, `diag`, `drive`, `drive_core`, `emit`,
+`eval`, `lint`, `llvm`, `own`, `query` and `runner`. They hold the type checker, the ownership checker
+and the code generator. Running them file by file was not tried.
+
+**`apps/` failures**, each repeated once with the same result:
+
+- `bdu`: five tests were refused by Blood itself. `bdu.run_tui_with` does not compile:
+  `BIR ownership rule BorrowedDef: borrowed register defined by a non-borrowing op`
+  (`apps/bdu/tui.blood:627`). So the release cannot build part of its own source here. Blood has
+  several open issues with this error, such as
+  [#1342](https://github.com/anomalyco/blood/issues/1342) and
+  [#11555](https://github.com/anomalyco/blood/issues/11555), where `blood check` accepts the code and
+  `blood build` refuses it.
+- `bdu`: `-L descends inner symlinked dirs once, skips cycles, and honors -l` compares disk usage.
+  Cause not looked into. The disk is btrfs. In the repeat, a second `bdu` test also failed; its name
+  was not kept.
+- `bwc`: `a size with no block behind it is read, not trusted` expects `/sys/kernel/fscaps` to report
+  4096 bytes. Cause not looked into.
+- `bdev`: `gen-errors: live output matches skills/blood/references/errors.md byte-for-byte`. The
+  release's generated page differs from the one in its source. Cause not looked into.
+
+## Start gate: failed
+
+2026-12-31, Blood 0.0.28. The rule is "Blood installs from a verified archive and its own tests pass
+on the ARM64 test machine within one day."
+
+- Installs from a verified archive: **yes**.
+- Its own tests pass: **no**. 5 failed, 5 were refused, 11 `compiler/` folders could not finish within
+  the memory this machine can spare, and `pkg/` was not run.
+
+Slice 1 was not started, and the thresholds are unchanged. Some of these failures say little about
+code stintd would use, but leaving them out after seeing them would be a change to the rule. That is
+Sam's decision, and the plan must then say why.
+
+## To resume
+
+- Blood is in `~/.local/opt/blood-0.0.28`. Its source, test stores and logs are in
+  `~/.cache/stintd-blood-gate`; `res/SUMMARY` has one line per folder.
+- `tools/bl` there runs one command under the limits and holds the lock.
+- Open questions: does the gate rule change, and can the eleven folders run on a machine with more
+  memory, or file by file?
+- If the port goes ahead, the next step is `blood/PLAN.md`, then slice 1. Build every example, not
+  only `blood check` it, because of the `BorrowedDef` issues.
