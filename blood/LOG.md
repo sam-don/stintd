@@ -72,7 +72,7 @@ A guess that the shell's ignored signals caused the first failure was wrong.
 Two `compiler/` shards ran side by side, each limited to 5 GB. That limit did not cover swap. They
 filled memory and swap, and at 21:32:21 the kernel killed one of them (the only process it killed).
 The other was stopped by hand. Neither shard gave a result. From here each folder runs on its own,
-with limits on both memory and swap, on the performance cores.
+with limits on both memory and swap.
 
 ### 21:33 to 21:36 Second mistake: two folders at once again
 
@@ -119,7 +119,9 @@ and the code generator. Running them file by file was not tried.
 - `bdev`: `gen-errors: live output matches skills/blood/references/errors.md byte-for-byte`. The
   release's generated page differs from the one in its source. Cause not looked into.
 
-## Start gate: failed
+## Start gate, first decision: failed
+
+Replaced by the [final decision](#start-gate-final-decision-failed) below, after the unfinished folders ran again.
 
 2026-12-31, Blood 0.0.28. The rule is "Blood installs from a verified archive and its own tests pass
 on the ARM64 test machine within one day."
@@ -132,13 +134,82 @@ Slice 1 was not started, and the thresholds are unchanged. Some of these failure
 code stintd would use, but leaving them out after seeing them would be a change to the rule. That is
 Sam's decision, and the plan must then say why.
 
+## 2027-01-01: the eleven unfinished folders again, with more memory
+
+The 3 GB + 1 GB limit was not part of the plan. Sam's coordinating session set it to keep the laptop
+usable. At 04:30 Sam chose to run the eleven folders again with 10 GB of memory and 2 GB of swap,
+strictly one after another, and then to decide the gate.
+
+The command and settings were the same (`blood test --all-reaching`, `BLOOD_STD_STORE=0`,
+`BLOOD_TEST_TIMEOUT_MS=120000`, 4 jobs), with a new test store, `CPUQuota=600%`, `nice -n 19`,
+`ionice -c3`, and the performance cores. Memory is systemd's peak for the scope.
+
+| Folder | Passed | Failed | Refused | Skipped | Time | Peak memory | Peak swap |
+|---|---|---|---|---|---|---|---|
+| `runner` | 165 | 0 | 0 | 0 | 148 s | 8.3 GB | 2.0 GB |
+| `diag` | 204 | 0 | 0 | 0 | 61 s | 6.3 GB | 0.6 GB |
+| `lint` | 509 | 0 | 0 | 0 | 55 s | 6.0 GB | 0.04 GB |
+| `drive_core` | 1061 | 1 | 0 | 6 | 66 s | 6.1 GB | 0.4 GB |
+| `eval` | 1503 | 0 | 0 | 0 | 199 s | 6.1 GB | 0.5 GB |
+| `emit` | 1184 | 35 | 0 | 0 | 152 s | 6.4 GB | 0.9 GB |
+| `own` | 1432 | 0 | 0 | 0 | 123 s | 5.8 GB | 0.4 GB |
+| `query` | 1140 | 0 | 0 | 0 | 151 s | 6.9 GB | 1.6 GB |
+| `llvm` | 1860 | 15 | 0 | 1 | 106 s | 6.1 GB | none |
+| `check` | 2537 | 0 | 0 | 0 | 142 s | 6.1 GB | 0.6 GB |
+| `drive` | no result | | | | killed at 536 s | 8.5 GB | 2.0 GB |
+
+- **`drive` did not finish.** It had used all its swap and 8.5 GB of memory when `systemd-oomd`, the
+  laptop's own guard, killed it at 05:00:35 because programs were waiting on memory more than 60% of
+  the time. It was not run again, and the guard was left on. Around the same time the laptop's speaker
+  protection service failed and restarted twice.
+- **`emit`, 35 failures:** all are tests of LLVM loaded inside the compiler, and Blood loaded none
+  here. LLVM 23.1 is installed as `/usr/lib/libLLVM.so.23.1`. The paths Blood lists are Debian and
+  Ubuntu ones, so this is probably why. Setting `BLOOD_LIBLLVM` was not tried. Without it Blood
+  compiles with clang instead.
+- **`llvm`, 15 failures:** 8 pass an x86-64 `-march` to clang, which refuses it because it is building
+  for ARM. Of the other 7, at least one looks for an x86-64 register in ARM output. The rest were not
+  looked into.
+- **`drive_core`, 1 failure:** a test of how Blood finds `llvm-profdata`
+  (`compiler/drive_core/toolchain/host_tool_tests.blood:197`). Cause not looked into.
+
+These failures were not repeated.
+
+### All results
+
+| Group | Passed | Failed | Refused | Skipped | Folders that finished |
+|---|---|---|---|---|---|
+| `std/` | 5642 | 2 | 0 | 10 | 1 of 1 |
+| `compiler/` | 17314 | 51 | 0 | 7 | 34 of 35 |
+| `apps/` | 3251 | 3 | 5 | 0 | 24 of 24 |
+| `pkg/` | not run | | | | 0 of 92 |
+
+## Start gate, final decision: failed
+
+The plan says "its own tests pass". It makes no exception for wrong tests, for tests of features
+stintd would not use, or for tests that assume another kind of computer. So everything counts:
+
+- **The `std` test with the `$$` mistake counts.** It fails every time, although the code it tests is
+  right. Without it the gate still fails.
+- **The `HwCounters` failure counts.** The test machine has efficiency cores, and the test fails on them.
+- **The 3 `apps/` failures count.** Two were repeated and failed again in full runs, one on its own.
+- **The 5 `BorrowedDef` refusals count, and matter most.** They are not wrong tests. Blood's compiler
+  refuses code in its own release, and the port would depend on that compiler.
+- **The 51 `compiler/` failures count.** Many come from tests that assume x86-64 or Debian's folders.
+  That is also the finding: upstream does not run this suite on ARM64 Linux.
+- **`drive` counts as not passed,** because it gave no result. So does `pkg/`, which was not run.
+
+The larger limit did remove one doubt: the type checker (`check`) and the ownership checker (`own`)
+pass all their tests here.
+
+The thresholds are unchanged and nothing has been ported. Going on would need a changed rule, with the
+reason in the plan, and that is Sam's decision.
+
 ## To resume
 
 - Blood is in `~/.local/opt/blood-0.0.28`. Its source and the test logs are in
   `~/.cache/stintd-blood-gate`; `res/SUMMARY` has one line per folder. The test stores were deleted
-  to free 10 GB, and Blood rebuilds them.
+  to free disk space, and Blood rebuilds them. `res2/SUMMARY` has the 2027-01-01 rerun.
 - `tools/bl` there runs one command under the limits and holds the lock.
-- Open questions: does the gate rule change, and can the eleven folders run on a machine with more
-  memory, or file by file?
+- Open question for Sam: does the gate rule change? Nothing is ported until Sam says so.
 - If the port goes ahead, the next step is `blood/PLAN.md`, then slice 1. Build every example, not
   only `blood check` it, because of the `BorrowedDef` issues.
