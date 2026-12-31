@@ -2,11 +2,16 @@
 
 | Dashboard | Shows |
 | --- | --- |
-| Overview | Cost, turns and tokens, by agent and over time, and the latest turns |
-| Models and cost | Usage by model and by client, and the models without a known price |
+| Overview | Cost, turns and tokens, by agent, by orchestrator and over time, and the latest turns |
+| Models and cost | Usage by model and by client, cost by orchestrator, and the models without a known price |
 | Tools and speed | The most used, failing and slowest tools, and how long calls and turns take |
 | Session | One session: its cost, tools and turns, and the trace of a turn |
 | Timeline | One session, turn by turn, and where the time went. Needs the [panel](panel) |
+
+Overview and Models and cost can be filtered by orchestrator, the program that ran the agent:
+`herdr`, `t3code`, or `unknown`. Unknown is everything without that label, including all usage
+from before stintd recorded it, so All shows the same totals as before. Tools and speed has no
+such filter, because tool spans do not say what ran their agent.
 
 The [Compose example](../examples/compose) has them set up. To use them in your own
 Grafana, import the files in `dashboards/` and choose your Prometheus and Tempo at the top

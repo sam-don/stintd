@@ -14,6 +14,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -91,6 +93,18 @@ def transcript():
     ]) + "\n"
 
 
+def in_t3_code(home):
+    """Make it look like T3 Code ran the session, so that there is an orchestrator to show."""
+    folder = home / ".t3" / "userdata"
+    folder.mkdir(parents=True)
+    thread = {"driver": "claudeAgent", "nativeThreadRef": {"nativeId": SESSION, "strength": "strong"}}
+    with closing(sqlite3.connect(folder / "statev2.sqlite")) as db, db:
+        db.execute("CREATE TABLE orchestration_v2_projection_provider_threads"
+                   " (provider_thread_id TEXT, thread_id TEXT, provider_session_id TEXT, updated_at TEXT, payload_json TEXT)")
+        db.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('canary', 'canary', 'canary', '', ?)",
+                   (json.dumps(thread),))
+
+
 class Stack:
     def __init__(self, latest, folder):
         self.ports = {name: free_port() for name in ("tempo", "prometheus", "grafana")}
@@ -148,7 +162,7 @@ class Stintd:
 
 def fill_in(text, turn):
     """Do what Grafana does in the browser before it sends a query."""
-    for name in ("agent", "client", "host"):
+    for name in ("agent", "client", "host", "orchestrator"):
         text = text.replace(f"${{{name}:pipe}}", ".*").replace(f"${name}", ".*")
     return text.replace("$session", SESSION).replace("$turn", turn)
 
@@ -214,7 +228,7 @@ def check_queries(stack, turn):
         jobs += [(path.stem, panel, target) for panel in loaded["panels"] for target in panel["targets"]]
     with ThreadPoolExecutor(4) as pool:
         problems = [p for p in pool.map(one, jobs) if p]
-    for label in ("agent", "client", "host"):
+    for label in ("agent", "client", "host", "orchestrator"):
         path = f"/api/datasources/uid/prometheus/resources/api/v1/label/{label}/values?" + urlencode({"match[]": "stintd_turns_total"})
         if not fetch(stack.url("grafana", path)).get("data"):
             problems.append(f"the list of {label}s is empty")
@@ -259,6 +273,7 @@ def send(folder, settings, signals=("traces", "metrics")):
     home = folder / "home"
     projects = home / ".claude" / "projects" / "canary"
     projects.mkdir(parents=True)
+    in_t3_code(home)
     stintd = Stintd(home, settings)
 
     def doctor():
