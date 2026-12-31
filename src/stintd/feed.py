@@ -103,6 +103,8 @@ class Feed(threading.Thread):
         super().__init__(name="feed", daemon=True)
         self.path, self.usage, self.log = path, usage, log
         self.read, self.folders = read, folders
+        # Why sources from other packages are not used.
+        self.broken = ()
         self.server = listen(path)
         self.inode = os.stat(path).st_ino
         self.wake, self.waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
@@ -233,6 +235,7 @@ class Feed(threading.Thread):
         for folder in self.folders():
             self.watcher.add(folder)
         sessions, problems = self.read()
+        problems = [*self.broken, *problems]
         self.looked = time.monotonic()
         self.look_at = self.looked + LOOK_ANYWAY_SECONDS
         self.follow({s.pid for s in sessions if s.pid})

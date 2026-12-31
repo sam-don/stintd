@@ -9,6 +9,8 @@ what happens from then on. See docs/decisions/0016-loopback-otlp-receiver.md.
 import json
 from functools import cache
 
+from stintd import registry
+
 SIGNALS = ("traces", "logs", "metrics")
 INPUTS = ("files", *SIGNALS, "off")
 KEY = "inputs"
@@ -18,27 +20,56 @@ DEFAULTS = {"codex": "logs", "gemini-cli": "logs"}
 
 @cache
 def file_agents():
-    """Agents whose files stintd can read."""
-    from stintd.sources import TYPES
+    """Agents whose files stintd can read without another package."""
+    return {registry.source_type(source_id).agent for source_id in registry.AGENT_IDS}
 
-    return {kind.agent for kind in TYPES.values()}
+
+def readers(sources):
+    """Agents whose files these open sources read."""
+    return {source.agent for source in sources if getattr(source, "id", None) != registry.RECEIVED}
 
 
 def default_input(agent):
+    """The input of an agent that nobody chose one for, and whose files no other package has read."""
     return "files" if agent in file_agents() else DEFAULTS.get(agent, "traces")
 
 
-def current_input(agent, chosen):
-    """The input in use for an agent. `chosen` holds what the user picked, as {agent: input}."""
-    return chosen.get(agent) or default_input(agent)
+def current_input(agent, chosen, readable=()):
+    """The input in use for an agent. `chosen` holds what the user picked, as {agent: input}.
+
+    `readable` has the agents whose files other packages read.
+    """
+    picked = chosen.get(agent)
+    if picked and picked != "files":
+        return picked
+    # Files are always the default of an agent that has them. One that no longer has them cannot use them.
+    return "files" if agent in readable else default_input(agent)
 
 
-def changed(periods, chosen, now_ns):
+def with_readers(periods, readable, now_ns, received_since):
+    """The periods with the agents whose files another package began to read.
+
+    Until now these were counted from telemetry, if `received_since(agent)` knows of any. That time
+    keeps its input, and what the files say about it does not count again.
+    """
+    updated = dict(periods)
+    for agent in sorted(set(readable) - periods.keys()):
+        if (before := default_input(agent)) != "files":
+            first = received_since(agent)
+            updated[agent] = [[0, "files"]]
+            if first is not None:
+                updated[agent] += [[first, before], [max(now_ns, first), "files"]]
+    return updated
+
+
+def changed(periods, chosen, now_ns, readable=(), received_since=lambda agent: None):
     """The periods after a look at the settings: {agent: [[since_ns, input], ...]}, oldest first."""
-    updated = {agent: list(spans) for agent, spans in periods.items()}
-    for agent in sorted({*periods, *chosen}):
+    updated = {agent: list(spans) for agent, spans in with_readers(periods, readable, now_ns, received_since).items()}
+    for agent in sorted({*updated, *chosen}):
         spans = updated.setdefault(agent, [[0, default_input(agent)]])
-        wanted = current_input(agent, chosen)
+        # A package that is turned off or removed does not change the input of its agent.
+        has_files = agent in readable or any(name == "files" for _, name in spans)
+        wanted = current_input(agent, chosen, {agent} if has_files else ())
         if spans[-1][1] != wanted:
             spans.append([max(now_ns, spans[-1][0]), wanted])
     # An agent that never left its default needs no entry.
@@ -46,14 +77,27 @@ def changed(periods, chosen, now_ns):
 
 
 def check(agent, name):
-    """Refuse an input that cannot work for this agent."""
+    """Refuse what is not an agent and an input."""
     if not isinstance(agent, str) or not 1 <= len(agent) <= 64 or not agent.isprintable() or agent != agent.strip():
         raise ValueError("an agent must be 1 to 64 printable characters, with no space at either end")
     if name not in INPUTS:
         raise ValueError(f"the input of an agent must be one of {', '.join(INPUTS)}")
-    if name == "files" and agent not in file_agents():
-        raise ValueError(f"stintd cannot read files of {agent}. It can for {', '.join(sorted(file_agents()))}")
     return name
+
+
+def check_files(agent, readable):
+    """Refuse files for an agent whose files nothing reads."""
+    known = {*file_agents(), *readable}
+    if agent not in known:
+        raise ValueError(f"stintd cannot read files of {agent}. It can for {', '.join(sorted(known))}")
+
+
+def received_since(db, agent):
+    """When the first event of this agent that was received and saved began, or None."""
+    parts = " UNION ALL ".join(
+        f"SELECT min(start_ns) AS first FROM {table} WHERE agent = :agent AND id >= 'otlp:' AND id < 'otlp;'"
+        for table in ("turns", "model_calls", "tool_calls"))
+    return db.execute(f"SELECT min(first) FROM ({parts})", {"agent": agent}).fetchone()[0]
 
 
 def load(db):
@@ -70,7 +114,8 @@ def counts_from(event, source_input, periods):
     """
     spans = periods.get(event.agent)
     if spans is None:
-        return source_input == default_input(event.agent)
+        # Only a source that reads the files of this agent gives events from files.
+        return source_input == ("files" if source_input == "files" else default_input(event.agent))
     first = event.start_ns or event.end_ns or 0
     last = max(first, event.end_ns or 0)
     for (since, name), following in zip(spans, [*spans[1:], None]):

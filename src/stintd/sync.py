@@ -12,8 +12,10 @@ from stintd import live, sender
 from stintd.events import DEFAULT_CONTENT
 from stintd.inputs import counts_from
 from stintd.otlp import DEFAULT_PROJECT
+from stintd.source import SourceError
 from stintd.sources import owner_of
 from stintd.store import SECOND, Store, better, ready_at
+from stintd.transcript import originals_first
 
 # A file quiet for this long is forgotten, and read from the start if it changes.
 FOLLOW_NS = 3600 * SECOND
@@ -140,13 +142,7 @@ class Collector:
         transcripts = [transcript for _, _, transcript, _ in read]
         best, copies, hints = {}, {}, {}
         # Originals first, so an equal fork copy cannot replace the original.
-        ordered = sorted(
-            read,
-            key=lambda item: (
-                item[2].subagent is not None, item[2].fork, item[2].session_id,
-                item[2].subagent.id if item[2].subagent else "",
-            ),
-        )
+        ordered = sorted(read, key=lambda item: originals_first(item[2]))
         for path, _, transcript, _ in ordered:
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)
@@ -161,8 +157,16 @@ class Collector:
                     else:
                         hints.pop(key, None)
         by_transcript = {id(transcript): (path, stat) for path, stat, transcript, _ in read}
+        try:
+            pairs = source.originals(transcripts)
+        except SourceError as error:
+            problems.append(f"cannot read {source.name} sessions: {error}")
+            for path, _, _, _ in read:
+                # Or one that is due would be tried again at once, for ever.
+                self.store.postpone_file(path, now_ns + RETRY_READ_NS)
+            return 0
         files, periods = [], self.store.input_periods()
-        for original, kept in source.originals(transcripts):
+        for original, kept in pairs:
             events = []
             for event in kept.events():
                 if not counts_from(event, original.input, periods):
@@ -201,7 +205,7 @@ def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns,
             use_attributes = store.attributes if host is None else (attributes or {})
             store.rewrite_waiting(content, project_path, use_host, use_attributes, clock())
             store.ensure_roots(sources, clock())
-            store.use_inputs(inputs or {}, clock())
+            store.use_inputs(inputs or {}, clock(), sources)
             early = []
 
             def send():

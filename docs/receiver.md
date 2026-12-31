@@ -44,6 +44,8 @@ stintd config input unset claude         # back to the default
   usage is not counted.
 - The choice covers the whole agent. `claude` includes Cowork, so with `traces` a Cowork
   session that sends nothing is not counted.
+- An agent that [another package](adding-an-agent.md#as-a-package) reads uses `files` too, also
+  while the package is turned off. If you remove the package, choose `traces` for its agent.
 - With the receiver off, every agent is counted from its default input, whatever was chosen.
 
 An agent is known by `service.name`. Claude Code, Codex, and Gemini CLI are also recognised by

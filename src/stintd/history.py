@@ -10,14 +10,17 @@ import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from datetime import time as clock
+from functools import partial
 from pathlib import Path, PurePath
 from urllib.parse import quote
 
 from stintd import inputs, live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import label, remember
+from stintd.source import SourceError
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
 from stintd.sync import STATE, state_dir
+from stintd.transcript import originals_first
 
 SECOND = 1_000_000_000
 MILLISECOND = 1_000_000
@@ -169,10 +172,7 @@ def _collect_transcripts(sources, now_ns, wanted=None, periods=None):
                     problems.append(reason)
                     complete = False
         best = {}
-        ordered = sorted(
-            transcripts,
-            key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else ""),
-        )
+        ordered = sorted(transcripts, key=originals_first)
         for transcript in ordered:
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)
@@ -183,7 +183,12 @@ def _collect_transcripts(sources, now_ns, wanted=None, periods=None):
                         hints[key] = hint
                     else:
                         hints.pop(key, None)
-        kept = [item for _, item in group[0].originals(transcripts)]
+        try:
+            kept = [item for _, item in group[0].originals(transcripts)]
+        except SourceError as error:
+            problems.append(f"cannot read {group[0].name} sessions: {error}")
+            complete = False
+            continue
         seen = set()
         for transcript in kept:
             for event in transcript.events():
@@ -382,6 +387,8 @@ def open_history(sources, now_ns=None, directory=None):
                 files = _saved_files(disk)
                 periods = inputs.load(disk)
 
+    saved_since = partial(inputs.received_since, disk) if has_history else lambda agent: None
+    periods = inputs.with_readers(periods, inputs.readers(sources), now_ns, saved_since)
     running = service_running(directory)
     wanted, parse_all = None, False
     if disk is None or version in (0, 1, 2) or not has_history:

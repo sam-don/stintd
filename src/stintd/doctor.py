@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 from stintd.events import DEFAULT_CONTENT
 from stintd.otlp_source import OtlpSource
 from stintd.sender import Refused, Unavailable, post, traces_key
-from stintd.settings import SIGNALS, SOURCE_IDS, Backend
-from stintd.sources import folder_problem, open_sources
+from stintd.registry import source_ids
+from stintd.settings import SIGNALS, Backend
+from stintd.sources import folder_problem, is_external, open_sources, variables
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
 from stintd.systemd import PASSED_ON, passed_on, unit_path, unquote
@@ -25,6 +26,9 @@ PATHS = {
     "traces": "The path is usually /v1/traces.",
     "metrics": "For Prometheus the path is /api/v1/otlp/v1/metrics, and it needs --web.enable-otlp-receiver.",
 }
+
+
+PLUGIN_HINT = "It comes from another package. Update or remove that, or turn it off with `stintd config source disable`."
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,33 @@ def ago(then_ns, now_ns):
 
 
 def check_agent(source, now_ns, enabled=True, explicit=False):
+    check = _check_sessions(source, now_ns, enabled, explicit)
+    if is_external(source) and enabled and check.status != "fail" and folder_problem(source.root) is None:
+        if problem := plugin_problem(source):
+            return replace(check, status="fail", message=problem, hint=PLUGIN_HINT)
+    return check
+
+
+def plugin_problem(source):
+    """What fails in the parts of a source that reading its sessions does not use, or None."""
+    try:
+        source.live()
+        for path in source.find()[-1:]:
+            follower = source.follow(path)
+            transcript = follower.update()
+            source.originals([transcript])
+            source.source_of(path)
+            follower.keep, follower.forget(transcript.events())
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        return str(error)
+    source.live_folders()
+    source.watches(("folder",))
+    return source.problems[0] if source.problems else None
+
+
+def _check_sessions(source, now_ns, enabled, explicit):
     def result(status, message, hint=None):
         directory = str(getattr(source, "directory", source.root))
         return Check("agents", source.name, status, message, hint, directory)
@@ -86,8 +117,9 @@ def check_agent(source, now_ns, enabled=True, explicit=False):
         return result("fail", problems[0])
     changed = f"last change {ago(found[0][0], now_ns)}"
     if not events:
+        package = "the package that reads it" if is_external(source) else "stintd"
         return result("warn", f"nothing recognised in the newest sessions, {changed}",
-                      "Its format may have changed. Look for a newer version of stintd.")
+                      f"Its format may have changed. Look for a newer version of {package}.")
     return result("ok", changed)
 
 
@@ -351,17 +383,16 @@ def check_environment(config):
     unit = _unit_environment()
     if not unit:
         return checks
-    uses_default = {
-        "CLAUDE_CONFIG_DIR": ("claude", "default" in config.sources["claude"].directories),
-        "GROK_HOME": ("grok", "default" in config.sources["grok"].directories),
-    }
+    uses_default = {name: (source_id, "default" in config.sources[source_id].directories)
+                    for name, source_id in variables(config).items()}
     for name, (source_id, default) in uses_default.items():
         if os.environ.get(name) and not default:
             checks.append(Check("settings", name, "warn", f"{name} is set, but {source_id} uses only explicit directories"))
-    for name in PASSED_ON:
+    passed = passed_on(more=tuple(uses_default))
+    for name in dict.fromkeys((*PASSED_ON, *uses_default)):
         if name in uses_default and not uses_default[name][1]:
             continue
-        shell, saved = passed_on().get(name), unit.get(name)
+        shell, saved = passed.get(name), unit.get(name)
         if shell != saved and (shell or saved):
             checks.append(Check("settings", name, "warn", "the service and this shell disagree",
                                 "Reinstall the service after changing this variable."))
@@ -379,21 +410,23 @@ def examine(sources, settings, directory, installed, now_ns):
     if sources is not None:
         checks += [check_agent(source, now_ns) for source in sources]
     elif config is not None:
+        broken = []
         try:
-            opened = open_sources(config, include_disabled=True)
+            opened = open_sources(config, include_disabled=True, problems=broken)
         except ValueError as error:
             checks.append(Check("settings", "sources", "fail", str(error)))
             opened = []
         by_id = {}
         for source in opened:
             by_id.setdefault(source.id, []).append(source)
-        for source_id in SOURCE_IDS:
+        for source_id in source_ids():
             source_config = config.sources[source_id]
             for source in by_id.get(source_id, []):
                 entry = getattr(source, "configured", "default")
                 checks.append(check_agent(source, now_ns, source_config.enabled, entry != "default"))
             if not source_config.enabled and source_id not in by_id:
                 checks.append(Check("agents", source_id, "off", "disabled in settings"))
+        checks += [Check("agents", source_id, "fail", reason, PLUGIN_HINT) for source_id, reason in broken]
     checks.append(check_service(directory, installed))
     if config is not None and config.otlp_receiver:
         checks.append(check_receiver(config, directory, now_ns))

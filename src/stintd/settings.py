@@ -16,15 +16,13 @@ from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.inputs import check as check_input
 from stintd.mask import _SECRET_FIELD, mask
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
+from stintd.registry import source_ids
 from stintd.sender import authorization_secrets, check_url
 
 SIGNALS = ("traces", "metrics")
 SETTINGS = "config.json"
 CREDENTIALS = "credentials.json"
 PRICES = "prices.json"
-SOURCE_IDS = (
-    "claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "opencode",
-)
 SOURCE_KEYS = {"enabled", "directories"}
 # 4317 and 4318 are what an OpenTelemetry Collector on the same computer uses.
 DEFAULT_RECEIVER_PORT = 4319
@@ -430,12 +428,12 @@ def parse_config(data, credentials, prices, price_warnings=()):
         raise ValueError("sources must be an object")
     sources, unknown_sources = {}, {}
     for source_id, value in raw_sources.items():
-        if source_id not in SOURCE_IDS:
+        if source_id not in source_ids():
             warnings.append(f"unknown source {source_id}")
             unknown_sources[source_id] = value
             continue
         sources[source_id] = check_source(source_id, value)
-    for source_id in SOURCE_IDS:
+    for source_id in source_ids():
         sources.setdefault(source_id, SourceConfig())
     backends = {}
     for signal in SIGNALS:
@@ -671,7 +669,7 @@ class Settings:
         data = self._read(SETTINGS)
         sources = dict(data.get("sources") or {})
         current = sources.get(source_id)
-        if source_id in SOURCE_IDS:
+        if source_id in source_ids():
             parsed = check_source(source_id, current or {})
         else:
             parsed = current
@@ -683,7 +681,7 @@ class Settings:
         self._save_sources(data, sources)
 
     def set_source_enabled(self, source_id, enabled):
-        if source_id not in SOURCE_IDS:
+        if source_id not in source_ids():
             raise ValueError(f"unknown source {source_id}")
 
         def change(parsed, current):
@@ -692,14 +690,14 @@ class Settings:
                 entry.pop("enabled", None)
             else:
                 entry["enabled"] = False
-            if source_id in SOURCE_IDS:
+            if source_id in source_ids():
                 check_source(source_id, entry)
             return entry or None
 
         self._edit_source(source_id, change)
 
     def set_source_directories(self, source_id, directories):
-        if source_id not in SOURCE_IDS:
+        if source_id not in source_ids():
             raise ValueError(f"unknown source {source_id}")
         directories = [check_directory(entry) for entry in directories]
         if not directories:
@@ -717,7 +715,7 @@ class Settings:
         self._edit_source(source_id, change)
 
     def add_source_directory(self, source_id, directory):
-        if source_id not in SOURCE_IDS:
+        if source_id not in source_ids():
             raise ValueError(f"unknown source {source_id}")
         directory = check_directory(directory)
         current = self.source_entry(source_id)
@@ -730,9 +728,9 @@ class Settings:
         self.set_source_directories(source_id, directories)
 
     def remove_source_directory(self, source_id, directory):
-        directory = check_directory(directory) if source_id in SOURCE_IDS else directory
+        directory = check_directory(directory) if source_id in source_ids() else directory
         current = self.source_entry(source_id)
-        if source_id not in SOURCE_IDS:
+        if source_id not in source_ids():
             if not isinstance(current, dict):
                 raise ValueError(f"unknown source {source_id}")
             directories = list(current.get("directories") or [])
@@ -764,7 +762,7 @@ class Settings:
     def reset_source(self, source_id):
         data = self._read(SETTINGS)
         sources = dict(data.get("sources") or {})
-        if source_id not in SOURCE_IDS and source_id not in sources:
+        if source_id not in source_ids() and source_id not in sources:
             raise ValueError(f"unknown source {source_id}")
         sources.pop(source_id, None)
         self._save_sources(data, sources)

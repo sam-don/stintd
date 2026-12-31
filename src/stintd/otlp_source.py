@@ -19,6 +19,7 @@ from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, fi
 from stintd.inputs import SIGNALS
 from stintd.otlp_rows import MADE
 from stintd.pricing import cost_nano_usd
+from stintd.source import Source
 from stintd.transcript import Tail, Transcript, as_dict
 
 FOLDER = "otlp"
@@ -350,14 +351,19 @@ class Follower:
                     self.rows.pop(event.id, None)
 
 
-class OtlpSource:
+class OtlpSource(Source):
     """Every agent that sends to the receiver. Which of them count is decided by inputs.py."""
 
     agent = id = FOLDER
     name = "otlp receiver"
+    many_sessions = many_agents = True
 
-    def __init__(self, root=None, clock=time.time_ns):
-        self.root = self.directory = Path(root or spool_dir())
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return spool_dir(environ)
+
+    def __init__(self, directory=None, clock=time.time_ns):
+        super().__init__(directory)
         self.clock = clock
 
     def watches(self, parts):
@@ -384,12 +390,6 @@ class OtlpSource:
 
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, content, self.clock)
-
-    def read(self, path, content="full"):
-        return self.follow(path, content).update()
-
-    def originals(self, transcripts):
-        return [(t, t) for t in transcripts]
 
     def clean(self, store, now_ns):
         """Remove files that have been saved and are a day old."""

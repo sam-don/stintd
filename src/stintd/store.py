@@ -10,6 +10,7 @@ import os
 import sqlite3
 import time
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
@@ -415,15 +416,19 @@ class Store:
             if not ready:
                 self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
 
-    def use_inputs(self, chosen, now_ns):
+    def use_inputs(self, chosen, now_ns, sources=()):
         """Remember since when each agent is counted from which input. `chosen` holds what the user picked."""
         saved = inputs.load(self.db)
-        periods = inputs.changed(saved, chosen, now_ns)
+        periods = inputs.changed(saved, chosen, now_ns, inputs.readers(sources), partial(inputs.received_since, self.db))
         if periods != saved:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (inputs.KEY, json.dumps(periods, sort_keys=True)))
 
     def input_periods(self):
         return inputs.load(self.db)
+
+    def current_inputs(self):
+        """{agent: input} for the agents that do not simply have their default."""
+        return {agent: spans[-1][1] for agent, spans in self.input_periods().items()}
 
     def origins(self):
         """What ran each session, as {(agent, session id): Origin}."""

@@ -1,5 +1,8 @@
 # Contributing
 
+Goals, how they are checked, and the principles that settle trade-offs are in
+[AGENTS.md](AGENTS.md).
+
 Open an issue before a large change, so nobody does work that cannot be merged.
 
 Run the tests with:
@@ -13,8 +16,12 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   example with the same shape.
 - A test module that uses stintd starts with `import isolated`, which points every folder
   at an empty one, so no test reads your own sessions or history.
-- To change a parser, change `tests/make_fixtures.py` too, run it, and check how
-  `expected.jsonl` changed.
+- To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
+- To change the Claude or Antigravity ACP transcript parser, change
+  `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
+  For Antigravity CLI, Grok, the desktop apps, OpenCode, and Cowork, change the
+  made-up data in `tests/test_agents.py`, `tests/test_apps.py`, and
+  `tests/test_opencode_cowork.py`.
 - The daemon uses only Python's standard library.
 - An unknown value from an agent is shown as unknown, never guessed.
 - Write commit messages as [Conventional Commits](https://www.conventionalcommits.org), for

@@ -243,7 +243,7 @@ Deleting the file returns to the bundled prices within five minutes.
 - **Private by default.** Prompts, replies, and tool content stay on your machine
   unless you turn them on.
 
-See the [design](https://github.com/sam-don/stintd/blob/main/docs/design.md), the [event format](https://github.com/sam-don/stintd/blob/main/docs/events.md), the [roadmap](https://github.com/sam-don/stintd/blob/main/docs/roadmap.md), and the
+See the [design](https://github.com/sam-don/stintd/blob/main/docs/design.md), the [event format](https://github.com/sam-don/stintd/blob/main/docs/events.md), how to [add an agent](https://github.com/sam-don/stintd/blob/main/docs/adding-an-agent.md), the [roadmap](https://github.com/sam-don/stintd/blob/main/docs/roadmap.md), and the
 [decisions](https://github.com/sam-don/stintd/tree/main/docs/decisions) behind them.
 
 ## Licence

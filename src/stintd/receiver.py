@@ -276,11 +276,14 @@ class Receiver:
         # One request is decompressed and decoded at a time, so that many large ones cannot fill the memory together.
         self.lock = threading.Lock()
 
-    def configure(self, config):
-        """Match the settings. Return a problem, or None. Calling it again tries again."""
+    def configure(self, config, inputs=None):
+        """Match the settings. Return a problem, or None. Calling it again tries again.
+
+        `inputs` is what the store says is in use, which also knows the agents that packages read.
+        """
         with self.lock:
             changed = config.content != self.rules[1]
-            self.rules = dict(config.active_inputs), config.content
+            self.rules = dict(config.active_inputs if inputs is None else inputs), config.content
         if not config.otlp_receiver or self.port != config.otlp_receiver_port:
             self.stop()
         try:

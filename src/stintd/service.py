@@ -14,7 +14,7 @@ from stintd import feed, sender
 from stintd.pricing import use as use_prices
 from stintd.receiver import Receiver
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS, settings_stamp
-from stintd.sources import folder_problem, is_dir, known_sources, owner_of, open_sources
+from stintd.sources import described, folder_problem, is_dir, known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
 from stintd.sync import STATE, Collector, only_one, open_store
 from stintd.watcher import Watcher
@@ -86,6 +86,8 @@ class Service:
         self.pinned = sources is not None
         self.sources = sources or []
         self.config = None
+        # Why sources from other packages are not used.
+        self.broken = []
         self.collector = Collector(store, self.sources)
         self.backends = dict.fromkeys(SIGNALS)
         self.changed = set()
@@ -110,7 +112,8 @@ class Service:
         stamp = settings_stamp(self.settings.directory)
         try:
             config = self.settings.load()
-            sources = self.sources if self.pinned else open_sources(config)
+            broken = []
+            sources = self.sources if self.pinned else open_sources(config, problems=broken)
         except (OSError, ValueError) as error:
             if startup or self.config is None:
                 raise
@@ -127,13 +130,17 @@ class Service:
         self.store.rewrite_waiting(
             config.content, config.project_path, config.host, config.attributes, self.clock(),
         )
-        self.store.use_inputs(config.active_inputs, self.clock())
+        self.store.use_inputs(config.active_inputs, self.clock(), sources)
         if not self.pinned:
             self._swap_sources(sources)
         self.backends = config.backends
         self.collector.set_content(config.content)
         self.collector.set_project_path(config.project_path)
         self.config = config
+        self.broken = described(broken)
+        if self.view and not self.pinned:
+            self.view.broken = tuple(self.broken)
+            self.view.nudge()
         self.settings_stamp = stamp
         self.start_receiver()
         use_prices(config.prices or None)
@@ -153,7 +160,7 @@ class Service:
     def start_receiver(self):
         """Make the receiver match the settings. Its port may be in use now and free later."""
         if self.receiver:
-            problem = self.receiver.configure(self.config)
+            problem = self.receiver.configure(self.config, self.store.current_inputs())
             self.problems.update("otlp receiver", [f"otlp receiver: {problem}"] if problem else [])
 
     def _swap_sources(self, sources):
@@ -191,6 +198,13 @@ class Service:
             self.look_at = 0
         if self.view:
             self.view.use(self.sources)
+
+    def report_plugins(self):
+        """Log what is wrong with sources from other packages. It stays wrong until a restart."""
+        failures = [problem for source in self.sources for problem in getattr(source, "problems", ())]
+        messages = [*self.broken, *failures]
+        if messages or self.problems.current.get("plugins"):
+            self.problems.update("plugins", messages)
 
     def _owned_due(self):
         due = {}
@@ -257,6 +271,7 @@ class Service:
             if gathered:
                 self.changed.clear()
                 self.gather_until = None
+        self.report_plugins()
         self.send(now)
 
     def collect(self, now, paths=None):

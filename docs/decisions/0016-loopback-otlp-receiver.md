@@ -24,6 +24,14 @@ span, a log event, and metrics, and Gemini CLI even as two log records.
 - The receiver only checks, reduces, masks, and appends rows to private files. A source reads
   those files like those of any agent. So the store, the history, prices, privacy, and export
   are the same code, and only the main thread uses the database.
+- That source follows the contract of [decision 15](0015-source-plugins.md) and is in the same list
+  as the other built-in ones. Two things differ. Its events name their own agents and the input they
+  came by (`many_agents`), which a package may not do, because it could then speak for any agent. And
+  it has no place in the settings of sources: the receiver has its own switch, and stintd chooses the
+  folder.
+- An agent whose files a package reads uses `files`, like a built-in one, and keeps doing so when the
+  package is turned off or removed. If telemetry of that agent was saved before the package came,
+  that time stays with the telemetry.
 - The answer is sent after the rows are on the disk. Ids come from the trace and span, or from
   the content of a log record or data point, so a repeated request changes nothing. The input
   and output of one metric period share an id, because they can come in separate requests. A

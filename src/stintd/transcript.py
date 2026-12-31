@@ -28,13 +28,13 @@ class Transcript:
     fork: bool = False
     # Lines that were not a JSON object, such as one still being written.
     bad_lines: int = 0
-    # Where it came from: files the agent wrote, or a signal it exported. See inputs.py.
-    input: str = "files"
     # Per-event orchestrator hints {(type, id): orchestrator} from the transcript itself.
     hints: dict = field(default_factory=dict)
     turns: list = field(default_factory=list)
     model_calls: list = field(default_factory=list)
     tool_calls: list = field(default_factory=list)
+    # Where it came from: files the agent wrote, or a signal it exported. See inputs.py.
+    input: str = "files"
 
     def events(self):
         kinds = {"turn": 0, "model_call": 1, "tool_call": 2}
@@ -42,6 +42,12 @@ class Transcript:
             [*self.turns, *self.model_calls, *self.tool_calls],
             key=lambda e: (e.start_ns, kinds[e.type], e.id),
         )
+
+
+def originals_first(transcript):
+    """Sorts transcripts so that one comes before those that can begin with a copy of it."""
+    helper = transcript.subagent
+    return helper is not None, transcript.fork, transcript.session_id, helper.id if helper else ""
 
 
 def parse_time(value):
