@@ -22,6 +22,8 @@ LONGEST_WAIT_SECONDS = 300
 # Read this much of an error, then redact, then keep a short piece.
 ERROR_READ = 4096
 ERROR_SHOW = 200
+# What str.strip() removes from text that was decoded as Latin-1.
+LATIN_1_SPACE = "".join(c for c in map(chr, range(256)) if c.isspace())
 
 # path -> ((path, size, mtime), context)
 _tls_cache = {}
@@ -146,30 +148,63 @@ def _redact(text, secrets):
     return text
 
 
-def _redact_tail(text, secrets):
-    """Hide a secret prefix left at the end of a truncated reply."""
+def _redact_tail(text, secrets, public=None):
+    """Hide a secret prefix left at the end of a truncated reply.
+
+    `public` gives, by secret, how many characters at its start are not secret.
+    A prefix that lies within them is kept.
+    """
     forms = []
     for secret in secrets:
         if secret and len(secret) >= 4:
-            forms.extend(_secret_forms(secret))
+            shortest = max(3, (public or {}).get(secret, 0))
+            forms.extend((form, shortest) for form in _secret_forms(secret))
     # The longest piece of any form wins. The end of an escape can also look like the
     # start of another form, and hiding only that would leave the rest visible.
     longest = 0
-    for form in forms:
-        for size in range(min(len(form) - 1, len(text)), max(longest, 3), -1):
+    for form, shortest in forms:
+        for size in range(min(len(form) - 1, len(text)), max(longest, shortest), -1):
             if text.endswith(form[:size]):
                 longest = size
                 break
     return text[:-longest] + "[redacted]" if longest else text
 
 
-def _shown(text, secrets, truncated=False):
+def _shown(text, secrets, truncated=False, public=None):
     # _plain comes last. A secret can hold characters that it replaces, such as a
     # no-break space, and would then no longer match.
     text = _redact(text, secrets)
     if truncated and text:
-        text = _redact_tail(text, secrets)
+        text = _redact_tail(text, secrets, public)
     return _plain(text)
+
+
+def _scheme_length(authorization):
+    """The length of a known scheme and its space, which are not secret."""
+    scheme, space, _ = (authorization or "").partition(" ")
+    return len(scheme + space) if space and scheme.lower() in ("basic", "bearer") else 0
+
+
+def _shown_status(text, secrets, authorization=None):
+    """Like _shown, for text from the status line.
+
+    http.client reads that line as Latin-1, so a secret written as UTF-8 looks different.
+    It also strips the ends of the reason. That can take a space, or half a character,
+    off a secret, so the text always counts as truncated.
+    """
+    found = []
+    public = {}
+    for secret in secrets:
+        for form in (secret, secret.encode().decode("latin-1")):
+            # Other spaces, such as U+3000, are never stripped from Latin-1 text. Without
+            # them a secret could look too short, and that would hide the whole line.
+            forms = (form, form.strip(LATIN_1_SPACE))
+            found.extend(forms)
+            if secret == authorization:
+                public.update(dict.fromkeys(forms, _scheme_length(authorization)))
+    text = _shown(text.strip(), list(dict.fromkeys(found)), truncated=True, public=public)
+    # Cut only now. Cutting first could split a secret, and its start would be shown.
+    return text.strip()[:ERROR_SHOW]
 
 
 def _protobuf(content_type):
@@ -330,7 +365,7 @@ def post(backend, body):
             reply_type = response.headers.get("Content-Type", "")
     except urllib.error.HTTPError as error:
         with error:
-            reason = _shown(str(error.reason or ""), secrets)
+            reason = _shown_status(str(error.reason or ""), secrets, backend.authorization)
             message = f"HTTP {error.code} {reason}{_reason(error, secrets)}"
         # These say the data itself is bad. Anything else, such as a wrong
         # address or password, can be fixed, so the data is kept.
@@ -343,6 +378,11 @@ def post(backend, body):
         # http.client puts a damaged header value in this error. Do not repeat it.
         raise Unavailable("a saved header or password is not valid") from None
     except (OSError, http.client.HTTPException) as error:
+        # These errors repeat the status line, or its first word. RemoteDisconnected, a
+        # subclass of BadStatusLine for a closed connection, does not.
+        if type(error) in (http.client.BadStatusLine, http.client.UnknownProtocol):
+            shown = _shown_status(str(error), secrets, backend.authorization)
+            raise Unavailable(shown or type(error).__name__) from None
         raise Unavailable(str(getattr(error, "reason", error)) or type(error).__name__) from None
     return _safe_warning(_success(answer, reply_type), secrets)
 
