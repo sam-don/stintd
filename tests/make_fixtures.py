@@ -18,6 +18,8 @@ from stintd.pricing import use as use_prices
 ROOT = Path(__file__).parent / "fixtures" / "claude"
 # The folder that T3 Code keeps its Antigravity instances in.
 ACP = Path(__file__).parent / "fixtures" / "antigravity-acp"
+# The same path as in T3 Code's state, because it shows who made the folder.
+ACP_SOURCE = ACP / "providers" / "antigravity"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
 
 
@@ -231,7 +233,7 @@ acp_other = [
 
 def write_acp():
     shutil.rmtree(ACP, ignore_errors=True)
-    brain = lambda instance: ACP / instance / "antigravity-acp" / "brain"
+    brain = lambda instance: ACP_SOURCE / instance / "antigravity-acp" / "brain"
     for instance, conversation, rows, tail in (
         # The last line is still being written.
         (FIRST, "acp-main", acp_main, '{"step_index":13,"type":"PLAN'), (FIRST, "acp-helper", acp_helper, ""),
@@ -243,7 +245,7 @@ def write_acp():
     path = brain(FIRST) / "acp-main" / ".system_generated" / "subagents" / "acp-helper.json"
     path.parent.mkdir()
     path.write_text(json.dumps({"spawnStepIndex": 9, "subagentDescriptor": {"typeName": "research"}}) + "\n")
-    source = AntigravityAcp(ACP)
+    source = AntigravityAcp(ACP_SOURCE)
     events = [e for path in source.find() for e in source.read(path).events()]
     (ACP / "expected.jsonl").write_text("".join(to_json(e) + "\n" for e in events), encoding="utf-8")
 

@@ -46,6 +46,8 @@ INNER = {
     "claude-cowork": (),
     "antigravity": ("brain", "conversations", "presence"),
     "antigravity-app": ("brain", "conversations", "presence"),
+    # Below <instance>/antigravity-acp.
+    "antigravity-acp": ("brain", "conversations", "presence"),
     "grok": ("agent-host",),
     "grok-app": ("User",),
     "opencode": ("opencode.db",),
@@ -255,9 +257,10 @@ def source_for(path, sources=None):
 def inner_folder_hint(source_id, path):
     """If the path looks like a folder inside the source, return the parent to use."""
     path = Path(path)
-    if source_id == "antigravity-acp" and path.name == AntigravityAcp.folder:
-        # <directory>/<instance>/antigravity-acp
-        return path.parent.parent
+    if source_id == "antigravity-acp":
+        # <directory>/<instance>/antigravity-acp, or a folder inside that
+        data = path.parent if path.name in INNER[source_id] else path
+        return data.parent.parent if data.name == AntigravityAcp.folder else None
     for name in INNER.get(source_id, ()):
         if path.name == name:
             return path.parent

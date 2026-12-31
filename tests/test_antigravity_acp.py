@@ -19,7 +19,7 @@ from stintd.orchestrator import Origin
 from stintd.pricing import use as use_prices
 from stintd.settings import Settings, SourceConfig
 from stintd.sources import default_directory, inner_folder_hint, open_sources, source_for
-from stintd.store import SECOND, Store
+from stintd.store import SECOND, Store, _guess_root
 from stintd.sync import Collector, open_store
 from stintd.watcher import Watcher
 from test_agents import BASE, AgyHome
@@ -34,13 +34,25 @@ class Fixtures(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         use_prices(None)
-        source = AntigravityAcp(FIXTURES)
-        cls.transcripts = [source.read(path) for path in source.find()]
+        source = AntigravityAcp(FIXTURES / "providers" / "antigravity")
+        cls.paths = source.find()
+        cls.transcripts = [source.read(path) for path in cls.paths]
         cls.events = [event for transcript in cls.transcripts for event in transcript.events()]
 
     def test_matches_the_expected_events(self):
         written = "".join(to_json(event) + "\n" for event in self.events)
         self.assertEqual(written.encode(), (FIXTURES / "expected.jsonl").read_bytes())
+
+    def test_the_events_command_matches_them_too(self):
+        """It only gets the names of the files, so it has to find out that they are T3 Code's."""
+        expected = (FIXTURES / "expected.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(len(self.paths), 3)
+        for runs in ([self.paths], [[path] for path in self.paths]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                for paths in runs:
+                    self.assertEqual(cli.main(["events", "--content", *map(str, paths)]), 0)
+            self.assertEqual(out.getvalue(), expected)
 
     def test_the_model_comes_from_each_step(self):
         self.assertEqual({e.id: e.model for e in self.events if e.type == "model_call"}, {
@@ -149,6 +161,9 @@ class Discovery(Case):
 
     def test_an_inner_folder_is_noticed(self):
         self.assertEqual(inner_folder_hint("antigravity-acp", self.root / "aa" / "antigravity-acp"), self.root)
+        for name in ("brain", "conversations", "presence"):
+            self.assertEqual(inner_folder_hint("antigravity-acp", self.root / "aa" / "antigravity-acp" / name), self.root)
+            self.assertIsNone(inner_folder_hint("antigravity-acp", self.root / "aa" / name))
         self.assertIsNone(inner_folder_hint("antigravity-acp", self.root))
         self.assertIsNone(inner_folder_hint("antigravity", self.root / "aa" / "antigravity-acp"))
 
@@ -207,20 +222,76 @@ class Saving(Case):
         self.assertEqual(Collector(store, open_sources(config)).collect(LATER), (2, []))
         self.assertEqual({row[1] for row in self.saved(store)}, {"cli"})
 
-    def test_older_usage_is_not_new_after_an_upgrade(self):
-        """Versions without this source did not count it, so it starts when it is first read."""
+
+class Upgrade(Case):
+    """From version 2 of the database, which had no roots and no history."""
+
+    INSTALLED, UPGRADED = BASE - 3600 * SECOND, BASE + 900 * SECOND
+
+    def upgrade(self, files=(), config=None):
+        """Install version 2, which had read `files`, and open it with this version at UPGRADED."""
         path = self.temp / "stintd"
-        open_store(path, 5).close()
+        open_store(path, self.INSTALLED).close()
         with closing(sqlite3.connect(path / "state.db")) as db, db:
-            db.execute("DROP TABLE roots")
+            for name in ("turns", "model_calls", "tool_calls", "roots"):
+                db.execute(f"DROP TABLE {name}")
             db.execute("DELETE FROM meta WHERE key IN ('identity', 'roots_ready')")
+            db.executemany("INSERT INTO files VALUES (?, 1, 1, NULL)", [(str(file),) for file in files])
             db.execute("PRAGMA user_version = 2")
-        sources = open_sources()
-        store = open_store(path, 100, sources)
+        sources = open_sources(config)
+        store = open_store(path, self.UPGRADED, sources)
         self.addCleanup(store.close)
-        store.ensure_roots(sources, 100)
-        since = {name: at for name, at in store.db.execute("SELECT source, since_ns FROM roots")}
-        self.assertEqual((since["antigravity"], since["antigravity-app"], since["antigravity-acp"]), (5, 5, 100))
+        store.ensure_roots(sources, self.UPGRADED)
+        return store, Collector(store, sources)
+
+    def roots(self, store):
+        return {(name, path): at for name, path, at in store.db.execute("SELECT source, path, since_ns FROM roots")}
+
+    def test_older_usage_is_not_new(self):
+        """Versions without this source did not count it, so it starts when it is first read."""
+        self.talk(self.instance("aa"), "old")
+        store, collector = self.upgrade()
+        self.assertEqual(collector.collect(self.UPGRADED), (2, []))
+        self.assertEqual(self.saved(store), {("old", "acp", "t3code")})
+        self.assertEqual(store.waiting_spans(), 2)
+        self.assertEqual(store.counters(), [])
+        roots = self.roots(store)
+        self.assertEqual(roots["antigravity-acp", str(self.root)], self.UPGRADED)
+        for source in (self.cli.source, self.app.source):
+            self.assertIn(self.INSTALLED, [at for (_, path), at in roots.items() if path == str(source.root)])
+        # What happens from now on does count.
+        self.talk(self.instance("aa"), "new", 901)
+        self.assertEqual(collector.collect(LATER), (2, []))
+        self.assertEqual([c.value for c in store.counters() if c.name == "stintd.turns"], [1])
+
+    def test_an_instance_that_was_once_added_to_the_cli(self):
+        """Reading one instance before does not make the older usage of the others new."""
+        gone = self.instance("aa").log("gone")
+        self.talk(self.instance("bb"), "old")
+        store, collector = self.upgrade([gone])
+        self.assertEqual(collector.collect(self.UPGRADED), (2, []))
+        self.assertEqual(store.counters(), [])
+        found = {key: at for key, at in self.roots(store).items() if Path(key[1]).is_relative_to(self.root)}
+        self.assertEqual(found, {("antigravity-acp", str(self.root)): self.UPGRADED})
+
+    def test_an_instance_that_is_still_added_to_the_cli(self):
+        """It was read before, so it keeps counting from the installation."""
+        home = self.instance("aa")
+        path = self.talk(home, "main")
+        config = mock.Mock(sources={"antigravity": SourceConfig(directories=("default", str(home.root)))})
+        store, _ = self.upgrade([path], config)
+        found = {key: at for key, at in self.roots(store).items() if Path(key[1]).is_relative_to(self.root)}
+        self.assertEqual(found, {("antigravity", str(home.source.root)): self.INSTALLED,
+                                 ("antigravity-acp", str(self.root)): self.UPGRADED})
+
+    def test_the_source_of_a_saved_file_is_guessed_from_its_path(self):
+        self.assertEqual(_guess_root(self.instance("aa").log("main")), ("antigravity-acp", self.root))
+        self.assertEqual(_guess_root(self.app.log("main")), ("antigravity-app", self.app.source.root))
+        self.assertEqual(_guess_root(self.cli.log("main")), ("antigravity", self.cli.source.root))
+        # The name alone does not show that T3 Code made the folder.
+        other = AgyHome(self.temp / "antigravity-acp")
+        self.assertEqual(_guess_root(other.log("main")), ("antigravity", other.source.root))
+        self.assertEqual(_guess_root(Path("brain/main").joinpath(*LOG)), ("antigravity", Path("brain")))
 
 
 class Running(Case):
