@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from stintd import live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
-from stintd.orchestrator import label, remember
+from stintd.orchestrator import Origin, label, remember
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
 from stintd.sync import STATE, state_dir
 
@@ -146,7 +146,7 @@ def _collect_transcripts(sources, now_ns, wanted=None):
         if getattr(source, "duplicate", False):
             continue
         grouped.setdefault(getattr(source, "id", source.agent), []).append(source)
-    events, sessions = [], 0
+    events, hints, sessions = [], {}, 0
     for group in grouped.values():
         transcripts = []
         owners = []
@@ -174,6 +174,8 @@ def _collect_transcripts(sources, now_ns, wanted=None):
             key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else ""),
         )
         for transcript in ordered:
+            if transcript.orchestrator:
+                hints.setdefault((group[0].agent, transcript.session_id), Origin(transcript.orchestrator))
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)
                 if key not in best or better(event, best[key]):
@@ -191,7 +193,7 @@ def _collect_transcripts(sources, now_ns, wanted=None):
                     chosen = replace(chosen, session_id=event.session_id)
                 if _ready(chosen, now_ns):
                     events.append(chosen)
-    return events, sessions, problems, complete
+    return events, hints, sessions, problems, complete
 
 
 def _changed_sessions(sources, files, now_ns):
@@ -378,13 +380,13 @@ def open_history(sources, now_ns=None, directory=None):
         problems.extend(scan_problems)
         complete = complete and scan_complete
 
-    extra, sessions = [], 0
+    extra, hints, sessions = [], {}, 0
     if parse_all:
-        extra, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
         problems.extend(problems_found)
         complete = complete and collected
     elif wanted:
-        extra, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
         problems.extend(problems_found)
         complete = complete and collected
         if sessions:
@@ -406,6 +408,8 @@ def open_history(sources, now_ns=None, directory=None):
     if extra:
         saved = saved_origins(db) if from_disk and version == SCHEMA_VERSION else {}
         origins = remember(saved, live.origins(sources))
+        if hints:
+            origins = {**hints, **origins}
     # Parsing is finished, so a slow read cannot hold up WAL cleanup.
     db.execute("BEGIN")
     _prepare_views(db, from_disk)

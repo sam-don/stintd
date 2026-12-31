@@ -471,15 +471,19 @@ class Store:
                     (start, left, name, labels),
                 )
 
-    def record(self, files, now_ns, content=DEFAULT_CONTENT, copies=None, project_path=DEFAULT_PROJECT):
+    def record(self, files, now_ns, content=DEFAULT_CONTENT, copies=None, project_path=DEFAULT_PROJECT, hints=None):
         """Save newly finished events. `files` holds (path, stat, events) tuples.
 
         `stat` is (size, time). It must be from before the file was read, so that a later write is
         noticed next time. `copies` maps (agent, type, id) to every path that held that event.
+        `hints` supplies fallback orchestrators used only when no saved origin exists for a session.
         """
         fresh = []
         chosen = {}
         origins = self.origins()
+        if hints:
+            cleaned = {tuple(map(clean_text, key)): origin for key, origin in hints.items()}
+            origins = {**cleaned, **origins}
         paths_for = {key: list(paths) for key, paths in (copies or {}).items()}
         with self._transaction():
             for path, stat, events in files:

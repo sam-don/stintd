@@ -10,6 +10,7 @@ from pathlib import Path
 
 from stintd import live, sender
 from stintd.events import DEFAULT_CONTENT
+from stintd.orchestrator import Origin
 from stintd.otlp import DEFAULT_PROJECT
 from stintd.sources import owner_of
 from stintd.store import SECOND, Store, better, ready_at
@@ -133,6 +134,11 @@ class Collector:
             self.looked = True
             self.store.save_origins(self.origins(self.sources))
         transcripts = [transcript for _, _, transcript, _ in read]
+        hints = {
+            (source.agent, transcript.session_id): Origin(transcript.orchestrator)
+            for transcript in transcripts
+            if transcript.orchestrator
+        }
         best, copies = {}, {}
         # Originals first, so an equal fork copy cannot replace the original.
         ordered = sorted(
@@ -167,7 +173,7 @@ class Collector:
             size += len(file[2])
             if size >= GROUP_EVENTS or number == len(files):
                 new += self.store.record(
-                    group, now_ns, content=self.content, copies=copies, project_path=self.project_path,
+                    group, now_ns, content=self.content, copies=copies, project_path=self.project_path, hints=hints,
                 )
                 group, size = [], 0
                 if number < len(files):

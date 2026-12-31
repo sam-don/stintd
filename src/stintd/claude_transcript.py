@@ -23,8 +23,16 @@ NOT_A_PROMPT = ("<task-notification>", "<local-command-", "<bash-stdout>", "<bas
 ORIGINS = {"human": "human", "peer": "agent"}
 # Checked because it becomes a metric label.
 CLIENT = re.compile(r"[a-z][a-z0-9-]{0,39}")
-# Orchestrators that drive Claude through the Agent SDK write their own name in entrypoint.
-CLIENTS = {"t3-code": "sdk"}
+# Entrypoints that run Claude through the Agent SDK map to client "sdk", and
+# optionally carry an orchestrator hint used when no saved origin exists.
+# Only programs that run Claude through the SDK belong here; a program that
+# runs the plain `claude` CLI (like herdr) writes "cli" and needs no entry.
+SDK_ENTRYPOINTS = {
+    "sdk-cli": None,
+    "sdk-py": None,
+    "sdk-ts": None,
+    "t3-code": "t3code",
+}
 COWORK = "local-agent-mode-sessions"
 FINAL_STOPS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
 
@@ -215,8 +223,12 @@ class _Parser:
             self.cwd = row.get("cwd")
         client = _text(row.get("entrypoint"))
         if client and not self.fixed_client:
-            client = CLIENTS.get(client, client)
-            self.client = client if CLIENT.fullmatch(client) else None
+            if client in SDK_ENTRYPOINTS:
+                self.client = "sdk"
+                if SDK_ENTRYPOINTS[client]:
+                    self.out.orchestrator = SDK_ENTRYPOINTS[client]
+            else:
+                self.client = client if CLIENT.fullmatch(client) else None
         if kind == "user":
             self.user(row, number)
         elif kind == "assistant":

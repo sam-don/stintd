@@ -20,10 +20,12 @@ An implementation is correct when it turns `tests/fixtures/claude` into
   stay. When both copies are read together, the finished event wins.
 - Cowork and the Antigravity app take `client` from the source, not from the
   folder name.
-- `orchestrator` is not in an agent's files, so a parser leaves it `null`, and so does
-  `stintd events`. It is filled in when the event is saved
-  ([decision 11](decisions/0011-orchestrator-field-and-label.md)). `agent` and `client` stay as
-  the agent's own files give them.
+- `orchestrator` is left `null` by parsers and by `stintd events`, and filled in when the
+  event is saved or read for reports
+  ([decision 11](decisions/0011-orchestrator-field-and-label.md),
+  [decision 12](decisions/0012-claude-sdk-client-and-entrypoint-orchestrator.md)). Claude's
+  `entrypoint: "t3-code"` is kept as a transcript hint for `t3code` when no saved or live
+  origin exists. `agent` and `client` stay as the agent's own files give them.
 - `project` is an absolute path of at most 4,096 characters. Anything else is
   `null`. Cowork's project is always `null`, because its `cwd` may be a sandbox
   path. Claude Code uses `cwd`, and if that path or one of its parents encodes to
@@ -113,9 +115,12 @@ agent does not say.
 - Claude Desktop's Code tab shares Claude Code's folder. `client` tells them apart.
   Cowork sessions have folders of their own. Newer ones run in Anthropic's cloud and
   leave nothing to read.
-- When an orchestrator drives Claude through the Agent SDK and writes its own name in
-  `entrypoint` (such as `t3-code`), `client` is `sdk`, so it does not repeat
-  `orchestrator`.
+- Claude Agent SDK entrypoints (`sdk-ts`, `sdk-py`, `sdk-cli`) and known orchestrators
+  that drive Claude through the Agent SDK (`t3-code`) all report `client` as `sdk`, so
+  SDK runs share one client series and `client` does not repeat `orchestrator`. When
+  `entrypoint` is `t3-code`, the parser also keeps a `t3code` orchestrator hint used when
+  no saved or live origin exists for the session. Events saved before this change keep
+  `t3-code` or `sdk-ts`.
 - OpenCode makes titles with extra model calls. It adds them to the session's total only,
   so they are missing here.
 - When a model has no known price, OpenCode's own figure is used if it has one.

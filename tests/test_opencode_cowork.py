@@ -8,10 +8,11 @@ from contextlib import closing
 from pathlib import Path
 
 import isolated  # noqa: F401
-from stintd import service, store
+from stintd import history, service, store
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import Tokens
 from stintd.opencode import OpenCode
+from stintd.orchestrator import Origin
 from stintd.otlp import span
 from stintd.settings import Settings
 from stintd.sources import source_for
@@ -330,11 +331,12 @@ class ClaudeDesktop(Case):
         config = self.temp / "claude"
         path = config / "projects" / "demo" / "sdk.jsonl"
         path.parent.mkdir(parents=True)
-        entrypoints = ("t3-code", "cli", "sdk-ts", "other-tool", "Bad Name!", None)
+        # None after "t3-code" carries over "sdk"; "T3-Code" is case-sensitive and invalid.
+        entrypoints = ("t3-code", None, "sdk-ts", "sdk-py", "sdk-cli", "cli", "other-tool", "T3-Code", "Bad Name!", None)
         rows = []
         for i, entrypoint in enumerate(entrypoints):
             extra = {"entrypoint": entrypoint} if entrypoint else {}
-            when = f"2026-12-20T11:00:{i * 10:02}Z"
+            when = f"2026-12-20T11:{i:02}:00Z"
             rows += [
                 {"type": "user", "timestamp": when, "promptId": f"p{i}", "turnOrigin": "human",
                  "message": {"content": "hi"}, **extra},
@@ -343,12 +345,32 @@ class ClaudeDesktop(Case):
                     "usage": {"output_tokens": 1}}},
             ]
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        out = Claude(config).read(path)
-        expected = ["sdk", "cli", "sdk-ts", "other-tool", None, None]
+        source = Claude(config)
+        out = source.read(path)
+        expected = ["sdk", "sdk", "sdk", "sdk", "sdk", "cli", "other-tool", None, None, None]
         self.assertEqual([c.client for c in out.model_calls], expected)
         self.assertEqual([t.client for t in out.turns], expected)
+        self.assertEqual(out.orchestrator, "t3code")
         self.assertEqual(store.counts(out.model_calls[0])[0][1]["client"], "sdk")
-        # Cowork's path-fixed client is never overridden by entrypoint.
+        # Plain SDK entrypoints map to "sdk" without setting an orchestrator hint.
+        plain_path = config / "projects" / "demo" / "plain-sdk.jsonl"
+        plain_rows = [
+            {"type": "user", "timestamp": "2026-12-20T12:00:00Z", "promptId": "p0", "turnOrigin": "human",
+             "entrypoint": "sdk-ts", "message": {"content": "hi"}},
+            {"type": "assistant", "timestamp": "2026-12-20T12:00:01Z", "entrypoint": "sdk-ts",
+             "message": {"id": "m0", "model": "claude-opus-5-6", "stop_reason": "end_turn",
+                         "usage": {"output_tokens": 1}}},
+        ]
+        plain_path.write_text("".join(json.dumps(r) + "\n" for r in plain_rows))
+        plain = source.read(plain_path)
+        self.assertEqual(([t.client for t in plain.turns], [c.client for c in plain.model_calls], plain.orchestrator),
+                         (["sdk"], ["sdk"], None))
+        # Following the same lines incrementally produces the same client and orchestrator hint.
+        followed = source.follow(path).update()
+        self.assertEqual([c.client for c in followed.model_calls], expected)
+        self.assertEqual([t.client for t in followed.turns], expected)
+        self.assertEqual(followed.orchestrator, "t3code")
+        # Cowork's path-fixed client is never overridden by entrypoint, and keeps no orchestrator hint.
         cowork = Cowork(self.temp / "Claude" / "local-agent-mode-sessions")
         cowork_path = cowork.root / "account" / "org" / "local_1" / ".claude" / "projects" / "demo" / "sdk.jsonl"
         cowork_path.parent.mkdir(parents=True)
@@ -356,6 +378,50 @@ class ClaudeDesktop(Case):
         cowork_out = cowork.read(cowork_path)
         self.assertEqual({c.client for c in cowork_out.model_calls}, {"cowork"})
         self.assertEqual({t.client for t in cowork_out.turns}, {"cowork"})
+        self.assertIsNone(cowork_out.orchestrator)
+
+    def test_t3_entrypoint_hint_and_saved_origin_precedence(self):
+        config = self.temp / "claude"
+        path = config / "projects" / "demo" / "t3-session.jsonl"
+        path.parent.mkdir(parents=True)
+        rows = [
+            {"type": "user", "timestamp": "2026-12-20T11:00:00Z", "promptId": "p1", "turnOrigin": "human",
+             "entrypoint": "t3-code", "message": {"content": "hi"}},
+            {"type": "assistant", "timestamp": "2026-12-20T11:00:01Z", "entrypoint": "t3-code",
+             "message": {"id": "m1", "model": "claude-opus-5-6", "stop_reason": "end_turn",
+                         "usage": {"output_tokens": 1}}},
+        ]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        source = Claude(config)
+        now = BASE + 365 * 86_400 * SECOND
+        # With no saved or live origin, the transcript hint supplies orchestrator="t3code".
+        saved = Store(self.temp / "hint.db", "h", 0)
+        self.addCleanup(saved.close)
+        Collector(saved, [source], origins=lambda _: {}).collect(now)
+        self.assertEqual(saved.db.execute("SELECT client, orchestrator FROM turns").fetchall(), [("sdk", "t3code")])
+        self.assertEqual(saved.db.execute("SELECT client, orchestrator FROM model_calls").fetchall(), [("sdk", "t3code")])
+        self.assertTrue(all(c.labels["client"] == "sdk" and c.labels["orchestrator"] == "t3code" for c in saved.counters()))
+        # Replaying from history with no saved database also uses the hint.
+        with history.open_history([source], now_ns=now, directory=self.temp / "empty-state") as report:
+            row, = history.session_rows(report, history.parse_range())
+            self.assertEqual((row["client"], row["orchestrator"]), ("sdk", "t3code"))
+        # When a saved origin exists for the session, it wins over the transcript hint.
+        override_dir = self.temp / "override"
+        override = Store(override_dir / "state.db", "h", 0)
+        self.addCleanup(override.close)
+        override.save_origins({("claude", "t3-session"): Origin("herdr")})
+        Collector(override, [source], origins=lambda _: {}).collect(now)
+        self.assertEqual(override.db.execute("SELECT client, orchestrator FROM turns").fetchall(), [("sdk", "herdr")])
+        self.assertEqual(override.db.execute("SELECT client, orchestrator FROM model_calls").fetchall(), [("sdk", "herdr")])
+        self.assertTrue(all(c.labels["client"] == "sdk" and c.labels["orchestrator"] == "herdr" for c in override.counters()))
+        # History replay against a database with a saved origin also lets the saved origin win.
+        replay_dir = self.temp / "replay-override"
+        replay_store = Store(replay_dir / "state.db", "h", 0)
+        self.addCleanup(replay_store.close)
+        replay_store.save_origins({("claude", "t3-session"): Origin("herdr")})
+        with history.open_history([source], now_ns=now, directory=replay_dir) as report:
+            row, = history.session_rows(report, history.parse_range())
+            self.assertEqual((row["client"], row["orchestrator"]), ("sdk", "herdr"))
 
 
 if __name__ == "__main__":
