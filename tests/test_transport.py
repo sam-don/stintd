@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, doctor, mask, sender, store
 from stintd.settings import Backend, Settings, basic
 from test_sync import AFTER, SyncCase

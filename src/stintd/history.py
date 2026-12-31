@@ -15,17 +15,18 @@ from urllib.parse import quote
 
 from stintd import live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
-from stintd.store import SCHEMA_VERSION, better, ready_at
+from stintd.orchestrator import label, remember
+from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
 from stintd.sync import STATE, state_dir
 
 SECOND = 1_000_000_000
 MILLISECOND = 1_000_000
 BY_FIELDS = ("agent", "model", "project", "day")
-TURN_COLUMNS = "agent, id, session_id, client, project, origin, outcome, start_ns, end_ns"
+TURN_COLUMNS = "agent, id, session_id, client, project, origin, outcome, start_ns, end_ns, orchestrator"
 CALL_COLUMNS = (
     "agent, id, session_id, turn_id, client, project, model, provider, subagent_id, "
     "start_ns, end_ns, calls, error, input, cache_read, cache_write_5m, cache_write_1h, "
-    "output, reasoning, cost_nano_usd"
+    "output, reasoning, cost_nano_usd, orchestrator"
 )
 TOOL_COLUMNS = "agent, id, session_id, turn_id, name, start_ns, end_ns, error"
 
@@ -232,10 +233,10 @@ def _insert_events(db, events):
         project = clean_project(getattr(event, "project", None))
         if event.type == "turn":
             db.execute(
-                f"INSERT OR IGNORE INTO extra_turns ({TURN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT OR IGNORE INTO extra_turns ({TURN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
                  clean_text(event.client), project, clean_text(event.origin), clean_text(event.outcome),
-                 event.start_ns, event.end_ns),
+                 event.start_ns, event.end_ns, event.orchestrator),
             )
         elif event.type == "model_call":
             tokens = event.tokens
@@ -245,11 +246,12 @@ def _insert_events(db, events):
             )
             db.execute(
                 f"INSERT OR IGNORE INTO extra_calls ({CALL_COLUMNS}) VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
                  clean_text(event.turn_id), clean_text(event.client), project,
                  clean_text(event.model), clean_text(event.provider), clean_text(event.subagent_id),
-                 event.start_ns, event.end_ns, event.calls, int(event.error), *buckets, event.cost_nano_usd),
+                 event.start_ns, event.end_ns, event.calls, int(event.error), *buckets, event.cost_nano_usd,
+                 event.orchestrator),
             )
         elif event.type == "tool_call" and event.end_ns is not None:
             db.execute(
@@ -264,7 +266,7 @@ def _prepare_views(db, from_disk):
     db.execute("""
         CREATE TEMP TABLE extra_turns (
             agent TEXT, id TEXT, session_id TEXT, client TEXT, project TEXT,
-            origin TEXT, outcome TEXT, start_ns INTEGER, end_ns INTEGER,
+            origin TEXT, outcome TEXT, start_ns INTEGER, end_ns INTEGER, orchestrator TEXT,
             PRIMARY KEY (agent, id)
         )
     """)
@@ -273,7 +275,7 @@ def _prepare_views(db, from_disk):
             agent TEXT, id TEXT, session_id TEXT, turn_id TEXT, client TEXT, project TEXT,
             model TEXT, provider TEXT, subagent_id TEXT, start_ns INTEGER, end_ns INTEGER,
             calls INTEGER, error INTEGER, input INTEGER, cache_read INTEGER, cache_write_5m INTEGER,
-            cache_write_1h INTEGER, output INTEGER, reasoning INTEGER, cost_nano_usd INTEGER,
+            cache_write_1h INTEGER, output INTEGER, reasoning INTEGER, cost_nano_usd INTEGER, orchestrator TEXT,
             PRIMARY KEY (agent, id)
         )
     """)
@@ -285,16 +287,22 @@ def _prepare_views(db, from_disk):
         )
     """)
     if from_disk:
-        db.execute("""
+        # The database is not upgraded here, and version 3 has no orchestrator.
+        old = db.execute("PRAGMA user_version").fetchone()[0] < 4
+
+        def orchestrator(columns):
+            return columns.replace(", orchestrator", ", NULL AS orchestrator") if old else columns
+
+        db.execute(f"""
             CREATE TEMP VIEW turns AS
-            SELECT * FROM main.turns
+            SELECT {orchestrator(TURN_COLUMNS)} FROM main.turns
             UNION ALL
             SELECT * FROM extra_turns e
             WHERE NOT EXISTS (SELECT 1 FROM main.turns t WHERE t.agent = e.agent AND t.id = e.id)
         """)
-        db.execute("""
+        db.execute(f"""
             CREATE TEMP VIEW model_calls AS
-            SELECT * FROM main.model_calls
+            SELECT {orchestrator(CALL_COLUMNS)} FROM main.model_calls
             UNION ALL
             SELECT * FROM extra_calls e
             WHERE NOT EXISTS (SELECT 1 FROM main.model_calls t WHERE t.agent = e.agent AND t.id = e.id)
@@ -350,7 +358,7 @@ def open_history(sources, now_ns=None, directory=None):
         if version > SCHEMA_VERSION:
             disk.close()
             raise ReportError("written by a different version of stintd")
-        if version == SCHEMA_VERSION:
+        if version in (3, SCHEMA_VERSION):
             names = _tables(disk)
             has_history = {"turns", "model_calls", "tool_calls"} <= names
             if has_history:
@@ -394,10 +402,14 @@ def open_history(sources, now_ns=None, directory=None):
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
 
+    origins = {}
+    if extra:
+        saved = saved_origins(db) if from_disk and version == SCHEMA_VERSION else {}
+        origins = remember(saved, live.origins(sources))
     # Parsing is finished, so a slow read cannot hold up WAL cleanup.
     db.execute("BEGIN")
     _prepare_views(db, from_disk)
-    _insert_events(db, extra)
+    _insert_events(db, [label(event, origins) for event in extra])
     notes.extend(problems)
     return History(db, notes, complete)
 
@@ -613,12 +625,12 @@ def _session_ids(history, span, agent=None, project=None):
         [*agent_args, *agent_args, *agent_args, *having_args],
     ))
     meta_union = " UNION ALL ".join(
-        f"SELECT agent, session_id, project, client, end_ns, start_ns, id FROM {table}{agent_clause}"
+        f"SELECT agent, session_id, project, client, orchestrator, end_ns, start_ns, id FROM {table}{agent_clause}"
         for table in ("turns", "model_calls")
     )
-    projects, latest, clients = {}, {}, {}
+    projects, latest, clients, orchestrators = {}, {}, {}, {}
     for row in history.db.execute(
-        f"SELECT agent, session_id, project, client, end_ns, start_ns, id FROM ({meta_union}) "
+        f"SELECT agent, session_id, project, client, orchestrator, end_ns, start_ns, id FROM ({meta_union}) "
         "ORDER BY agent, session_id, end_ns, start_ns, id",
         [*agent_args, *agent_args],
     ):
@@ -630,13 +642,16 @@ def _session_ids(history, span, agent=None, project=None):
             latest[key] = row["project"]
         if row["client"] and key not in clients:
             clients[key] = row["client"]
+        if row["orchestrator"]:
+            orchestrators[key] = row["orchestrator"]
     chosen = []
     for row in last_rows:
         key = (row["agent"], row["session_id"])
         paths = projects.get(key) or [None]
         if project and not any(project_matches(path, project) for path in paths):
             continue
-        chosen.append((key, row["last_ns"], latest.get(key), [path for path in paths if path], clients.get(key)))
+        chosen.append((key, row["last_ns"], latest.get(key), [path for path in paths if path], clients.get(key),
+                       orchestrators.get(key)))
     chosen.sort(key=lambda item: (-item[1], item[0][0], item[0][1]))
     return chosen
 
@@ -659,7 +674,7 @@ def session_rows(history, span, agent=None, project=None, limit=20):
     if limit:
         found = found[:limit]
     rows = []
-    for (agent_name, session_id), last_ns, primary, paths, client in found:
+    for (agent_name, session_id), last_ns, primary, paths, client, orchestrator in found:
         turns, calls, tools = _session_usage(history, agent_name, session_id)
         bucket = _empty_usage()
         starts = [row["start_ns"] for row in (*turns, *calls) if _known_ns(row["start_ns"])]
@@ -675,7 +690,7 @@ def session_rows(history, span, agent=None, project=None, limit=20):
         _finish_usage(bucket)
         last_ms = _end_ms(max(ends) if ends else last_ns)
         rows.append({
-            "agent": agent_name, "session_id": session_id, "client": client,
+            "agent": agent_name, "session_id": session_id, "client": client, "orchestrator": orchestrator,
             "project": primary,
             "projects": paths,
             "start_ms": min(starts) // MILLISECOND if starts else None,
@@ -805,7 +820,7 @@ def show_session(history, agent, session_id):
         packed.append(pack(item, None))
     if orphan_none["calls"] or orphan_none["tools"]:
         packed.append(pack(orphan_none, None))
-    projects, latest, client = [], None, None
+    projects, latest, client, orchestrator = [], None, None, None
     rows = sorted(
         (*turns, *calls),
         key=lambda row: (row["end_ns"] or 0, row["start_ns"] or 0, row["id"] or ""),
@@ -816,10 +831,12 @@ def show_session(history, agent, session_id):
                 projects.append(row["project"])
             latest = row["project"]
         client = client or row["client"]
+        # A session can move, so this is where it ran last.
+        orchestrator = row["orchestrator"] or orchestrator
     starts = [row["start_ns"] for row in (*turns, *calls) if _known_ns(row["start_ns"])]
     ends = [row["end_ns"] for row in (*turns, *calls, *tools) if _known_ns(row["end_ns"])]
     session = {
-        "agent": agent, "session_id": session_id, "client": client,
+        "agent": agent, "session_id": session_id, "client": client, "orchestrator": orchestrator,
         "project": latest, "projects": projects,
         "start_ms": min(starts) // MILLISECOND if starts else None,
         "end_ms": max(ends) // MILLISECOND if ends else None,

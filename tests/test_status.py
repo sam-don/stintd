@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli
 from stintd.claude_state import classify, read_sessions
 from stintd.session import Session
@@ -113,7 +114,7 @@ class Output(unittest.TestCase):
     def test_json(self):
         with tempfile.TemporaryDirectory() as empty, mock.patch.dict(
             os.environ, dict.fromkeys(("CLAUDE_CONFIG_DIR", "HOME", "GROK_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-                                       "XDG_CONFIG_HOME"), empty)
+                                       "XDG_CONFIG_HOME", "T3CODE_HOME"), empty)
         ):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):

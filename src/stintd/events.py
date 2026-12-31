@@ -11,6 +11,8 @@ ORIGINS = ("human", "agent", "system", "unknown")
 OUTCOMES = ("completed", "error", "interrupted")
 CONTENT_MODES = ("metadata_only", "no_tool_content", "full")
 DEFAULT_CONTENT = "metadata_only"
+# Programs that run agents for the user.
+ORCHESTRATORS = ("herdr", "t3code")
 MAX_PROJECT = 4096
 
 
@@ -90,6 +92,8 @@ class Turn:
     outcome: str | None = None
     # The program it ran in, such as cli or claude-desktop, when the agent says.
     client: str | None = None
+    # What ran the agent, one of ORCHESTRATORS. Filled in when the event is saved.
+    orchestrator: str | None = None
     # The full local folder, or None when the agent does not record one.
     project: str | None = None
     title: str | None = field(default=None, metadata={"content": True})
@@ -123,6 +127,7 @@ class ModelCall:
     # Who served the model, when the agent can use several.
     provider: str | None = None
     client: str | None = None
+    orchestrator: str | None = None
     project: str | None = None
     output: str | None = field(default=None, metadata={"content": True})
     type: str = "model_call"

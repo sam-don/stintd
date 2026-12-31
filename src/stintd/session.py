@@ -2,9 +2,11 @@
 
 from dataclasses import asdict, dataclass
 
+from stintd.events import ORCHESTRATORS
+
 STATES = ("blocked", "working", "done", "idle", "error", "unknown")
 REASONS = ("permission", "question", "approval", "dialog", "background", "other")
-STATE_SOURCES = ("native", "log", "herdr", "hook", "inferred")
+STATE_SOURCES = ("native", "log", "herdr", "t3code", "hook", "inferred")
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,8 @@ class Session:
     parent_session: str | None = None
     # The program it runs in, such as cli or app, when the agent has several.
     client: str | None = None
+    # What ran the agent, such as herdr or t3code, or None when that is not known.
+    orchestrator: str | None = None
 
     def __post_init__(self):
         if self.state not in STATES:
@@ -29,6 +33,8 @@ class Session:
             raise ValueError(f"unknown reason: {self.reason!r}")
         if self.state_source not in STATE_SOURCES:
             raise ValueError(f"unknown state source: {self.state_source!r}")
+        if self.orchestrator is not None and self.orchestrator not in ORCHESTRATORS:
+            raise ValueError(f"unknown orchestrator: {self.orchestrator!r}")
 
     def to_dict(self):
         return asdict(self)

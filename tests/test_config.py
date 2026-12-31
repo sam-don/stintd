@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, doctor, live, otlp, service
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import ModelCall, Tokens, Turn
@@ -816,10 +817,11 @@ class LiveAndDoctor(SyncCase):
     def test_disabled_source_is_absent_from_live(self):
         write_config(self.state / "stintd", {"sources": {"claude": {"enabled": False}}})
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.state), "HOME": str(self.state / "home"),
-                                          "CLAUDE_CONFIG_DIR": str(self.config)}):
+                                          "CLAUDE_CONFIG_DIR": str(self.config), "T3CODE_HOME": str(self.state / "t3"),
+                                          "XDG_STATE_HOME": str(self.state / "home")}):
             sources = open_sources(Settings(self.state / "stintd").load())
-        self.assertFalse(any(source.id == "claude" for source in sources))
-        self.assertEqual(live.read_all(sources=sources)[0], [])
+            self.assertFalse(any(source.id == "claude" for source in sources))
+            self.assertEqual(live.read_all(sources=sources)[0], [])
 
     def test_doctor_rows(self):
         settings = Settings(self.state / "settings")
@@ -989,6 +991,11 @@ class LiveAndDoctor(SyncCase):
         with mock.patch.dict(os.environ, env, clear=False):
             checks = doctor.examine(None, settings, self.state, False, self.now)
         self.assertFalse(any(c.name == "CLAUDE_CONFIG_DIR" and "disagree" in c.message for c in checks))
+        # T3 Code names its usual folder to every shell in it. Another one matters.
+        for folder, warned in ((self.state / "home" / ".t3", False), (self.state / "t3", True)):
+            with mock.patch.dict(os.environ, env | {"T3CODE_HOME": str(folder)}):
+                checks = doctor.examine(None, settings, self.state, False, self.now)
+            self.assertEqual(any(c.name == "T3CODE_HOME" for c in checks), warned)
 
     def test_watcher_can_remove_a_folder(self):
         watcher = Watcher()

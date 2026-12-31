@@ -20,6 +20,10 @@ An implementation is correct when it turns `tests/fixtures/claude` into
   stay. When both copies are read together, the finished event wins.
 - Cowork and the Antigravity app take `client` from the source, not from the
   folder name.
+- `orchestrator` is not in an agent's files, so a parser leaves it `null`, and so does
+  `stintd events`. It is filled in when the event is saved
+  ([decision 11](decisions/0011-orchestrator-field-and-label.md)). `agent` and `client` stay as
+  the agent's own files give them.
 - `project` is an absolute path of at most 4,096 characters. Anything else is
   `null`. Cowork's project is always `null`, because its `cwd` may be a sandbox
   path. Claude Code uses `cwd`, and if that path or one of its parents encodes to
@@ -39,6 +43,7 @@ One request and everything done in response.
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
 | `client` | The program it ran in, such as `cli`, `claude-desktop`, or `cowork`, or `null` |
+| `orchestrator` | The program that ran the agent, `herdr` or `t3code`, or `null` when that is not known |
 | `project` | The full local folder the turn ran in, or `null` when the agent does not record one |
 | `title` | Session title when the agent records one, *content* |
 | `prompt` | *Content* |
@@ -61,6 +66,7 @@ turns.
 | `subagent_id`, `subagent_name`, `parent_tool_id` | The subagent and the tool call that launched it |
 | `provider` | Who served the model, when the agent can use several, or `null` |
 | `client` | As for a turn |
+| `orchestrator` | As for a turn |
 | `project` | As for a turn. A main-session call takes its turn's project. A subagent's call takes the folder the subagent ran in |
 | `output` | *Content* |
 
@@ -123,4 +129,8 @@ agent does not say.
   numbers.
 - Grok sessions from before version 2, and OpenCode before version 2
   are not read.
+- A session that ran in herdr while stintd was not running has no `orchestrator`. T3 Code keeps
+  a list of its sessions, so those are found later too.
+- A T3 Code session that is opened again in a terminal outside of herdr still counts as
+  `t3code`.
 - Time to first token is not in the transcripts, so it is not reported.

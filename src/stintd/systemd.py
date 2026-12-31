@@ -24,7 +24,17 @@ UMask=0077
 WantedBy=default.target
 """
 # Settings a login shell may have that systemd does not.
-PASSED_ON = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+PASSED_ON = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "T3CODE_HOME")
+
+
+def passed_on(environ=os.environ):
+    """The variables of PASSED_ON that change something."""
+    found = {name: environ[name] for name in PASSED_ON if environ.get(name)}
+    # T3 Code sets this for all it starts, even when it is the usual folder.
+    usual = Path(environ.get("HOME") or Path.home()) / ".t3"
+    if "T3CODE_HOME" in found and Path(found["T3CODE_HOME"].strip() or usual) == usual:
+        del found["T3CODE_HOME"]
+    return found
 
 
 def quote(text):
@@ -57,7 +67,7 @@ def unquote(text):
 
 def unit_text(program, environ=os.environ):
     environment = "".join(
-        f"Environment={quote(f'{name}={environ[name]}')}\n" for name in PASSED_ON if environ.get(name)
+        f"Environment={quote(f'{name}={value}')}\n" for name, value in passed_on(environ).items()
     )
     # In a command, unlike elsewhere, $ also has a meaning.
     return UNIT.format(command=quote(str(program)).replace("$", "$$") + " run", environment=environment)

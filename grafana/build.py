@@ -8,11 +8,17 @@ PROMETHEUS = {"type": "prometheus", "uid": "${metrics}"}
 TEMPO = {"type": "tempo", "uid": "${traces}"}
 # Each agent keeps its color everywhere. These can be told apart with any color vision.
 AGENTS = {"claude": "#338ced", "antigravity": "#e76624", "grok": "#00a888", "opencode": "#d28e05"}
+ORCHESTRATORS = {"herdr": "#9b6dff", "t3code": "#d6479b", "unknown": "#8e8e8e"}
 ONE_COLOR = {"mode": "fixed", "fixedColor": "#338ced"}
-METRIC_FILTER = 'agent=~"$agent", client=~"$client", host=~"$host"'
+# "unknown" chooses ^$, which matches a series without the label. Only with ":pipe" does
+# Grafana leave that as it is.
+METRIC_FILTER = 'agent=~"$agent", client=~"$client", host=~"$host", orchestrator=~"${orchestrator:pipe}"'
 SPAN_FILTER = 'resource.service.name =~ "${agent:pipe}" && resource.host.name =~ "${host:pipe}"'
 # Not every span says which client it came from.
 CLIENT_FILTER = '(span.stintd.client =~ "${client:pipe}" || ("${client:pipe}" = ".*" && span.stintd.client = nil))'
+# A regex never matches a span without the attribute. What is chosen matches "" when it includes those.
+ORCHESTRATOR_FILTER = ('(span.stintd.orchestrator =~ "${orchestrator:pipe}"'
+                       ' || ("" =~ "${orchestrator:pipe}" && span.stintd.orchestrator = nil))')
 DASHBOARDS = {"stintd-overview": "Overview", "stintd-models": "Models and cost", "stintd-tools": "Tools and speed",
               "stintd-session": "Session", "stintd-timeline": "Timeline"}
 # These show one session, and link to each other.
@@ -30,6 +36,11 @@ def grew(metric, window, by="", more=""):
     before = f"last_over_time({series}[{window}] offset {window}) or min_over_time({series}[{window}])"
     amount = f"clamp_min(max_over_time({series}[{window}]) - ({before}), 0)"
     return f"sum by ({by}) ({amount})" if by else f"sum({amount})"
+
+
+def by_orchestrator(expr):
+    """Name the sum of the series that have no orchestrator, which are also all those from before there was one."""
+    return f'label_replace({expr}, "orchestrator", "unknown", "orchestrator", "")'
 
 
 def metric(expr, legend="", ref="A", instant=False, table=False):
@@ -64,8 +75,8 @@ def by_name(name, **properties):
             "properties": [{"id": key.replace("__", "."), "value": value} for key, value in properties.items()]}
 
 
-def agent_colors():
-    return [by_name(agent, color={"mode": "fixed", "fixedColor": color}) for agent, color in AGENTS.items()]
+def fixed_colors(colors):
+    return [by_name(name, color={"mode": "fixed", "fixedColor": color}) for name, color in colors.items()]
 
 
 def bars_over_time(title, at, targets, unit, description="", overrides=()):
@@ -109,7 +120,8 @@ def usage_table(title, at, by, description, **amounts):
     refs = dict(zip("ABCDEFG", amounts.items()))
     columns = {name: (name.capitalize(), None) for name in by.split(", ")}
     columns |= {f"Value #{ref}": (name.replace("_", " "), unit) for ref, (name, (_, _, unit)) in refs.items()}
-    targets = [metric(f"{grew(what, '$__range', by, more)} > 0", ref=ref, instant=True, table=True)
+    name = by_orchestrator if by == "orchestrator" else str
+    targets = [metric(name(f"{grew(what, '$__range', by, more)} > 0"), ref=ref, instant=True, table=True)
                for ref, (_, (what, more, _)) in refs.items()]
     return table(title, at, targets, columns, "API price", description, transformations=[{"id": "merge", "options": {}}])
 
@@ -124,19 +136,23 @@ COST = ("stintd_cost_usd_total", "", "currencyUSD")
 def turns_table(title, at, query, description=""):
     here = "/d/stintd-session?${metrics:queryparam}&${traces:queryparam}&${__url_time_range}"
     columns = {"Start time": ("Started", None), "service.name": ("Agent", None), "stintd.client": ("Client", None),
+               "stintd.orchestrator": ("Orchestrator", None),
                "stintd.session.title": ("Title", None), "Duration": ("Took", "ns"),
                "stintd.turn.outcome": ("Outcome", None), "gen_ai.conversation.id": ("Session", None),
                "traceIdHidden": ("Turn", None)}
     session = {"title": "Open the session", "url": here + '&var-session=${__value.raw}&var-turn=${__data.fields["Turn"]}'}
     turn = {"title": "Open the turn", "url": here + '&var-session=${__data.fields["Session"]}&var-turn=${__value.raw}'}
     query = {"refId": "A", "datasource": TEMPO, "queryType": "traceql", "query": query, "tableType": "spans", "limit": 100, "spss": 1}
-    nil = [{"type": "value", "options": {"nil": {"text": "–"}}}]
+    nil = lambda text: [{"type": "value", "options": {"nil": {"text": text}}}]
+    # Tempo leaves an attribute out, and does not say "nil", when the query has no filter on it.
+    unknown = [*nil("unknown"), {"type": "special", "options": {"match": "null", "result": {"text": "unknown"}}}]
     return table(title, at, [query], columns, "Started", description,
                  [by_name("Session", links=[session]), by_name("Turn", links=[turn], custom__hideFrom__viz=False),
-                  by_name("Client", mappings=nil), by_name("Title", mappings=nil)])
+                  by_name("Client", mappings=nil("–")), by_name("Title", mappings=nil("–")),
+                  by_name("Orchestrator", mappings=unknown)])
 
 
-TURNS = '{ span.gen_ai.operation.name = "invoke_agent" && %s } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.session.title, span.stintd.turn.outcome, span.stintd.client)'
+TURNS = '{ span.gen_ai.operation.name = "invoke_agent" && %s } | select(resource.service.name, span.gen_ai.conversation.id, span.stintd.session.title, span.stintd.turn.outcome, span.stintd.client, span.stintd.orchestrator)'
 
 
 def overview():
@@ -150,12 +166,15 @@ def overview():
         stat("Prompt tokens from cache", (18, 0, 6, 4), f"{cached} / ({prompt} > 0)", "percentunit",
              "The share of prompt tokens that was read from a cache, which is cheaper.", 1),
         bars_over_time("Cost at API prices", (0, 4, 14, 9), [metric(grew("stintd_cost_usd_total", "$__interval", "agent"), "{{agent}}")],
-                       "currencyUSD", overrides=agent_colors()),
+                       "currencyUSD", overrides=fixed_colors(AGENTS)),
         usage_table("By agent", (14, 4, 10, 9), "agent", "The desktop app of Grok Build does not record tokens.", API_price=COST,
                     Turns=("stintd_turns_total", "", "none"), Prompt=tokens("input|cache.*"), Output=tokens("output")),
-        bars_over_time("Turns", (0, 13, 24, 7), [metric(grew("stintd_turns_total", "$__interval", "agent"), "{{agent}}")], "none",
-                       overrides=agent_colors()),
-        turns_table("Latest turns", (0, 20, 24, 12), TURNS % f"{SPAN_FILTER} && {CLIENT_FILTER}", "Click a session or a turn to open it."),
+        bars_over_time("Turns", (0, 13, 14, 7), [metric(grew("stintd_turns_total", "$__interval", "agent"), "{{agent}}")], "none",
+                       overrides=fixed_colors(AGENTS)),
+        usage_table("By orchestrator", (14, 13, 10, 7), "orchestrator",
+                    "The program that ran the agent. Unknown includes agents that ran on their own, and everything from before stintd recorded this.",
+                    API_price=COST, Turns=("stintd_turns_total", "", "none"), Prompt=tokens("input|cache.*"), Output=tokens("output")),
+        turns_table("Latest turns", (0, 20, 24, 12), TURNS % f"{SPAN_FILTER} && {CLIENT_FILTER} && {ORCHESTRATOR_FILTER}", "Click a session or a turn to open it."),
     ]
 
 
@@ -170,6 +189,9 @@ def models():
                     API_price=COST, Turns=("stintd_turns_total", "", "none"), Output=tokens("output")),
         table("Models without a known price", (12, 11, 12, 8), [metric(f"({used} > 0) unless on (agent, model) ({priced})", instant=True, table=True)],
               {"agent": ("Agent", None), "model": ("Model", None), "Value": ("Tokens", "short")}, "Tokens", "These are missing from every cost."),
+        bars_over_time("Cost by orchestrator", (0, 19, 24, 8),
+                       [metric(by_orchestrator(grew("stintd_cost_usd_total", "$__interval", "orchestrator")), "{{orchestrator}}")],
+                       "currencyUSD", "The program that ran the agent, at API prices.", fixed_colors(ORCHESTRATORS)),
     ]
 
 
@@ -221,13 +243,16 @@ def variables(uid):
     if uid in ONE_SESSION:
         names = ("session", "turn") if uid == "stintd-session" else ("session",)
         return found + [{"name": name, "label": name.capitalize(), "type": "textbox", "query": ""} for name in names]
-    # Traces of tools do not say which client they came from.
+    # Traces of tools do not say which client or orchestrator they came from.
     names = ("agent", "host") if uid == "stintd-tools" else ("agent", "client", "host")
+    every = {"multi": True, "includeAll": True, "allValue": ".*", "current": {"text": ["All"], "value": ["$__all"]}}
+    # A list from Prometheus would leave out "unknown", because that is a missing label.
+    choices = ", ".join("unknown : ^$" if name == "unknown" else name for name in ORCHESTRATORS)
+    orchestrator = {"name": "orchestrator", "label": "Orchestrator", "type": "custom", "query": choices, **every}
     return found + [{
         "name": name, "label": name.capitalize(), "type": "query", "datasource": PROMETHEUS, "refresh": 2, "sort": 1,
-        "query": {"query": f"label_values(stintd_turns_total, {name})", "refId": "A"}, "multi": True, "includeAll": True,
-        "allValue": ".*", "current": {"text": ["All"], "value": ["$__all"]},
-    } for name in names]
+        "query": {"query": f"label_values(stintd_turns_total, {name})", "refId": "A"}, **every,
+    } for name in names] + ([orchestrator] if "client" in names else [])
 
 
 def dashboard(uid, panels):

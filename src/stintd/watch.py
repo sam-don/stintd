@@ -235,16 +235,18 @@ def today_lines(today, compact, source=None):
     return [heading, *rows]
 
 
-def session_line(session, now_ms, compact):
+def session_line(session, now_ms, compact, orchestrators=False):
     mark = "!" if known_state(session) == "blocked" else " "
     agent = printable(field(session, "agent") or "unknown") or "unknown"
     client = printable(field(session, "client") or "") or "unknown"
+    orchestrator = printable(field(session, "orchestrator") or "")
     state = state_text(session)
     waited = wait_text(field(session, "since_ms"), now_ms)
     project = project_name(field(session, "cwd"))
     if compact:
-        return f"{mark}{state}  {waited}  {agent}/{client}  {project}"
-    return f"{mark} {agent:<12}  {client:<8}  {state:<22}  {waited:<8}  {project}"
+        return f"{mark}{state}  {waited}  {agent}/{client}{f' in {orchestrator}' if orchestrator else ''}  {project}"
+    where = f"  {orchestrator or '-':<12}" if orchestrators else ""
+    return f"{mark} {agent:<12}  {client:<8}{where}  {state:<22}  {waited:<8}  {project}"
 
 
 def paint(line, blocked, color):
@@ -265,15 +267,16 @@ def render(snapshot, width=80, height=24, compact=False, now_ms=None, source=Non
     problems = problems if isinstance(problems, list) else []
     where = printable(source) if source else ""
     quit_hint = "q" if hint else ""
+    orchestrators = any(field(session, "orchestrator") for session in sessions)
     if compact:
         header = " ".join(part for part in ("stintd", where, quit_hint) if part)
         columns = None
     else:
         title = "stintd watch" + (f"  {where}" if where else "")
         header = f"{title}   q quit" if hint else title
-        columns = "  AGENT         CLIENT    STATE                   FOR       PROJECT"
+        columns = f"  AGENT         CLIENT    {'ORCHESTRATOR  ' if orchestrators else ''}STATE                   FOR       PROJECT"
     ordered = order_sessions(sessions)
-    body = [session_line(session, now_ms, compact) for session in ordered]
+    body = [session_line(session, now_ms, compact, orchestrators) for session in ordered]
     blocked = [known_state(session) == "blocked" for session in ordered]
     notes = [printable(problem) for problem in problems if problem]
     if not body:
