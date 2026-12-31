@@ -22,19 +22,21 @@ import os
 import stat
 from pathlib import Path
 
-from stintd.antigravity import LOG, Antigravity, AntigravityApp
+from stintd.antigravity import LOG, Antigravity, AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude, Cowork
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
 from stintd.opencode import NAME, OpenCode
 from stintd.settings import SOURCE_IDS, SourceConfig
+from stintd.t3code import antigravity_dir
 
 TYPES = {
     "claude": Claude,
     "claude-cowork": Cowork,
     "antigravity": Antigravity,
     "antigravity-app": AntigravityApp,
+    "antigravity-acp": AntigravityAcp,
     "grok": Grok,
     "grok-app": GrokApp,
     "opencode": OpenCode,
@@ -44,6 +46,8 @@ INNER = {
     "claude-cowork": (),
     "antigravity": ("brain", "conversations", "presence"),
     "antigravity-app": ("brain", "conversations", "presence"),
+    # Below <instance>/antigravity-acp.
+    "antigravity-acp": ("brain", "conversations", "presence"),
     "grok": ("agent-host",),
     "grok-app": ("User",),
     "opencode": ("opencode.db",),
@@ -62,6 +66,8 @@ def default_directory(source_id, environ=os.environ):
         return home / ".gemini" / "antigravity-cli"
     if source_id == "antigravity-app":
         return home / ".gemini" / "antigravity"
+    if source_id == "antigravity-acp":
+        return antigravity_dir(environ)
     if source_id == "grok":
         return Path(environ.get("GROK_HOME") or home / ".grok")
     if source_id == "grok-app":
@@ -228,6 +234,8 @@ def source_for(path, sources=None):
             return max(matches, key=lambda item: len(item[0].root.parts))
     if path.parts[-3:] == LOG:
         home = path.parents[4]
+        if home.name == AntigravityAcp.folder and home.parts[-4:-2] == ("providers", "antigravity"):
+            return AntigravityAcp(home.parents[1]), path
         kind = AntigravityApp if home.name == "antigravity" else Antigravity
         if sources:
             wanted = "antigravity-app" if kind is AntigravityApp else "antigravity"
@@ -249,6 +257,10 @@ def source_for(path, sources=None):
 def inner_folder_hint(source_id, path):
     """If the path looks like a folder inside the source, return the parent to use."""
     path = Path(path)
+    if source_id == "antigravity-acp":
+        # <directory>/<instance>/antigravity-acp, or a folder inside that
+        data = path.parent if path.name in INNER[source_id] else path
+        return data.parent.parent if data.name == AntigravityAcp.folder else None
     for name in INNER.get(source_id, ()):
         if path.name == name:
             return path.parent

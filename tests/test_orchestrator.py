@@ -154,9 +154,9 @@ class Case(unittest.TestCase):
     def look(self):
         return Look(self.proc)
 
-    def shown(self, sessions=None, agents=None):
+    def shown(self, sessions=None, sources=None):
         sessions = live.claude_state.read_sessions(self.claude, self.proc) if sessions is None else sessions
-        return [(s.session_id, s.state, s.reason, s.state_source, s.orchestrator) for s in self.look().add_to(sessions, agents)]
+        return [(s.session_id, s.state, s.reason, s.state_source, s.orchestrator) for s in self.look().add_to(sessions, sources)]
 
 
 class T3Code(Case):
@@ -549,7 +549,7 @@ class Herdr(Case):
         self.claude_session(10, "s1", folder=other, environ={"CLAUDE_CONFIG_DIR": str(other)})
         self.terminal(10, 10, "done")
         self.assertEqual(self.shown(), [("s1", "done", None, "herdr", "herdr")])
-        self.assertEqual(self.shown(agents={"grok"}), [])
+        self.assertEqual(self.shown(sources={"grok"}), [])
 
     def test_broken_file(self):
         self.claude_session(10, "s1")
@@ -572,7 +572,7 @@ class Together(Case):
         self.assertEqual(self.shown(), [
             ("native-a", "working", None, "native", "t3code"), ("other", "working", None, "native", None),
             ("native-b", "idle", None, "t3code", "t3code")])
-        self.assertEqual([row[0] for row in self.shown(agents=set())], ["native-a", "other"])
+        self.assertEqual([row[0] for row in self.shown(sources=set())], ["native-a", "other"])
 
     def test_t3_knows_its_questions(self):
         self.t3_server()
@@ -664,9 +664,23 @@ class Together(Case):
             sources=[source for name, source in opened.items() if name not in off])[0]]
         with mock.patch("stintd.live.orchestrator.Look", lambda: Look(self.proc)):
             self.assertEqual(sorted(shown()), ["native-a", "native-b", "native-c", "native-d"])
-            for off, name in (("claude", "a"), ("antigravity", "b"), ("grok", "c"), ("opencode", "d")):
+            for off, name in (("claude", "a"), ("antigravity-acp", "b"), ("grok", "c"), ("opencode", "d")):
                 self.assertEqual(sorted(shown(off)), sorted({"native-a", "native-b", "native-c", "native-d"} - {f"native-{name}"}))
-            self.assertEqual(len(shown("claude-cowork", "antigravity-app", "grok-app")), 4)
+            self.assertEqual(len(shown("claude-cowork", "antigravity", "antigravity-app", "grok-app")), 4)
+
+    def test_the_client_of_antigravity_in_t3_code(self):
+        """It is known from the folder that holds the session, and otherwise not known."""
+        self.t3_server()
+        for name, driver in (("a", "antigravity"), ("b", "antigravity"), ("c", "opencode")):
+            self.t3_thread(name, driver=driver)
+        instances = self.t3 / "providers" / "antigravity"
+        clients = lambda sources=None: {s.session_id: s.client for s in live.read_all(sources=sources)[0]}
+        with mock.patch("stintd.live.orchestrator.Look", lambda: Look(self.proc)):
+            self.assertEqual(clients(), {"native-a": None, "native-b": None, "native-c": None})
+            for name in ("native-a", "native-c"):
+                (instances / "aa" / "antigravity-acp" / "brain" / name).mkdir(parents=True)
+            for sources in (None, open_sources()):
+                self.assertEqual(clients(sources), {"native-a": "acp", "native-b": None, "native-c": None})
 
     def test_nothing_is_forgotten_when_something_cannot_be_read(self):
         self.claude_session(10, "s1")

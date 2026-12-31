@@ -1,8 +1,8 @@
-"""Write the made-up Claude Code transcripts in tests/fixtures/claude.
+"""Write the made-up transcripts in tests/fixtures.
 
     PYTHONPATH=src python3 tests/make_fixtures.py
 
-It also rewrites expected.jsonl, which any other implementation of the parser must
+It also rewrites each expected.jsonl, which any other implementation of the parser must
 reproduce byte for byte. Read the difference before committing it.
 """
 
@@ -10,11 +10,16 @@ import json
 import shutil
 from pathlib import Path
 
+from stintd.antigravity import LOG, AntigravityAcp
 from stintd.claude_transcript import find, read, remove_copies
 from stintd.events import to_json
 from stintd.pricing import use as use_prices
 
 ROOT = Path(__file__).parent / "fixtures" / "claude"
+# The folder that T3 Code keeps its Antigravity instances in.
+ACP = Path(__file__).parent / "fixtures" / "antigravity-acp"
+# The same path as in T3 Code's state, because it shows who made the folder.
+ACP_SOURCE = ACP / "providers" / "antigravity"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
 
 
@@ -178,9 +183,77 @@ cli_session = [
 ]
 
 
+# Antigravity, as its ACP server writes it for T3 Code. The databases beside the transcripts are
+# left out, because their bytes depend on the version of SQLite. So times are whole seconds.
+FIRST, SECOND = "1" * 64, "2" * 64
+
+
+def step(index, kind, when, **extra):
+    return {"step_index": index, "source": "MODEL", "type": kind, "status": "DONE",
+            "created_at": f"2026-01-02T04:{when // 60:02}:{when % 60:02}Z", **extra}
+
+
+def ask(index, when, content):
+    return step(index, "USER_INPUT", when, source="USER_EXPLICIT", content=content)
+
+
+def answer(index, when, new, read, out, tools=(), model="gemini-4-neon-high", **extra):
+    return step(index, "PLANNER_RESPONSE", when, model=model, input_tokens=new, cache_read_tokens=read, output_tokens=out,
+                tool_calls=[{"name": name, "args": {"path": "b.txt"}} for name in tools], **extra)
+
+
+acp_main = [
+    ask(0, 0, "Größe prüfen ✓"),
+    answer(1, 1, 100, 1000, 50, ["run_command", "view_file"], thinking="..."),
+    step(2, "GENERIC", 3, content="12 b.txt", exit_code=0),
+    step(3, "GENERIC", 4, status="ERROR", content="", error="no such file"),
+    # A summary has tokens but no model.
+    step(4, "CHECKPOINT", 6, input_tokens=7, cache_read_tokens=0, output_tokens=3),
+    answer(5, 8, 20, 1100, 10, content="Done."),
+    step(6, "SYSTEM_MESSAGE", 9, source="SYSTEM", content="A reminder"),
+    # The user asks something else before this has a final answer. The model is another one.
+    ask(7, 20, "Compare both files"),
+    answer(8, 21, 30, 1200, 40, ["invoke_subagent"], model="claude-opus-5-5-high"),
+    step(9, "GENERIC", 22, content="launched"),
+    ask(10, 60, "Stop, do this"),
+    answer(11, 61, 5, 1300, 5, ["run_command"], model="made-up-model"),
+    step(12, "GENERIC", 62, status="RUNNING", content=""),
+]
+acp_helper = [
+    step(0, "SYSTEM_MESSAGE", 22, source="SYSTEM", content="left"),
+    answer(1, 23, 50, 0, 8, ["view_file"]),
+    step(2, "GENERIC", 24, content="the same"),
+    answer(3, 26, 9, 50, 4, content="Both are the same."),
+]
+acp_other = [
+    ask(0, 100, "Hello"),
+    answer(1, 101, 11, 0, 2, content="Hi."),
+]
+
+
+def write_acp():
+    shutil.rmtree(ACP, ignore_errors=True)
+    brain = lambda instance: ACP_SOURCE / instance / "antigravity-acp" / "brain"
+    for instance, conversation, rows, tail in (
+        # The last line is still being written.
+        (FIRST, "acp-main", acp_main, '{"step_index":13,"type":"PLAN'), (FIRST, "acp-helper", acp_helper, ""),
+        (SECOND, "acp-other", acp_other, "[]\n"),
+    ):
+        path = brain(instance).joinpath(conversation, *LOG)
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows) + tail, encoding="utf-8")
+    path = brain(FIRST) / "acp-main" / ".system_generated" / "subagents" / "acp-helper.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"spawnStepIndex": 9, "subagentDescriptor": {"typeName": "research"}}) + "\n")
+    source = AntigravityAcp(ACP_SOURCE)
+    events = [e for path in source.find() for e in source.read(path).events()]
+    (ACP / "expected.jsonl").write_text("".join(to_json(e) + "\n" for e in events), encoding="utf-8")
+
+
 def main_():
     # Never read a developer's prices.json.
     use_prices(None)
+    write_acp()
     project = ROOT / "projects" / "demo"
     shutil.rmtree(ROOT, ignore_errors=True)
     # The last line is still being written.

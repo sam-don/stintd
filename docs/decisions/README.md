@@ -16,3 +16,4 @@ old one. Add a new one that replaces it.
 11. [Record the orchestrator separately from agent and client](0011-orchestrator-field-and-label.md)
 12. [Report Claude Agent SDK runs as sdk and use a T3 Code entrypoint as an orchestrator sign](0012-claude-sdk-client-and-entrypoint-orchestrator.md)
 13. [Seen running in neither covers only what had started](0013-neither-covers-what-had-started.md)
+14. [Read Antigravity in T3 Code's folders, and take the orchestrator from them](0014-t3-code-antigravity-folders.md)

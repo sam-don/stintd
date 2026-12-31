@@ -4,8 +4,8 @@ This is the contract between a source and everything after it, and between the
 Python and [Blood](blood-experiment.md) versions of a parser. `stintd events FILE...`
 prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
-An implementation is correct when it turns `tests/fixtures/claude` into
-`expected.jsonl`, byte for byte.
+An implementation is correct when it turns `tests/fixtures/claude` and
+`tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte.
 
 ## Shared rules
 
@@ -18,15 +18,17 @@ An implementation is correct when it turns `tests/fixtures/claude` into
   another profile.
 - If a stale unfinished copy is read in an earlier pass, its incomplete numbers
   stay. When both copies are read together, the finished event wins.
-- Cowork and the Antigravity app take `client` from the source, not from the
-  folder name.
+- Cowork and Antigravity's app and ACP server take `client` from the source, not from
+  the folder name.
 - `orchestrator` is left `null` by parsers and by `stintd events`, and filled in when the
   event is saved or read for reports
   ([decision 11](decisions/0011-orchestrator-field-and-label.md),
-  [decision 12](decisions/0012-claude-sdk-client-and-entrypoint-orchestrator.md)). Claude's
+  [decision 12](decisions/0012-claude-sdk-client-and-entrypoint-orchestrator.md),
+  [decision 14](decisions/0014-t3-code-antigravity-folders.md)). Claude's
   `entrypoint: "t3-code"` is kept as a per-event hint for `t3code` covering only the turns and
   calls written under that entrypoint; it is used only when the session has no saved or live
-  origin and live detection did not report it as seen running in neither orchestrator. `agent`
+  origin and live detection did not report it as seen running in neither orchestrator. Every
+  turn and call in T3 Code's Antigravity folders has the same hint, used in the same way. `agent`
   and `client` stay as the agent's own files give them.
 - `project` is an absolute path of at most 4,096 characters. Anything else is
   `null`. Cowork's project is always `null`, because its `cwd` may be a sandbox
@@ -46,7 +48,7 @@ One request and everything done in response.
 | `origin` | `human`, `agent`, `system`, or `unknown` |
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
-| `client` | The program it ran in, such as `cli`, `claude-desktop`, `cowork`, or `sdk`, or `null` |
+| `client` | The program it ran in, such as `cli`, `claude-desktop`, `cowork`, `sdk`, or `acp`, or `null` |
 | `orchestrator` | The program that ran the agent, `herdr` or `t3code`, or `null` when that is not known |
 | `project` | The full local folder the turn ran in, or `null` when the agent does not record one |
 | `title` | Session title when the agent records one, *content* |
@@ -90,7 +92,7 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code and Desktop | Antigravity CLI and app | Grok Build CLI 2 | Grok Build app | OpenCode 2 |
+| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | OpenCode 2 |
 |---|---|---|---|---|---|
 | Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its database |
 | Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | Each one |
@@ -113,7 +115,9 @@ agent does not say.
 
 - The Grok Build app, once called Cursor, has a place for token counts but leaves them at
   zero. So `tokens` is `null`, its turns have no cost, and `stintd usage` leaves them out.
-- `client` is `cli` or `app` for Antigravity and Grok.
+- `client` is `cli` or `app` for Antigravity and Grok, and `acp` for Antigravity's ACP server.
+  That is how T3 Code runs Antigravity, with data folders of its own:
+  `~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp`, or below `$T3CODE_HOME`.
 - Claude Desktop's Code tab shares Claude Code's folder. `client` tells them apart.
   Cowork sessions have folders of their own. Newer ones run in Anthropic's cloud and
   leave nothing to read.

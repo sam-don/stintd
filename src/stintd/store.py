@@ -192,6 +192,9 @@ def _guess_root(path):
         return source, root
     if "brain" in parts:
         index = max(i for i, part in enumerate(parts) if part == "brain")
+        # <T3 state>/providers/antigravity/<instance>/antigravity-acp/brain
+        if parts[max(0, index - 4) : index - 2] == ("providers", "antigravity") and parts[index - 1] == "antigravity-acp":
+            return "antigravity-acp", Path(*parts[: index - 2])
         root = Path(*parts[: index + 1])
         source = "antigravity-app" if "antigravity" in parts and "antigravity-cli" not in parts else "antigravity"
         return source, root
@@ -301,7 +304,9 @@ class Store:
         installed = self.db.execute("SELECT value FROM meta WHERE key = 'installed_ns'").fetchone()[0]
         known = {(source, path) for source, path in self.db.execute("SELECT source, path FROM roots")}
         files = [Path(path) for (path,) in self.db.execute("SELECT path FROM files")]
-        defaults = default_sources()
+        # Those versions could not read antigravity-acp, only one of its instances that the user had
+        # added to antigravity. So its older usage must not count as today's.
+        defaults = [source for source in default_sources() if source.id != "antigravity-acp"]
         default_roots = {str(source.root) for source in defaults}
         customs = [
             source for source in self.sources
@@ -309,6 +314,8 @@ class Store:
         ]
 
         def remember(source, root):
+            if source == "antigravity-acp":
+                return
             key = (source, str(root))
             if key not in known:
                 self.db.execute("INSERT INTO roots VALUES (?, ?, ?)", (*key, installed))

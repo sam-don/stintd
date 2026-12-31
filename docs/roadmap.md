@@ -23,6 +23,7 @@ Each step is useful by itself.
   - [x] The Antigravity and Grok Build desktop apps
   - [x] Their live state in `stintd status`
   - [x] T3 Code and herdr
+  - [x] Antigravity's ACP server, as T3 Code runs it
 - [x] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.
   - [x] Dashboards

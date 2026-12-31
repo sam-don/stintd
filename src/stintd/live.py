@@ -11,12 +11,13 @@ import sqlite3
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from stintd import claude_state, grok_app, orchestrator
+from stintd import claude_state, grok_app, orchestrator, t3code
 from stintd.sources import is_dir
-from stintd.antigravity import Antigravity, AntigravityApp
+from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
 from stintd.processes import PROC, command, started_ms
@@ -368,7 +369,7 @@ def folders(sources=None):
 
 
 # The sources whose sessions herdr and T3 Code can run.
-RUN_BY_OTHERS = ("claude", "antigravity", "grok", "opencode")
+RUN_BY_OTHERS = ("claude", "antigravity", "antigravity-acp", "grok", "opencode")
 
 
 def origins(sources, look=None):
@@ -376,6 +377,7 @@ def origins(sources, look=None):
     sessions = []
     for source in sources:
         # In the others, one process runs every session, so it says nothing about each.
+        # Antigravity's ACP server is one of them.
         if getattr(source, "id", None) in ("claude", "antigravity", "grok"):
             try:
                 sessions += _live_one(source)
@@ -383,6 +385,19 @@ def origins(sources, look=None):
                 # The live view reports this.
                 pass
     return (look or orchestrator.Look()).origins(sessions)
+
+
+def _name_acp(sessions, sources):
+    """Fill in the client of the sessions that are in a folder of Antigravity's ACP server.
+
+    Only T3 Code's database lists them, and it does not name the program.
+    """
+    folders = [AntigravityAcp()] if sources is None else [s for s in sources if getattr(s, "id", None) == AntigravityAcp.id]
+    return [
+        replace(s, client=AntigravityAcp.client)
+        if s.agent == AntigravityAcp.agent and s.client is None and s.orchestrator == t3code.NAME
+        and any(folder.holds(s.session_id) for folder in folders) else s
+        for s in sessions]
 
 
 def read_all(readers=None, sources=None, look=None):
@@ -415,9 +430,9 @@ def read_all(readers=None, sources=None, look=None):
     if readers is None or look:
         look = look or orchestrator.Look()
         # Someone who left out an agent's usual folder does not want the sessions in it.
-        # The apps share an agent with a command line, but herdr and T3 Code run only the latter.
-        agents = None if sources is None else {
-            s.agent for s in sources if getattr(s, "configured", None) == "default" and s.id in RUN_BY_OTHERS}
-        unique = look.add_to(unique, agents)
+        # The apps share an agent with a command line, but herdr and T3 Code do not run them.
+        shown = None if sources is None else {
+            s.id for s in sources if getattr(s, "configured", None) == "default" and s.id in RUN_BY_OTHERS}
+        unique = _name_acp(look.add_to(unique, shown), sources)
         problems += look.problems
     return unique, problems

@@ -4,7 +4,8 @@ Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
 > **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenCode 2, and the
-> CLI and desktop app of both Antigravity and Grok Build. The Grok CLI must be version 2:
+> CLI and desktop app of both Antigravity and Grok Build. It also reads Antigravity
+> sessions that T3 Code runs. The Grok CLI must be version 2:
 > xAI's public installer still gives version 1, which stintd cannot read. stintd
 > reads sessions on Linux and sends them to Tempo and Prometheus, with [dashboards](https://github.com/sam-don/stintd/tree/main/grafana) for Grafana. The apps
 > described below are planned.
@@ -193,7 +194,7 @@ on. Prometheus needs `--web.enable-otlp-receiver`.
 ## Choose what to read
 
 Each agent has a source id, such as `claude` or `grok`. By default stintd reads the usual
-folder, which `CLAUDE_CONFIG_DIR`, `GROK_HOME`, and the XDG variables can move. To also
+folder, which `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `T3CODE_HOME`, and the XDG variables can move. To also
 read another profile:
 
 ```bash
