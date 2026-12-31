@@ -23,8 +23,6 @@ class Origin:
     orchestrator: str | None
     # 0 when it is not known since when.
     since_ns: int = 0
-    # False when this comes from a record of the past, not from a running session.
-    running: bool = True
 
 
 def folders():
@@ -44,9 +42,8 @@ class Look:
     def __init__(self, proc=PROC, t3_dir=None, herdr_dir=None):
         self.proc = proc
         self.problems = []
-        self.ran = self._try("T3 Code", lambda: t3code.session_ids(t3_dir), None)
         self.server = self._try("T3 Code", lambda: t3code.server(t3_dir, proc), None)
-        self.open = self._try("T3 Code", lambda: t3code.sessions(t3_dir, proc, self.server) if self.server else [], [])
+        self.ran, self.open = self._try("T3 Code", lambda: t3code.read(t3_dir, self.server), (None, []))
         self.parent_of = self._try("processes", lambda: parents(proc), {})
         self.herdr = self._try("herdr", lambda: herdr.Herdr(herdr_dir, proc, self.parent_of), None)
 
@@ -61,16 +58,21 @@ class Look:
 
     def _started_by(self, pid):
         """The nearest program that started a process, "" for neither, or None when it is not known."""
+        about = environment(pid, self.proc)
+        thread = (about or {}).get(t3code.VARIABLE)
         for parent in above(pid, self.parent_of):
             if self.server and parent in self.server.pids:
                 return t3code.NAME
             if self.herdr and parent in self.herdr.pids:
-                return herdr.NAME
-        about = environment(pid, self.proc)
+                # T3 Code can run in this terminal without a server that is known here. If the
+                # terminal has the same variable, herdr itself was started from T3 Code.
+                terminal = environment(parent, self.proc) if thread else None
+                between = terminal is not None and terminal.get(t3code.VARIABLE) != thread
+                return t3code.NAME if between else herdr.NAME
         if about is None:
             return None
         # First, because T3 Code passes on what it got from herdr when it runs there itself.
-        if about.get(t3code.VARIABLE):
+        if thread:
             return t3code.NAME
         if any(about.get(name) for name in herdr.VARIABLES):
             return herdr.NAME
@@ -123,8 +125,7 @@ class Look:
 
     def origins(self, sessions):
         """{(agent, session id): Origin} for running sessions and those T3 Code remembers."""
-        now_open = {(s.agent, s.session_id) for s in self.open}
-        found = {key: Origin(t3code.NAME, running=key in now_open) for key in self.ran or ()}
+        found = {key: Origin(t3code.NAME, began * MILLISECOND) for key, began in (self.ran or {}).items()}
         in_terminals = [session for session, _ in self._in_terminals(sessions)]
         for session in [*sessions, *in_terminals]:
             if not _own_process(session):
@@ -142,9 +143,9 @@ class Look:
             if not since:
                 # It ended just now.
                 continue
-            if old and old.orchestrator == name and old.since_ns:
-                # A command that the agent runs can hold the same files open, and starts later.
-                since = min(since, old.since_ns)
+            if old and old.orchestrator == name:
+                # Open twice in herdr: the first counts. In T3 Code: the last thing that happened.
+                since = (min if name == herdr.NAME else max)(since, old.since_ns)
             found[key] = Origin(name, since)
         return found
 
@@ -178,11 +179,14 @@ def remember(known, found):
             joined.pop(key, None)
         elif old is None:
             # T3 Code keeps the ids of its sessions, so what they did before this process was there too.
-            joined[key] = replace(new, running=True, since_ns=0 if new.orchestrator == t3code.NAME else new.since_ns)
-        elif new.running and new.orchestrator != old.orchestrator:
+            joined[key] = replace(new, since_ns=0) if new.orchestrator == t3code.NAME else new
+        elif new.orchestrator == herdr.NAME:
+            # A process that runs now.
+            if old.orchestrator != herdr.NAME or new.since_ns < old.since_ns:
+                joined[key] = new
+        elif old.orchestrator == herdr.NAME and new.since_ns > old.since_ns:
+            # T3 Code remembers every session it ever ran, so only what is newer than herdr counts.
             joined[key] = new
-        elif new.orchestrator == old.orchestrator and 0 < new.since_ns < old.since_ns:
-            joined[key] = replace(old, since_ns=new.since_ns)
     return joined
 
 

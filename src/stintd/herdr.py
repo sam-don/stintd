@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stintd import claude_state
-from stintd.processes import PROC, below, command, environment, open_files, parents, process_start
+from stintd.processes import PROC, above, below, command, environment, open_files, parents, process_start
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text
 
@@ -132,6 +132,12 @@ class Herdr:
         self.parent_of = parents(proc) if parent_of is None else parent_of
         self.pids = {terminal.pid for terminal in self.terminals}
 
+    def _agent(self, about, pid):
+        """The session as its agent has it. A command that the agent runs can hold its files open."""
+        mine = about[pid].agent, about[pid].session_id
+        same = [about[p] for p in above(pid, self.parent_of) if p in about and (about[p].agent, about[p].session_id) == mine]
+        return same[-1]
+
     def sessions(self, known=()):
         """[(session, terminal or None)]. The terminal is given when its status is about that session.
 
@@ -143,11 +149,14 @@ class Herdr:
             front = below(terminal.front, self.parent_of) if terminal.front in inside else []
             # An agent can run another one, so only the first in front has the terminal's status.
             told = False
+            about = {pid: session for pid in inside if (session := known.get(pid) or identify(pid, self.proc))}
             for pid in [*front, *(p for p in inside if p not in front)]:
-                session = known.get(pid) or identify(pid, self.proc)
-                if session is None or pid in seen:
+                if pid not in about:
                     continue
-                seen.add(pid)
+                session = self._agent(about, pid)
+                if session.pid in seen:
+                    continue
+                seen.add(session.pid)
                 mine = pid in front and not told and terminal.state and _is_about(terminal, session)
                 told = told or pid in front
                 found.append((session, terminal if mine else None))

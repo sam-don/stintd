@@ -19,9 +19,10 @@ start and arrange harnesses. That is what `orchestrator` means here.
 - It comes only from exact signs: the native session id that T3 Code keeps, or the process and
   environment of a session in herdr. Folder names are never used.
 - What runs each session is saved, because a turn is saved half a minute after it ends and its
-  program may be gone by then. For herdr, only events since that process started count, and the
-  same goes for T3 Code when the session was in herdr before. The orchestrator is forgotten
-  when the session is seen running in neither.
+  program may be gone by then. For herdr, only events since that process started count. A
+  session that was in herdr is T3 Code's again only when a turn or a process began there after
+  that, and only from then on. The orchestrator is forgotten when the session is seen running
+  in neither.
 - Like a cost ([decision 10](0010-cost-fixed-when-saved.md)), the orchestrator of an event is
   fixed when the event is saved. It is never filled in later, because that would move usage from one
   total to another.

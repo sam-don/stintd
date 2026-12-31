@@ -182,13 +182,15 @@ Both run agents for the user. stintd only reads their files, and shows each sess
   process id may belong to another program after a restart.
 - Terminals on other computers are skipped, because their process ids mean nothing here.
 - When T3 Code itself runs in herdr, the nearest one is the orchestrator. An agent that
-  outlived T3 Code is known by `T3CODE_THREAD_ID` in its environment.
+  outlived T3 Code is known by `T3CODE_THREAD_ID` in its environment. If its herdr terminal
+  has the same value, herdr was started from T3 Code, and herdr is the nearest.
 - When something cannot be read, a session has no orchestrator in that look, but what was
   saved about it is kept.
 - An app or a server that runs many sessions in one process has no orchestrator from its process.
 - What an earlier T3 Code server left running is `unknown`, and nothing is shown for a server
   that has stopped.
-- A session that only an orchestrator knows is shown when the agent's `default` directory is read.
+- A session that only an orchestrator knows is shown when the `default` directory of the
+  agent's command line is read. The folder of an app does not count.
 
 ### The socket
 

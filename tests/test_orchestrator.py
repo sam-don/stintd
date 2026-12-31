@@ -12,12 +12,13 @@ from types import SimpleNamespace
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, orchestrator, herdr, history, live, otlp, t3code, watch
+from stintd import cli, doctor, orchestrator, herdr, history, live, otlp, t3code, watch
 from stintd.claude_transcript import Claude
 from stintd.events import ModelCall, Tokens, Turn
 from stintd.orchestrator import Look, Origin, label, remember
 from stintd.processes import parents, process_start, started_ms
 from stintd.session import Session
+from stintd.sources import open_sources
 from stintd.store import SCHEMA_VERSION, SECOND, Store, counts
 from stintd.sync import Collector
 
@@ -129,8 +130,11 @@ class Case(unittest.TestCase):
         self.t3_run(f"INSERT OR REPLACE INTO {T}runtime_requests VALUES (?, ?, ?, ?, ?, ?)", f"{request}-{name}",
                     f"t-{name}", kind, status, iso(at), json.dumps({"responseCapability": about}))
 
+    def t3_read(self):
+        return t3code.read(self.t3, t3code.server(self.t3, self.proc))
+
     def in_t3(self):
-        return [(s.agent, s.session_id, s.state, s.reason, s.since_ms) for s in t3code.sessions(self.t3, self.proc)]
+        return [(s.agent, s.session_id, s.state, s.reason, s.since_ms) for s in self.t3_read()[1]]
 
     # herdr
 
@@ -161,10 +165,10 @@ class T3Code(Case):
         self.assertEqual(t3code.state_dir({"T3CODE_HOME": " ", "HOME": "/h"}), Path("/h/.t3/userdata"))
 
     def test_not_installed(self):
-        self.assertEqual(t3code.session_ids(self.t3), set())
+        self.assertEqual(set(self.t3_read()[0]), set())
         self.assertIsNone(t3code.server(self.temp / "none", self.proc))
         self.t3_server()
-        self.assertEqual(t3code.sessions(self.t3, self.proc), [])
+        self.assertEqual(self.t3_read()[1], [])
 
     def test_which_sessions_it_ran(self):
         self.t3_thread("a", session="stopped")
@@ -172,7 +176,7 @@ class T3Code(Case):
         self.t3_thread("c", driver="someone-else")
         self.t3_thread("d", strength="weak")
         self.t3_run(f"INSERT INTO {T}provider_threads VALUES ('bad', 't', 'ps', '', '{{broken')")
-        self.assertEqual(t3code.session_ids(self.t3), {("claude", "native-a"), ("grok", "native-b")})
+        self.assertEqual(set(self.t3_read()[0]), {("claude", "native-a"), ("grok", "native-b")})
 
     def test_states(self):
         self.t3_server()
@@ -194,7 +198,7 @@ class T3Code(Case):
             ("claude", "native-run", "working", None, ms(200)),
             ("claude", "native-start", "unknown", None, None),
         ])
-        session = t3code.sessions(self.t3, self.proc)[0]
+        session = self.t3_read()[1][0]
         self.assertEqual((session.orchestrator, session.state_source, session.cwd, session.pid), ("t3code", "t3code", "/work/done", 50))
 
     def test_the_latest_run_that_started_counts(self):
@@ -253,6 +257,50 @@ class T3Code(Case):
         self.t3_request("a", "command", at=610)
         self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", "permission", ms(610))])
 
+    def test_a_helper_without_a_thread_takes_no_requests(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        self.t3_run(f"INSERT INTO {T}subagents VALUES ('s', 'pt-x', 'provider_native', 't-a', NULL)")
+        self.t3_request("a", "command")
+        self.t3_run(f"UPDATE {T}runtime_requests SET thread_id = NULL")
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "working", None, ms(200))])
+
+    def test_when_the_last_turn_began(self):
+        self.t3_thread("a")
+        self.t3_thread("b")
+        self.t3_turn("a", "completed", 1, at=200, ended=210)
+        self.t3_turn("a", "failed", 2, at=300, ended=310)
+        self.t3_turn("a", "queued", 3, at=400)
+        self.assertEqual(self.t3_read(), ({("claude", "native-a"): ms(300), ("claude", "native-b"): 0}, []))
+        self.t3_run(f"UPDATE {T}runs SET payload_json = '{{}}', requested_at = '{iso(295)}' WHERE ordinal = 2")
+        self.assertEqual(self.t3_read()[0]["claude", "native-a"], ms(295))
+        # A second thread with the same session.
+        self.t3_thread("b", native="native-a")
+        self.t3_turn("b", "completed", 1, at=250)
+        self.assertEqual(self.t3_read()[0], {("claude", "native-a"): ms(295)})
+
+    def test_everything_is_read_at_one_moment(self):
+        self.t3_server()
+        self.t3_thread("a")
+        with closing(sqlite3.connect(self.t3 / t3code.DATABASE)) as db:
+            # As when T3 Code has it open, so it can write while this reads.
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("CREATE TABLE more (x)")
+            real = t3code._threads
+
+            def threads(reading):
+                found = real(reading)
+                self.t3_thread("b")
+                return found
+
+            with mock.patch("stintd.t3code._threads", threads), mock.patch(
+                    "stintd.t3code.read_only", wraps=t3code.read_only) as opened:
+                look = self.look()
+            self.assertEqual((look.problems, opened.call_count), ([], 1))
+            self.assertEqual(set(look.ran), {(s.agent, s.session_id) for s in look.open})
+            self.assertEqual(set(self.look().ran), {("claude", "native-a"), ("claude", "native-b")})
+
     def test_the_newest_request_counts(self):
         self.t3_server()
         self.t3_thread("a")
@@ -306,7 +354,7 @@ class T3Code(Case):
         self.t3_run(f"DROP TABLE {T}runs")
         self.assertEqual(self.in_t3()[0][2], "unknown")
         self.t3_run(f"DROP TABLE {T}provider_threads")
-        self.assertEqual((self.in_t3(), t3code.session_ids(self.t3)), ([], set()))
+        self.assertEqual((self.in_t3(), set(self.t3_read()[0])), ([], set()))
 
     def test_deleted_threads_and_native_subagents_are_not_sessions(self):
         self.t3_server()
@@ -333,7 +381,7 @@ class T3Code(Case):
 
     def test_nothing_is_written_beside_the_database(self):
         self.t3_thread("a")
-        t3code.session_ids(self.t3)
+        self.t3_read()
         self.assertEqual(sorted(p.name for p in self.t3.iterdir()), ["provider-processes", t3code.DATABASE])
 
 
@@ -482,6 +530,20 @@ class Herdr(Case):
         self.assertEqual(self.shown([]), [("c1", "working", None, "herdr", "herdr")])
         self.assertEqual(self.look().origins([]), {("antigravity", "c1"): Origin("herdr", (BOOTED + 100) * SECOND)})
 
+    def test_a_command_in_front_that_holds_the_lock_of_its_agent(self):
+        lock = "/home/x/.gemini/antigravity-cli/presence/c1.lock"
+        self.process(9, comm="bash")
+        self.process(10, parent=9, files=[lock], comm="agy")
+        self.process(11, parent=10, start=200, files=[lock], comm="bash")
+        native = Session("antigravity", "c1", "idle", "native", pid=10, client="cli")
+        for app, state in ((None, "blocked"), ("Antigravity", "blocked"), ("vim", None)):
+            self.terminal(9, 11, {"state": "blocked", "app": app} if app else "blocked")
+            for sessions, otherwise in (([native], ("idle", "native")), ([], ("unknown", "inferred"))):
+                with self.subTest(app=app, known=len(sessions)):
+                    found, = self.look().add_to(sessions)
+                    self.assertEqual((found.pid, found.orchestrator), (10, "herdr"))
+                    self.assertEqual((found.state, found.state_source), (state, "herdr") if state else otherwise)
+
     def test_an_account_with_its_own_folder(self):
         other = self.temp / "accounts" / "two"
         self.claude_session(10, "s1", folder=other, environ={"CLAUDE_CONFIG_DIR": str(other)})
@@ -548,6 +610,64 @@ class Together(Case):
         self.claude_session(61, "early", environ=inherited)
         self.assertEqual([(row[0], row[4]) for row in self.shown()], [("native-a", "t3code"), ("early", None)])
 
+    def test_a_t3_server_that_is_not_known_inside_herdr(self):
+        self.t3_thread("a")
+        self.process(40)
+        self.process(50, parent=40)
+        inherited = {"HERDR_PANE_ID": "x", "T3CODE_THREAD_ID": "t-a"}
+        self.claude_session(60, "native-a", parent=50, environ=inherited)
+        self.claude_session(61, "early", parent=50, environ=inherited)
+        self.terminal(40, 50)
+        orchestrators = lambda: [(row[0], row[4]) for row in self.shown()]
+        self.assertEqual(orchestrators(), [("native-a", "t3code"), ("early", None)])
+        # herdr was started by an agent in T3 Code, so all its terminals have the variable.
+        self.process(40, environ=inherited)
+        self.assertEqual(orchestrators(), [("native-a", "herdr"), ("early", "herdr")])
+        # T3 Code runs in such a terminal, and gives its agents another thread.
+        self.process(40, environ=inherited | {"T3CODE_THREAD_ID": "t-other"})
+        self.assertEqual(orchestrators(), [("native-a", "t3code"), ("early", None)])
+        (self.proc / "40" / "environ").unlink()
+        self.assertEqual(orchestrators(), [("native-a", "herdr"), ("early", "herdr")])
+
+    def test_the_last_turn_in_herdr_of_a_session_open_in_t3(self):
+        key, since = ("claude", "native-a"), lambda second: (BOOTED + second) * SECOND
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "completed", 1, at=150, ended=160)
+        read = lambda: live.claude_state.read_sessions(self.claude, self.proc)
+        look = lambda saved: remember(saved, self.look().origins(read()))
+        # The process of T3 Code stays while the user goes on in herdr.
+        self.claude_session(55, "native-a", parent=50, start=140)
+        self.claude_session(60, "native-a", start=200, environ={"HC_TERMINAL_SOCKET": "x"})
+        saved = look(look({}))
+        self.assertEqual(saved, {key: Origin("herdr", since(200))})
+        self.end(60)
+        self.assertEqual(look(saved), saved, "nothing happened in T3 Code since")
+        self.end(55)
+        self.assertEqual(look(saved), saved)
+        made = lambda second: replace(turn(at=BOOTED + second), session_id="native-a")
+        self.assertEqual(label(made(290), look(saved)).orchestrator, "herdr")
+        # The user goes on in T3 Code before the last turn in herdr is saved.
+        self.t3_turn("a", "running", 2, at=300)
+        moved = look(saved)
+        self.assertEqual(moved, {key: Origin("t3code", since(300))})
+        self.assertEqual([label(made(second), moved).orchestrator for second in (290, 310)], [None, "t3code"])
+        self.t3_turn("a", "running", 3, at=400)
+        self.assertEqual(look(moved), moved)
+
+    def test_a_source_that_is_turned_off(self):
+        self.t3_server()
+        for name, driver in (("a", "claudeAgent"), ("b", "antigravity"), ("c", "cursor"), ("d", "opencode")):
+            self.t3_thread(name, driver=driver)
+        opened = {source.id: source for source in open_sources()}
+        shown = lambda *off: [s.session_id for s in live.read_all(
+            sources=[source for name, source in opened.items() if name not in off])[0]]
+        with mock.patch("stintd.live.orchestrator.Look", lambda: Look(self.proc)):
+            self.assertEqual(sorted(shown()), ["native-a", "native-b", "native-c", "native-d"])
+            for off, name in (("claude", "a"), ("antigravity", "b"), ("grok", "c"), ("opencode", "d")):
+                self.assertEqual(sorted(shown(off)), sorted({"native-a", "native-b", "native-c", "native-d"} - {f"native-{name}"}))
+            self.assertEqual(len(shown("claude-cowork", "antigravity-app", "grok-app")), 4)
+
     def test_nothing_is_forgotten_when_something_cannot_be_read(self):
         self.claude_session(10, "s1")
         sessions = live.claude_state.read_sessions(self.claude, self.proc)
@@ -599,7 +719,7 @@ class Together(Case):
         self.claude_session(62, "s1", environ={"HC_TERMINAL_SOCKET": "x"})
         sessions = live.claude_state.read_sessions(self.claude, self.proc)
         saved = {("claude", "native-a"): Origin("t3code"), ("claude", "native-b"): Origin("t3code")}
-        with mock.patch("stintd.t3code.session_ids", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch("stintd.t3code.read", side_effect=sqlite3.OperationalError("database is locked")):
             look = self.look()
         self.assertIsNone(look.ran)
         herdr_only = {("claude", "s1"): Origin("herdr", (BOOTED + 100) * SECOND)}
@@ -685,15 +805,18 @@ class Saved(Case):
         self.assertEqual(remember({key: here}, {}), {key: here})
         self.assertEqual(remember({key: here}, {key: Origin("herdr", 9)}), {key: here})
         self.assertEqual(remember({key: here}, {key: Origin("herdr", 1)}), {key: Origin("herdr", 1)})
-        self.assertEqual(remember({key: here}, {key: there}), {key: there})
-        # A record of the past does not replace where it ran since.
-        self.assertEqual(remember({key: here}, {key: replace(there, running=False)}), {key: here})
-        self.assertEqual(remember({}, {key: replace(there, running=False)}), {key: there})
+        self.assertEqual(remember({key: Origin("t3code", 9)}, {key: here}), {key: here}, "it runs in herdr now")
+        # What T3 Code did before herdr does not replace herdr.
+        for since in (0, 4, 5):
+            self.assertEqual(remember({key: here}, {key: Origin("t3code", since)}), {key: here})
+        self.assertEqual(remember({key: here}, {key: Origin("t3code", 6)}), {key: Origin("t3code", 6)})
+        self.assertEqual(remember({}, {key: there}), {key: there})
         self.assertEqual(remember({key: here}, {key: Origin(None)}), {})
-        # Only a known start can move an earlier one. T3 Code alone counts from the beginning.
+        # T3 Code alone counts from the beginning. After herdr, nothing moves its start.
         later = Origin("t3code", 9)
         self.assertEqual(remember({key: here}, {key: later}), {key: later})
-        self.assertEqual(remember({key: later}, {key: there}), {key: later})
+        for since in (0, 6, 12):
+            self.assertEqual(remember({key: later}, {key: Origin("t3code", since)}), {key: later})
         self.assertEqual(remember({}, {key: later}), {key: there})
 
     def test_only_events_since_then(self):
@@ -761,6 +884,18 @@ class Saved(Case):
     def test_reports(self):
         self.version_3()
         span = history.parse_range()
+        for version, events in ((3, 2), (2, None), (SCHEMA_VERSION + 1, None)):
+            with closing(sqlite3.connect(self.temp / "state.db")) as db, db:
+                db.execute(f"PRAGMA user_version = {version}")
+            if events is None:
+                with self.assertRaisesRegex(ValueError, "different version"):
+                    doctor.read_state(self.temp)
+            else:
+                state = doctor.read_state(self.temp)
+                self.assertEqual((state["events"], state["history"]), (events, {"turns": 1, "calls": 1}))
+                self.assertEqual(doctor.check_state(state).status, "ok")
+        with closing(sqlite3.connect(self.temp / "state.db")) as db, db:
+            db.execute("PRAGMA user_version = 3")
         with history.open_history([], directory=self.temp) as report:
             row, = history.session_rows(report, span)
             self.assertEqual((row["session_id"], row["orchestrator"]), ("s1", None))
@@ -805,7 +940,7 @@ class Saved(Case):
         self.t3_thread("a")
         sources = [SimpleNamespace(id="opencode"), SimpleNamespace(id="claude", directory=None)]
         with mock.patch("stintd.live._live_one", side_effect=OSError("odd")):
-            self.assertEqual(live.origins(sources, self.look()), {("claude", "native-a"): Origin("t3code", running=False)})
+            self.assertEqual(live.origins(sources, self.look()), {("claude", "native-a"): Origin("t3code")})
 
 
 if __name__ == "__main__":

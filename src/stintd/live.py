@@ -367,6 +367,10 @@ def folders(sources=None):
     return [folder for folder in found if is_dir(folder)] + orchestrator.folders()
 
 
+# The sources whose sessions herdr and T3 Code can run.
+RUN_BY_OTHERS = ("claude", "antigravity", "grok", "opencode")
+
+
 def origins(sources, look=None):
     """What runs each session, as {(agent, session id): orchestrator.Origin}."""
     sessions = []
@@ -411,7 +415,9 @@ def read_all(readers=None, sources=None, look=None):
     if readers is None or look:
         look = look or orchestrator.Look()
         # Someone who left out an agent's usual folder does not want the sessions in it.
-        agents = None if sources is None else {s.agent for s in sources if getattr(s, "configured", None) == "default"}
+        # The apps share an agent with a command line, but herdr and T3 Code run only the latter.
+        agents = None if sources is None else {
+            s.agent for s in sources if getattr(s, "configured", None) == "default" and s.id in RUN_BY_OTHERS}
         unique = look.add_to(unique, agents)
         problems += look.problems
     return unique, problems

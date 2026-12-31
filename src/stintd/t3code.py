@@ -111,15 +111,6 @@ def _threads(db):
             if driver in AGENTS and as_text(native) and strength in ("strong", None)]
 
 
-def session_ids(directory=None):
-    """{(agent, session id)} for every session T3 Code has run, open or not."""
-    path = (directory or state_dir()) / DATABASE
-    if not path.is_file():
-        return set()
-    with read_only(path) as db:
-        return {(agent, native) for _, _, _, agent, native in _threads(db)}
-
-
 def _milliseconds(value):
     return parse_time(value) // MILLISECOND or None
 
@@ -162,36 +153,24 @@ def _state(session, asked, run, complete, began_ms):
     return "unknown", None, None
 
 
-def sessions(directory=None, proc=PROC, running=None):
-    """The sessions that a running T3 Code server has open."""
-    directory = directory or state_dir()
-    path = directory / DATABASE
-    running = running or server(directory, proc)
-    if running is None or not path.is_file():
-        return []
-    with read_only(path) as db:
-        threads = _threads(db)
-        opened = {row[0]: row[1:] for row in _rows(
-            db, f"SELECT provider_session_id, status, {_field('cwd')} FROM {TABLE}provider_sessions") or []}
-        gone = {row[0] for row in _rows(db, f"SELECT thread_id FROM {TABLE}threads WHERE deleted_at IS NOT NULL") or []}
-        # An agent's own subagents belong to the session that started them.
-        native_helpers = f"FROM {TABLE}subagents WHERE origin = 'provider_native'"
-        hidden = {row[0] for row in _rows(db, f"SELECT provider_thread_id {native_helpers}") or []}
-        helpers = dict(_rows(db, f"SELECT child_thread_id, thread_id {native_helpers}") or [])
-        current = dict(_rows(db, f"SELECT thread_id, active_provider_thread_id FROM {TABLE}threads") or [])
-        runs = _rows(db, f"""
-            SELECT provider_thread_id, status, requested_at, {_field('startedAt')}, completed_at
-            FROM {TABLE}runs WHERE status != 'queued' ORDER BY ordinal
-        """)
-        requests = _rows(db, f"""
-            SELECT thread_id, kind, created_at, {_field('responseCapability.providerSessionId')}
-            FROM {TABLE}runtime_requests WHERE status = 'pending'
-              AND coalesce({_field('responseCapability.type')}, '') != 'not_resumable'
-            ORDER BY created_at
-        """)
-    latest = {row[0]: row[1:] for row in runs or []}
+def _open(db, threads, latest, running):
+    """The sessions that a server has open. `latest` is None when the runs cannot be read."""
+    opened = {row[0]: row[1:] for row in _rows(
+        db, f"SELECT provider_session_id, status, {_field('cwd')} FROM {TABLE}provider_sessions") or []}
+    gone = {row[0] for row in _rows(db, f"SELECT thread_id FROM {TABLE}threads WHERE deleted_at IS NOT NULL") or []}
+    # An agent's own subagents belong to the session that started them.
+    native_helpers = f"FROM {TABLE}subagents WHERE origin = 'provider_native'"
+    hidden = {row[0] for row in _rows(db, f"SELECT provider_thread_id {native_helpers}") or []}
+    helpers = dict(_rows(db, f"SELECT child_thread_id, thread_id {native_helpers} AND child_thread_id IS NOT NULL") or [])
+    current = dict(_rows(db, f"SELECT thread_id, active_provider_thread_id FROM {TABLE}threads") or [])
+    requests = _rows(db, f"""
+        SELECT thread_id, kind, created_at, {_field('responseCapability.providerSessionId')}
+        FROM {TABLE}runtime_requests WHERE status = 'pending'
+          AND coalesce({_field('responseCapability.type')}, '') != 'not_resumable'
+        ORDER BY created_at
+    """)
     waiting = _waiting(requests or [], helpers, running.started_ms)
-    complete = runs is not None and requests is not None
+    complete = latest is not None and requests is not None
     found = {}
     for thread, app, session, agent, native in threads:
         status, cwd = opened.get(session, (None, None))
@@ -200,6 +179,29 @@ def sessions(directory=None, proc=PROC, running=None):
         # Several threads can share a provider session, so the thread must match too.
         asked = [waiting.get((app, session)), waiting.get((app, None)) if current.get(app) == thread else None]
         asked = max(filter(None, asked), key=lambda request: request[1] or 0, default=None)
-        state, reason, since = _state(status, asked, latest.get(thread), complete, running.started_ms)
+        state, reason, since = _state(status, asked, (latest or {}).get(thread), complete, running.started_ms)
         found[agent, native] = Session(agent, native, state, NAME, reason, since, running.pid, as_text(cwd), orchestrator=NAME)
     return [found[key] for key in sorted(found)]
+
+
+def read(directory=None, running=None):
+    """Every session T3 Code has run, and the ones that a running server has open.
+
+    The first is {(agent, session id): when its last turn here began, in milliseconds, or 0}.
+    Both come from one moment, so a session that is open is always in the first too.
+    """
+    path = (directory or state_dir()) / DATABASE
+    if not path.is_file():
+        return {}, []
+    with read_only(path) as db:
+        threads = _threads(db)
+        runs = _rows(db, f"""
+            SELECT provider_thread_id, status, requested_at, {_field('startedAt')}, completed_at
+            FROM {TABLE}runs WHERE status != 'queued' ORDER BY ordinal
+        """)
+        latest = None if runs is None else {row[0]: row[1:] for row in runs}
+        ran = {}
+        for thread, _, _, agent, native in threads:
+            _, requested, started, _ = (latest or {}).get(thread, (None,) * 4)
+            ran[agent, native] = max(ran.get((agent, native), 0), _milliseconds(started) or _milliseconds(requested) or 0)
+        return ran, _open(db, threads, latest, running) if running else []

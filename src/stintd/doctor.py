@@ -118,7 +118,8 @@ def read_state(directory):
         return None
     with read_only(path) as db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version != SCHEMA_VERSION:
+        # Version 3 has all of this too, until the service or a sync upgrades it.
+        if version not in (3, SCHEMA_VERSION):
             raise ValueError("written by a different version of stintd")
         spans, attempts = db.execute("SELECT coalesce(sum(spans), 0), coalesce(max(attempts), 0) FROM outbox").fetchone()
         tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
