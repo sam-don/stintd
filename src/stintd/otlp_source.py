@@ -11,6 +11,7 @@ import re
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from stintd.claude_transcript import CLIENT, SDK_ENTRYPOINTS
@@ -30,6 +31,8 @@ KEEP_NS = 86_400 * SECOND
 UNKNOWN_SESSION = f"{MADE}unknown"
 MAX_BYTES = 256 * 1024 * 1024
 NAME = re.compile(r"[0-9a-f]{32}\.jsonl")
+# Where the input and the output are among the tokens of a row.
+HALVES = (0, 4)
 TOOL_CONTENT = {"tool_input", "tool_output"}
 # Writing, cleaning, and removing content happen in different threads.
 LOCK = threading.Lock()
@@ -55,6 +58,10 @@ class Spool:
         self.root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         for folder in (self.root, *(self.root / signal for signal in SIGNALS)):
             folder.mkdir(exist_ok=True, mode=0o700)
+            # It may be from before, with other permissions.
+            info = folder.stat()
+            if info.st_uid == os.getuid() and info.st_mode & 0o077:
+                folder.chmod(0o700)
 
     def size(self):
         return sum(path.stat().st_size for path in OtlpSource(self.root).find())
@@ -147,17 +154,43 @@ def _is_quiet(path, now_ns):
     return now_ns - path.stat().st_mtime_ns >= QUIET_NS
 
 
-def _model_call(row, session, turn_id):
-    tokens = Tokens(*row["tokens"]) if row.get("tokens") else None
-    cost = None
-    if tokens and not row.get("unpriced"):
-        # Metrics do not say what the cache served, so their price is not known.
-        cost = cost_nano_usd(
+def _cost(row, tokens):
+    """The price of a call, or None. The agent's own figure is only used when there is no other."""
+    if row.get("unpriced"):
+        # Metrics do not say what the cache served.
+        return None
+
+    def price(tokens):
+        return cost_nano_usd(
             row.get("model"), tokens, provider=row.get("provider"), fast=bool(row.get("fast")), at_ns=row["end"])
-        cost = row.get("cost") if cost is None else cost
+
+    cost = price(tokens)
+    if row["tokens"][3] is None:
+        # Nobody said how long the cache keeps what was written, which matters if the model has a price for each.
+        longer = price(replace(tokens, cache_write_5m=0, cache_write_1h=tokens.cache_write_5m))
+        if longer not in (None, cost):
+            cost = None
+    return row.get("cost") if cost is None else cost
+
+
+def _join(row, other):
+    """Add the half that `row` does not have yet. Metrics may send input and output apart, and repeat them."""
+    for place in HALVES:
+        if row["tokens"][place] is None and other["tokens"][place] is not None:
+            row["tokens"][place] = other["tokens"][place]
+            row["calls"] = max(row["calls"], other["calls"])
+
+
+def _model_call(row, session, turn_id):
+    tokens, cost, complete = None, None, True
+    if row.get("tokens"):
+        tokens = Tokens(*(number or 0 for number in row["tokens"][:5]), row["tokens"][5])
+        cost = _cost(row, tokens)
+        # The other half may still come. If it does not, there were no tokens of that kind.
+        complete = all(row["tokens"][place] is not None for place in HALVES)
     return ModelCall(
         agent=row["agent"], session_id=session, turn_id=turn_id, id=row["id"], model=row.get("model"),
-        start_ns=row["start"], end_ns=row["end"], complete=True, error=bool(row["error"]), stop_reason=row.get("stop"),
+        start_ns=row["start"], end_ns=row["end"], complete=complete, error=bool(row["error"]), stop_reason=row.get("stop"),
         tokens=tokens, calls=row.get("calls", 1), cost_nano_usd=cost, subagent_id=row.get("subagent"),
         provider=row.get("provider"), client=_client(row), output=as_dict(row.get("content")).get("output"),
     )
@@ -200,7 +233,9 @@ class Follower:
                 self.links[row["span"]] = row["parent"]
             else:
                 # An exporter that got no answer sends the same rows again.
-                self.rows.setdefault(row["id"], row)
+                first = self.rows.setdefault(row["id"], row)
+                if first is not row and self.signal == "metrics":
+                    _join(first, row)
         except (ValueError, TypeError, KeyError, RecursionError):
             self.bad_lines += 1
 

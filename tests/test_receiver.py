@@ -9,14 +9,16 @@ import os
 import select
 import socket
 import tempfile
+import threading
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
 import otlp_payloads as made
-from otlp_payloads import NOON, SECOND, agent, chat, log, logs, span, to_json, to_protobuf, traces
+from otlp_payloads import NOON, SECOND, agent, chat, histogram, log, logs, metrics, span, to_json, to_protobuf, traces
 from stintd import cli, doctor, history, init, inputs, receiver, service, settings, store, sync
 from stintd.claude_transcript import Claude
 from stintd.events import Turn
@@ -117,14 +119,16 @@ class Http(HomeCase):
             self.assertEqual(connection.getresponse().read(), b"{}")
         self.assertEqual(len(self.events()), 3)
 
-    def test_both_loopback_addresses_and_no_other(self):
-        self.assertLessEqual({s.server_address[0] for s in self.receiver.servers}, {"127.0.0.1", "::1"})
-        self.assertIn("127.0.0.1", {s.server_address[0] for s in self.receiver.servers})
-        self.assertEqual({address for _, address in receiver.ADDRESSES}, {"127.0.0.1", "::1"})
-        if len(self.receiver.servers) == 2:
-            self.assertEqual(self.post(TRACES, host="::1")[0], 200)
+    def test_ipv6(self):
+        try:
+            socket.create_server(("::1", 0), family=socket.AF_INET6).close()
+        except OSError:
+            self.skipTest("there is no IPv6")
+        self.assertEqual(self.post(TRACES, host="::1"), (200, b"{}"))
+        self.assertEqual(len(self.events()), 2)
 
-    def test_an_address_of_this_computer_on_the_network_is_not_open(self):
+    def network_address(self):
+        """An address of this computer that others can use."""
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             try:
                 # Sends nothing. It only chooses an address.
@@ -134,19 +138,26 @@ class Http(HomeCase):
             address = probe.getsockname()[0]
         if settings.is_loopback(address):
             self.skipTest("there is no network")
-        with self.assertRaises(OSError):
+        return address
+
+    def test_an_address_of_this_computer_on_the_network_is_not_open(self):
+        address = self.network_address()
+        # Another server can be reached there, so it is not the network that refuses.
+        with socket.create_server((address, 0)) as other:
+            socket.create_connection(other.getsockname(), timeout=2).close()
+        with self.assertRaises(ConnectionRefusedError):
             socket.create_connection((address, self.port), timeout=2).close()
 
-    def test_other_computers_are_refused(self):
-        server = self.receiver.servers[0]
-        for address in ("192.0.2.7", "10.0.0.1", "0.0.0.0", "2001:db8::1", "::ffff:192.0.2.7", "fe80::1"):
-            self.assertFalse(server.verify_request(None, (address, 5)), address)
-        for address in ("127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"):
-            self.assertTrue(server.verify_request(None, (address, 5)), address)
-        # And once more for each request, should a connection ever get that far.
-        with mock.patch.object(receiver._Server, "verify_request", return_value=True), \
-                mock.patch.object(receiver, "is_loopback", side_effect=lambda host: host != "127.0.0.1"):
-            self.assertIn(b"only programs on this computer", self.refused(403))
+    def test_senders_with_another_address_are_refused(self):
+        # Even if it did listen on the network. Such a connection comes from the network address itself.
+        address = self.network_address()
+        self.receiver.stop()
+        with mock.patch.object(receiver, "ADDRESSES", ((socket.AF_INET, address),)):
+            self.assertIsNone(self.receiver.configure(self.settings.load()))
+        with self.assertRaises((ConnectionError, http.client.HTTPException)):
+            self.post(TRACES, host=address, Host="localhost")
+        with mock.patch.object(receiver._Server, "verify_request", return_value=True):
+            self.assertIn(b"only programs on this computer", self.refused(403, TRACES, host=address, Host="localhost"))
 
     def test_web_pages_are_refused(self):
         self.refused(403, Origin="http://localhost:3000")
@@ -230,13 +241,71 @@ class Http(HomeCase):
             self.assertEqual(raw.recv(1000), b"")
 
     def test_connections_are_limited(self):
-        server = self.receiver.servers[0]
-        for _ in range(receiver.MAX_CONNECTIONS):
-            self.assertTrue(server.free.acquire(blocking=False))
-        with self.assertRaises((OSError, http.client.HTTPException)):
-            self.post(b"{}")
-        server.free.release()
-        self.assertEqual(self.post(b"{}")[0], 200)
+        stalled = [self.stall(b"POST /v1/traces HT") for _ in range(32)]
+        for _ in range(3):
+            with self.assertRaises((ConnectionError, http.client.HTTPException)):
+                self.post(b"{}")
+        stalled.pop().close()
+        self.wait_for(200)
+
+    def stall(self, data):
+        """A connection that sends this and then nothing."""
+        raw = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(raw.close)
+        raw.sendall(data)
+        return raw
+
+    def wait_for(self, status, body=b"{}"):
+        """The receiver takes a moment to notice what other connections did."""
+        until = time.monotonic() + 5
+        while True:
+            with contextlib.suppress(ConnectionError, http.client.HTTPException):
+                if self.post(body)[0] == status:
+                    return
+            self.assertLess(time.monotonic(), until, status)
+            time.sleep(0.01)
+
+    def test_unfinished_large_requests_are_limited_together(self):
+        size = 8 * 1024 * 1024
+        head = b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % size
+        # All but the last byte of four full bodies.
+        raws = [self.stall(head + b" " * (size - 1)) for _ in range(4)]
+        # Not by asking, because a request that asks takes room itself.
+        until = time.monotonic() + 5
+        while self.receiver.room.held < 4 * (size - 1):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.01)
+        self.assertEqual(self.post(b"{}   ")[0], 503)
+        # Those four were not refused.
+        self.assertEqual(select.select(raws, [], [], 0)[0], [])
+        raws.pop().close()
+        self.wait_for(200, b"{}   ")
+        for raw in raws:
+            raw.close()
+        # Everything was given back, also by the requests that were refused and those that were not finished.
+        self.wait_for(200, b"{}" + b" " * (size - 2))
+        self.assertEqual(self.receiver.room.held, 0)
+
+    def test_a_stalled_large_request_does_not_stop_the_others(self):
+        self.stall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                   b"Content-Length: 8388608\r\n\r\n" + b" " * 1_000_000)
+        began = time.monotonic()
+        self.assertEqual(self.post(TRACES)[0], 200)
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_many_requests_do_not_fill_the_memory_when_decompressed(self):
+        size = 8 * 1024 * 1024
+        body = gzip.compress(b"{}" + b" " * (size - 2))
+        answers = []
+        threads = [threading.Thread(target=lambda: answers.append(self.post(body, Content_Encoding="gzip")[0])) for _ in range(16)]
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(answers, [200] * 16)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 5 * size)
 
     def test_an_agent_that_is_counted_from_its_files_is_told(self):
         status, body = self.post(traces(span(1, name="claude_code.llm_request", input_tokens=1, output_tokens=1), service="claude-code"))
@@ -403,6 +472,32 @@ class Once(ServiceCase):
         self.service.store.db.execute("DELETE FROM files")
         self.look()
         self.assertEqual(self.tokens(), (5, 600))
+
+    def test_metrics_in_requests_of_their_own_count_once(self):
+        self.configure(inputs={"my-agent": "metrics"})
+        self.start()
+        asked, answered = (histogram("gen_ai.client.token.usage", total, start=1, end=61, gen_ai__token__type=kind)
+                           for kind, total in (("input", 300), ("output", 60)))
+        self.now += 62 * SECOND
+        # The service looks after each of them.
+        for items in ((asked,), (answered,), (asked, answered), (asked,)):
+            self.post(metrics(*items), "/v1/metrics")
+            self.look()
+        self.assertEqual(self.tokens(), (1, 360))
+        self.now += 700 * SECOND
+        self.look()
+        self.assertEqual(self.tokens(), (1, 360))
+
+    def test_metrics_with_only_one_half_count_after_a_while(self):
+        self.configure(inputs={"my-agent": "metrics"})
+        self.start()
+        self.now += 62 * SECOND
+        self.post(metrics(histogram("gen_ai.client.token.usage", 300, start=1, end=61, gen_ai__token__type="input")), "/v1/metrics")
+        self.look()
+        self.assertEqual(self.tokens(), (0, 0))
+        self.now += 600 * SECOND
+        self.look()
+        self.assertEqual(self.tokens(), (1, 300))
 
     def test_a_request_during_the_change_is_never_counted_twice(self):
         self.configure()

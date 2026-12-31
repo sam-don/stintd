@@ -25,12 +25,14 @@ span, a log event, and metrics, and Gemini CLI even as two log records.
   those files like those of any agent. So the store, the history, prices, privacy, and export
   are the same code, and only the main thread uses the database.
 - The answer is sent after the rows are on the disk. Ids come from the trace and span, or from
-  the content of a log record or data point, so a repeated request changes nothing.
+  the content of a log record or data point, so a repeated request changes nothing. The input
+  and output of one metric period share an id, and wait up to ten minutes for each other.
 - One trace is one turn, as in [decision 4](0004-one-trace-per-turn.md). `invoke_agent` spans
   give the turn and never tokens. Of nested spans for one request, the innermost counts.
 - Attributes are read by their GenAI names. Agents that use others have a small table each.
   What is not given stays unknown. Usage from metrics has no price, because it does not say
-  what the cache read.
+  what the cache read. A cache write without a duration has none if the model's price depends
+  on it, which is so for every such call in Claude Code's spans.
 - Ids that stintd makes start with `otlp:` and are not exported as the agent's own, because
   the conventions forbid made-up conversation ids.
 - What carries stintd's own scope is ignored, and its own address is refused as a backend, so

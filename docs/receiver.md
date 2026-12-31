@@ -74,6 +74,11 @@ For log events, use `stintd config input set claude logs` and `OTEL_LOGS_EXPORTE
 place of the second and third variable. Log events do not say when a turn ends, so there are
 calls and tools, but no turns. Claude Code's own metrics cannot be used.
 
+Traces cannot tell a cache write that lasts an hour from one that lasts five minutes: a span has
+only the total. The two have different prices, so a call that wrote to the cache has its
+tokens, all shown as `cache_write_5m`, but **no cost**. Log events have both numbers, so choose
+`logs` if you want costs.
+
 ## Codex
 
 In `~/.codex/config.toml`. Codex ignores this in the settings of a project. The settings are
@@ -156,13 +161,16 @@ the older names `gen_ai.system` and `gen_ai.usage.cache_creation.input_tokens`.
 - `gen_ai.usage.input_tokens` includes what the cache read and wrote, as the conventions say.
   Without the cache attributes all of it counts as plain input. Numbers that contradict each
   other are not used.
+- The conventions do not say how long the cache keeps what was written. The total is shown as
+  `cache_write_5m`, and there is no cost if the model has another price for an hour.
 - Log records count if they are `gen_ai.client.inference.operation.details`, or one of the
   events of the agents above.
 - Metrics count if they are the token histograms `gen_ai.client.token.usage` or
   `gen_ai.client.inference.operation.input_tokens` and `.output_tokens`. Set
   `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`, because running totals cannot be
   split into requests. They have no session, no turn, and no price, because they do not say
-  what the cache read.
+  what the cache read. Input and output may come in separate requests. If only one of them
+  comes, it counts ten minutes after its period, and the other is not added after that.
 - What the sender leaves out stays unknown. There is no project.
 
 ## Privacy and limits
@@ -176,6 +184,7 @@ the older names `gen_ai.system` and `gen_ai.usage.cache_creation.input_tokens`.
   On a computer you share, someone else could add made-up usage. They cannot read anything
   back.
 - A request can be 8 MB, also after decompression. Larger, damaged, or unknown ones are
-  refused with a reason.
+  refused with a reason. When requests that are still arriving take 32 MB together, stintd asks
+  the sender to try again. Each address takes 32 connections at once.
 - What arrives is saved in `~/.local/state/stintd/otlp`, readable only by you, before stintd
   answers. It is removed a day later. At 256 MB, stintd asks the sender to try again later.

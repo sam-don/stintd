@@ -84,6 +84,10 @@ def _hash(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
+# Tokens are written as [input, cache read, 5-minute writes, 1-hour writes, output, reasoning]. When it is not
+# known how long the cache keeps what was written, all of it is in the 5-minute place and the 1-hour place is None.
+
+
 def _buckets(total, output, read, write, reasoning):
     """Tokens when the input includes what the cache served, or None if the numbers disagree."""
     if total is None or output is None:
@@ -93,8 +97,7 @@ def _buckets(total, output, read, write, reasoning):
         return None
     if reasoning is not None and reasoning > output:
         reasoning = None
-    # Without a duration, cache writes are the usual five-minute ones.
-    return [fresh, read or 0, write or 0, 0, output, reasoning]
+    return [fresh, read or 0, write or 0, None if write else 0, output, reasoning]
 
 
 def _tokens(get):
@@ -115,20 +118,20 @@ def _claude_tokens(get):
     if fresh is None or output is None:
         return None
     write = count(get("cache_creation_tokens")) or 0
-    hour = count(get("cache_creation_1h_tokens")) or 0
-    # Both durations are zero when the API did not report them.
-    if hour + (count(get("cache_creation_5m_tokens")) or 0) != write:
-        hour = 0
-    return [fresh, count(get("cache_read_tokens")) or 0, write - hour, hour, output, None]
+    short, long = count(get("cache_creation_5m_tokens")) or 0, count(get("cache_creation_1h_tokens")) or 0
+    # Spans have only the total. In log records both durations are zero when the API did not report them.
+    if short + long != write:
+        short, long = write, None
+    return [fresh, count(get("cache_read_tokens")) or 0, short, long, output, None]
 
 
 def _gemini_tokens(get):
     prompt, answer = count(get("input_token_count")), count(get("output_token_count"))
     if prompt is None or answer is None:
         return None
-    thoughts = count(get("thoughts_token_count")) or 0
+    thoughts = count(get("thoughts_token_count"))
     # Gemini counts thinking, and what its own tools read, apart from the answer and the prompt.
-    return _buckets(prompt + (count(get("tool_token_count")) or 0), answer + thoughts,
+    return _buckets(prompt + (count(get("tool_token_count")) or 0), answer + (thoughts or 0),
                     count(get("cached_content_token_count")), 0, thoughts)
 
 
@@ -372,7 +375,11 @@ class Batch:
                     {**row, "agent": agent, "start": start, "end": log.end_ns, "id": f"{MADE}{made}"})
 
     def _metrics(self, points):
-        """One row for the input and output tokens of the same requests."""
+        """One row for the input and output tokens of the same requests.
+
+        The two may come in separate requests, so the id says nothing about which of them a row has.
+        What it does not have is None, and otlp_source.py puts the rows together.
+        """
         groups = {}
         for point in points:
             if point.name not in TOKEN_METRICS:
@@ -397,9 +404,8 @@ class Batch:
                 groups.setdefault(key, (agent, attributes, start, point.end_ns, {}))[-1][kind] = total, calls
         for key, (agent, attributes, start, end, kinds) in groups.items():
             row = _model_call(attributes.get, self.mode)
-            # No request in a period means no tokens of that kind in it.
-            (read, asked), (written, answered) = kinds.get("input", (0, 0)), kinds.get("output", (0, 0))
+            (read, asked), (written, answered) = kinds.get("input", (None, 0)), kinds.get("output", (None, 0))
             row.update(tokens=[read, 0, 0, 0, written, None], calls=max(asked, answered), unpriced=True, session=None,
                        error="error.type" in attributes)
             self.files.setdefault(("metrics", _hash(agent, end // DAY)), []).append(
-                {**row, "agent": agent, "start": start, "end": end, "id": f"{MADE}{_hash(key, sorted(kinds))}"})
+                {**row, "agent": agent, "start": start, "end": end, "id": f"{MADE}{key}"})

@@ -5,11 +5,12 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolated  # noqa: F401
 import otlp_payloads as made
 from otlp_payloads import NOON, SECOND, agent, chat, histogram, log, logs, metrics, span, to_json, to_protobuf, tool, traces
-from stintd import otlp_in
+from stintd import otlp_in, pricing
 from stintd.events import Tokens
 from stintd.otlp_proto import _fixed64, _len, _string, _varint_field
 from stintd.otlp_rows import Batch
@@ -225,6 +226,14 @@ class Traces(SpoolCase):
         self.assertIsNone(self.of("model_call")[-1].tokens.reasoning)
         self.assertIsNone(self.of("model_call")[-1].cost_nano_usd)
 
+    def test_a_cache_write_of_unknown_duration_has_a_price_only_if_that_does_not_matter(self):
+        for number, model in enumerate(("claude-opus-5-6", "one-price"), 1):
+            with mock.patch.dict(pricing.active()["user"], {"one-price": {"input": 1000, "cache_write_5m": 2000, "output": 3000}}):
+                self.send(traces(chat(number, trace=number, model=model, gen_ai__usage__cache_write__input_tokens=10)))
+                call = next(c for c in self.of("model_call") if c.model == model)
+                self.assertEqual((call.tokens, call.cost_nano_usd is None),
+                                 (Tokens(90, cache_write_5m=10, output=20, reasoning=None), model != "one-price"))
+
     def test_known_models_have_a_price(self):
         self.send(traces(chat(1, model="claude-opus-5-6", tokens=(1_000_000, 0))))
         self.assertGreater(self.of("model_call")[0].cost_nano_usd, 0)
@@ -334,7 +343,6 @@ class Claude(SpoolCase):
         self.assertEqual((turn.agent, turn.session_id, turn.prompt), ("claude", "s1", None))
         self.assertEqual(first.tokens, Tokens(10, 3000, 400, 0, 20, None))
         self.assertEqual((first.client, first.error, first.stop_reason), ("sdk", False, "end_turn"))
-        self.assertGreater(first.cost_nano_usd, 0)
         self.assertEqual((second.error, second.subagent_id, second.cost_nano_usd), (True, "helper", None))
         self.assertEqual(used.name, "Bash")
         path, = self.source.find()
@@ -349,6 +357,27 @@ class Claude(SpoolCase):
         normal, fast = self.of("model_call")
         self.assertTrue(fast.cost_nano_usd is None or fast.cost_nano_usd > normal.cost_nano_usd)
         self.assertEqual((normal.client, fast.client, normal.error), ("cli", None, False))
+
+    def test_spans_do_not_say_how_long_the_cache_keeps_a_write(self):
+        used = {"model": "claude-opus-5-6", "input_tokens": 10, "output_tokens": 20, "cache_read_tokens": 3000}
+        for number, (name, written) in enumerate({"wrote": 400, "only read": 0}.items(), 1):
+            self.send(traces(span(number, trace=number, name="claude_code.llm_request", session__id=name,
+                                  cache_creation_tokens=written, **used)), self.INPUT)
+        calls = {call.session_id: call for call in self.of("model_call")}
+        # The price is 1.6 times as high for an hour as for five minutes, so neither is right.
+        self.assertEqual((calls["wrote"].tokens.total, calls["wrote"].cost_nano_usd), (3430, None))
+        self.assertGreater(calls["only read"].cost_nano_usd, 0)
+
+    def test_logs_say_how_long_the_cache_keeps_a_write(self):
+        used = {"model": "claude-opus-5-6", "input_tokens": 0, "output_tokens": 0, "cache_creation_tokens": 1000}
+        for number, split in enumerate(((1000, 0), (0, 1000), (0, 0)), 1):
+            self.send(logs(log("api_request", number, body="claude_code.api_request", session__id=f"s{number}", cost_usd_micros=7,
+                               cache_creation_5m_tokens=split[0], cache_creation_1h_tokens=split[1], **used),
+                           service="claude-code"), {"claude": "logs"})
+        costs = {call.session_id: call.cost_nano_usd for call in self.of("model_call")}
+        self.assertEqual(costs["s2"] * 10, costs["s1"] * 16)
+        # Neither duration was reported, so only Claude Code's own figure is left.
+        self.assertEqual(costs["s3"], 7000)
 
     def test_logs(self):
         self.send(logs(
@@ -395,6 +424,12 @@ class OtherLogs(SpoolCase):
         call, = self.events()
         self.assertEqual((call.agent, call.tokens, call.turn_id), ("gemini-cli", Tokens(305, 700, 0, 0, 80, 30), "p"))
 
+    def test_gemini_without_a_count_of_thoughts(self):
+        used = {"model": "made-up", "input_token_count": 100, "output_token_count": 50, "session__id": "g1"}
+        self.send(logs(log("gemini_cli.api_response", 5, **used), log("gemini_cli.api_response", 6, thoughts_token_count=0, **used),
+                       service="gemini-cli"))
+        self.assertEqual([(c.tokens.output, c.tokens.reasoning) for c in self.events()], [(50, None), (50, 0)])
+
     def test_the_standard_event(self):
         batch = self.send(logs(log(
             "gen_ai.client.inference.operation.details", 5, gen_ai__usage__input_tokens=10, gen_ai__usage__output_tokens=5,
@@ -430,6 +465,24 @@ class Metrics(SpoolCase):
                 self.assertEqual((call.tokens, call.calls, call.model), (Tokens(300, output=60, reasoning=None), 3, "claude-opus-5-6"))
                 # Metrics do not say how much came from the cache.
                 self.assertIsNone(call.cost_nano_usd)
+
+    def test_input_and_output_in_requests_of_their_own_are_one_call(self):
+        asked, answered = (histogram("gen_ai.client.token.usage", total, count=calls, gen_ai__request__model="made-up",
+                                     gen_ai__token__type=kind) for kind, total, calls in (("input", 300, 3), ("output", 60, 2)))
+        for order in ((asked, answered), (answered, asked)):
+            with self.subTest(first=order[0] is asked and "input" or "output"):
+                self.setUp()
+                for item in order:
+                    self.send(metrics(item), self.INPUT)
+                for again in ((asked, answered), (asked,), (answered,)):
+                    call, = self.events()
+                    self.assertEqual((call.tokens, call.calls, call.complete), (Tokens(300, output=60, reasoning=None), 3, True))
+                    # Got no answer, so it sends them again.
+                    self.send(metrics(*again), self.INPUT)
+                self.assertEqual(len(self.events()), 1)
+                self.send(metrics(histogram("gen_ai.client.token.usage", 1, start=60, end=120, gen_ai__request__model="made-up",
+                                            gen_ai__token__type="input")), self.INPUT)
+                self.assertEqual(len(self.events()), 2)
 
     def test_running_totals_are_refused_with_advice(self):
         batch = self.send(metrics(histogram("gen_ai.client.token.usage", 5, temporality=2, gen_ai__token__type="input")), self.INPUT)
@@ -511,6 +564,13 @@ class Files(SpoolCase):
         path, = self.source.find()
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual({p.stat().st_mode & 0o777 for p in (self.root, self.root / "traces", self.root / "logs")}, {0o700})
+
+    def test_folders_that_others_could_read_are_closed(self):
+        folders = [self.root, *(self.root / signal for signal in ("traces", "logs", "metrics"))]
+        for folder in folders:
+            folder.chmod(0o755)
+        self.spool.prepare()
+        self.assertEqual([folder.stat().st_mode & 0o777 for folder in folders], [0o700] * 4)
 
     def test_half_a_line_costs_only_that_line(self):
         self.send(traces(chat(1)))

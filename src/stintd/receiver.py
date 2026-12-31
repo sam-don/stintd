@@ -30,15 +30,39 @@ MAX_BODY = 8 * 1024 * 1024
 # Senders write one gzip member. The format allows more.
 MAX_MEMBERS = 16
 MAX_CONNECTIONS = 32
+# For the bodies of all connections together. They are decompressed and decoded one at a time.
+MAX_HELD = 4 * MAX_BODY
+PIECE = 64 * 1024
 # How long a sender may be silent.
 TIMEOUT_SECONDS = 10
 _SIZE = re.compile(rb"[0-9A-Fa-f]{1,8}")
 
 
 class Refused(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, retry_seconds=60):
         super().__init__(message)
-        self.status, self.message = status, message
+        self.status, self.message, self.retry_seconds = status, message, retry_seconds
+
+
+class _Room:
+    """How much the bodies that are being received may take together.
+
+    Only what arrived is counted, so a sender that stops early keeps nobody else out. When it is full,
+    the sender is told to try again, because waiting for each other could last for ever.
+    """
+
+    def __init__(self):
+        self.lock, self.held = threading.Lock(), 0
+
+    def take(self, size):
+        with self.lock:
+            if self.held + size > MAX_HELD:
+                raise Refused(503, "too many large requests at once", retry_seconds=1)
+            self.held += size
+
+    def give_back(self, size):
+        with self.lock:
+            self.held -= size
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -67,14 +91,15 @@ class _Handler(BaseHTTPRequestHandler):
             encoding = self.headers.get("Content-Encoding", "identity").strip().lower()
             if encoding not in ("", "identity", "gzip"):
                 raise Refused(415, "the content encoding must be gzip or none")
-            body = self._body()
-            if encoding == "gzip":
-                body = _gunzip(body)
-            answer = self.server.receiver.receive(signal, body, is_json)
+            self.held = 0
+            try:
+                answer = self.server.receiver.receive(signal, self._body(), is_json, packed=encoding == "gzip")
+            finally:
+                self.server.receiver.room.give_back(self.held)
         except Refused as refused:
             # What is left of the body is not read, so the connection cannot be used again.
             self.close_connection = True
-            self._answer(refused.status, _status(is_json, refused.message), is_json)
+            self._answer(refused.status, _status(is_json, refused.message), is_json, refused.retry_seconds)
         except (TimeoutError, ConnectionError):
             self.close_connection = True
         else:
@@ -90,8 +115,11 @@ class _Handler(BaseHTTPRequestHandler):
             raise Refused(403, "web pages may not send")
 
     def _body(self):
+        """The body as sent. What it takes from the room is in `held`."""
+        body = bytearray()
         if self.headers.get("Transfer-Encoding", "").strip().lower() == "chunked":
-            return self._chunks()
+            self._chunks(body)
+            return body
         if self.headers.get("Transfer-Encoding") is not None:
             raise Refused(501, "the transfer encoding must be chunked or none")
         length = self.headers.get("Content-Length", "")
@@ -99,16 +127,20 @@ class _Handler(BaseHTTPRequestHandler):
             raise Refused(411, "the length is missing")
         if len(length) > 12 or int(length) > MAX_BODY:
             raise Refused(413, f"at most {MAX_BODY} bytes")
-        return self._read(int(length))
+        self._read(body, int(length))
+        return body
 
-    def _read(self, size):
-        data = self.rfile.read(size)
-        if len(data) != size:
-            raise Refused(400, "the request ended early")
-        return data
+    def _read(self, body, size):
+        while size:
+            data = self.rfile.read1(min(size, PIECE))
+            if not data:
+                raise Refused(400, "the request ended early")
+            self.server.receiver.room.take(len(data))
+            self.held += len(data)
+            body += data
+            size -= len(data)
 
-    def _chunks(self):
-        body = bytearray()
+    def _chunks(self, body):
         while True:
             size = self.rfile.readline(1024).partition(b";")[0].strip()
             if not _SIZE.fullmatch(size):
@@ -118,22 +150,22 @@ class _Handler(BaseHTTPRequestHandler):
                 raise Refused(413, f"at most {MAX_BODY} bytes")
             if not size:
                 break
-            body += self._read(size)
-            if self._read(2) != b"\r\n":
+            self._read(body, size)
+            if self.rfile.read(2) != b"\r\n":
                 raise Refused(400, "a chunk is damaged")
         for _ in range(32):
             # Trailers, which say nothing that is needed.
             if self.rfile.readline(8192) in (b"\r\n", b"\n", b""):
-                return bytes(body)
+                return
         raise Refused(400, "too many trailers")
 
-    def _answer(self, status, body, is_json):
+    def _answer(self, status, body, is_json, retry_seconds=60):
         try:
             self.send_response(status)
             self.send_header("Content-Type", JSON if is_json else PROTOBUF)
             self.send_header("Content-Length", str(len(body)))
             if status == 503:
-                self.send_header("Retry-After", "60")
+                self.send_header("Retry-After", str(retry_seconds))
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.end_headers()
@@ -183,6 +215,8 @@ class _Server(ThreadingMixIn, HTTPServer):
     # Do not wait for a slow sender when the service stops.
     block_on_close = False
     allow_reuse_address = True
+    # Several agents may connect at the same moment. With the usual 5, some of them get an error.
+    request_queue_size = MAX_CONNECTIONS
 
     def __init__(self, family, address, port, receiver):
         self.address_family, self.receiver = family, receiver
@@ -235,11 +269,11 @@ class Receiver:
 
     def __init__(self, log, root=None, clock=time.time_ns):
         self.log, self.clock = log, clock
-        self.spool = Spool(root or spool_dir())
+        self.spool, self.room = Spool(root or spool_dir()), _Room()
         self.servers, self.port, self.thread = [], None, None
         # (inputs, content mode), replaced as a whole because other threads read it.
         self.rules = {}, DEFAULT_CONTENT
-        # One request is decoded at a time, so that many large ones cannot fill the memory together.
+        # One request is decompressed and decoded at a time, so that many large ones cannot fill the memory together.
         self.lock = threading.Lock()
 
     def configure(self, config):
@@ -290,9 +324,10 @@ class Receiver:
             server.server_close()
         self.servers, self.port = [], None
 
-    def receive(self, signal, body, is_json):
+    def receive(self, signal, body, is_json, packed=False):
         """Save one request. Return the answer, or raise Refused."""
         with self.lock:
+            body = _gunzip(body) if packed else bytes(body)
             batch = Batch(*self.rules, self.clock())
             try:
                 batch.add(signal, otlp_in.decode(signal, body, is_json))
