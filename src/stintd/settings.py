@@ -21,7 +21,7 @@ SETTINGS = "config.json"
 CREDENTIALS = "credentials.json"
 PRICES = "prices.json"
 SOURCE_IDS = (
-    "claude", "claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app", "opencode",
+    "claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "opencode",
 )
 SOURCE_KEYS = {"enabled", "directories"}
 KNOWN_TOP = {

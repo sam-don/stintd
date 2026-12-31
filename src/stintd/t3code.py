@@ -39,6 +39,11 @@ def state_dir(environ=os.environ):
     return Path(home or Path(environ.get("HOME") or Path.home()) / ".t3") / "userdata"
 
 
+def antigravity_dir(environ=os.environ):
+    """The folder in which T3 Code keeps a data folder for each of its Antigravity instances."""
+    return state_dir(environ) / "providers" / "antigravity"
+
+
 @dataclass(frozen=True)
 class Server:
     """The running T3 Code servers that own this folder."""

@@ -15,3 +15,4 @@ old one. Add a new one that replaces it.
 10. [A cost is fixed when it is saved](0010-cost-fixed-when-saved.md)
 11. [Record the orchestrator separately from agent and client](0011-orchestrator-field-and-label.md)
 12. [Report Claude Agent SDK runs as sdk and use a T3 Code entrypoint as an orchestrator sign](0012-claude-sdk-client-and-entrypoint-orchestrator.md)
+13. [Read Antigravity in T3 Code's folders, and take the orchestrator from them](0013-t3-code-antigravity-folders.md)

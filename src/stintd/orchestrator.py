@@ -96,10 +96,10 @@ class Look:
         known = {s.pid: s for s in sessions if _own_process(s)}
         return self.herdr.sessions(known) if self.herdr else []
 
-    def add_to(self, sessions, agents=None):
+    def add_to(self, sessions, sources=None):
         """The same sessions with their orchestrator, and those that only an orchestrator knows about.
 
-        `agents` are the ones to show, or None for all of them.
+        `sources` are the ids of the sources to show the latter for, or None for all of them.
         """
         in_terminals = self._in_terminals(sessions)
         told = {session.pid: terminal for session, terminal in in_terminals if terminal}
@@ -116,9 +116,13 @@ class Look:
         shown = {(s.agent, s.session_id) for s in sessions}
         extra = [_from_terminal(replace(session, orchestrator=herdr.NAME), terminal) for session, terminal in in_terminals
                  if self._orchestrator(session) == herdr.NAME]
-        for session in [*extra, *self.open]:
+        # T3 Code runs Antigravity in folders of its own, which are a source of their own.
+        apart = {"antigravity": "antigravity-acp"}
+        named = [(session, session.agent) for session in extra]
+        named += [(session, apart.get(session.agent, session.agent)) for session in self.open]
+        for session, source in named:
             key = session.agent, session.session_id
-            if key not in shown and (agents is None or session.agent in agents):
+            if key not in shown and (sources is None or source in sources):
                 shown.add(key)
                 found.append(session)
         return found

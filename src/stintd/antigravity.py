@@ -1,4 +1,4 @@
-"""Turn conversations of the Antigravity CLI and app into events.
+"""Turn conversations of the Antigravity CLI, app, and ACP server into events.
 
 The transcript has one JSON object per step: what the user asked, each model call
 with its tokens, and each tool result. It is only ever added to. Its times are when
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from stintd import t3code
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
 from stintd.transcript import Subagent, Tail, Transcript, as_count, as_dict, as_json_text, as_text, parse_time, read_only
@@ -106,9 +107,11 @@ class Follower:
 
     keep = False
 
-    def __init__(self, path, client="cli", content=DEFAULT_CONTENT):
+    def __init__(self, path, client="cli", content=DEFAULT_CONTENT, orchestrator=None):
         self.path = Path(path)
         self.client = client
+        # What the folder says ran it, or None. Kept as a hint, never written on the events here.
+        self.orchestrator = orchestrator
         self.content = content
         self.keep_messages = content in ("no_tool_content", "full")
         self.keep_tools = content == "full"
@@ -289,6 +292,8 @@ class Follower:
             out.turns.append(Turn(**common, id=turn.id, origin=turn.origin, start_ns=turn.start_ns,
                                   end_ns=turn.end_ns, outcome=turn.outcome, client=self.client,
                                   project=self.project, prompt=turn.prompt))
+        if self.orchestrator:
+            out.hints = {(event.type, event.id): self.orchestrator for event in (*out.turns, *out.model_calls)}
         return out
 
     def forget(self, events):
@@ -352,3 +357,44 @@ class AntigravityApp(Antigravity):
     name = "antigravity app"
     client = "app"
     folder = "antigravity"
+
+
+class AntigravityAcp(Antigravity):
+    """Antigravity's ACP server, as T3 Code runs it.
+
+    T3 Code gives each of its Antigravity instances a data folder of its own, with the same files
+    as the CLI's. They are all below one folder, so one that is made later is found too.
+    """
+
+    id = "antigravity-acp"
+    name = "antigravity acp"
+    client = "acp"
+    folder = "antigravity-acp"
+    orchestrator = t3code.NAME
+
+    def __init__(self, directory=None):
+        self.directory = Path(directory or t3code.antigravity_dir())
+        self.root = self.directory
+
+    def watches(self, parts):
+        # <instance>/antigravity-acp/brain, and below that the same as for the CLI.
+        inner = (self.folder, "brain")
+        return parts[1:3] == inner[: max(0, len(parts) - 1)] and super().watches(parts[3:])
+
+    def source_of(self, path):
+        if path.parts[-3:] != LOG or len(path.parents) < 7 or path.parents[6] != self.root:
+            return None
+        return path if path.parts[-6:-4] == (self.folder, "brain") else None
+
+    def find(self):
+        return sorted(self.root.glob("/".join(("*", self.folder, "brain", "*", *LOG))))
+
+    def follow(self, path, content=DEFAULT_CONTENT):
+        return Follower(path, self.client, content=content, orchestrator=self.orchestrator)
+
+    def holds(self, session_id):
+        """Whether one of the instances has this conversation."""
+        try:
+            return any((instance / self.folder / "brain" / session_id).is_dir() for instance in self.root.iterdir())
+        except (OSError, ValueError):
+            return False

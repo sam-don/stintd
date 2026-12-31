@@ -301,7 +301,8 @@ class Store:
         installed = self.db.execute("SELECT value FROM meta WHERE key = 'installed_ns'").fetchone()[0]
         known = {(source, path) for source, path in self.db.execute("SELECT source, path FROM roots")}
         files = [Path(path) for (path,) in self.db.execute("SELECT path FROM files")]
-        defaults = default_sources()
+        # Those versions could not read this one, so its older usage must not count as today's.
+        defaults = [source for source in default_sources() if source.id != "antigravity-acp"]
         default_roots = {str(source.root) for source in defaults}
         customs = [
             source for source in self.sources
