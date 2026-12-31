@@ -10,7 +10,7 @@ from unittest import mock
 
 import isolated  # noqa: F401
 from stintd import history, service, store
-from stintd.claude_transcript import Claude, Cowork
+from stintd.claude_transcript import Claude, Cowork, parse_time
 from stintd.events import Tokens
 from stintd.opencode import OpenCode
 from stintd.orchestrator import Origin
@@ -411,7 +411,7 @@ class ClaudeDesktop(Case):
         sync_store = Store(self.temp / name / "sync.db", "h", 0)
         self.addCleanup(sync_store.close)
         if saved_origins:
-            sync_store.save_origins(saved_origins)
+            sync_store.save_origins(saved_origins, 0)
         Collector(sync_store, [source], origins=lambda _: dict(live_origins)).collect(now)
         sync_turns = sync_store.db.execute("SELECT id, client, orchestrator FROM turns ORDER BY id").fetchall()
         sync_calls = sync_store.db.execute("SELECT id, client, orchestrator FROM model_calls ORDER BY id").fetchall()
@@ -419,7 +419,7 @@ class ClaudeDesktop(Case):
         hist_dir = self.temp / name / "hist"
         if saved_origins:
             hist_store = Store(hist_dir / "state.db", "h", 0)
-            hist_store.save_origins(saved_origins)
+            hist_store.save_origins(saved_origins, 0)
             hist_store.close()
         with mock.patch("stintd.history.live.origins", lambda _: dict(live_origins)):
             with history.open_history([source], now_ns=now, directory=hist_dir) as report:
@@ -501,6 +501,57 @@ class ClaudeDesktop(Case):
         turns, calls, _ = self._run_both_paths("surrogate-hint", {"s1.jsonl": surrogate_rows}, {})
         self.assertEqual(turns, [("p?", "sdk", "t3code")])
         self.assertEqual(calls, [("m?", "sdk", "t3code")])
+
+    def test_a_better_copy_without_a_hint_drops_the_hint_of_a_worse_one(self):
+        # The original is read first. The copy ends later and has more tokens, so it is the one that counts.
+        worse = self._turn_rows("p1", "m1", 0, "t3-code")
+        better = self._turn_rows("p1", "m1", 1, "cli")
+        better[1]["message"]["usage"]["output_tokens"] = 2
+        fork = [{"type": "derived-from", "sessions": [{"id": "s1", "via": "fork"}]}]
+        turns, calls, _ = self._run_both_paths("better-without-hint", {"s1.jsonl": worse, "s2.jsonl": fork + better}, {})
+        self.assertEqual(turns, [("p1", "cli", None)])
+        self.assertEqual(calls, [("m1", "cli", None)])
+        # The other way round, the hint of the better copy counts.
+        worse, better = self._turn_rows("p1", "m1", 0, "cli"), self._turn_rows("p1", "m1", 1, "t3-code")
+        better[1]["message"]["usage"]["output_tokens"] = 2
+        turns, calls, _ = self._run_both_paths("better-with-hint", {"s1.jsonl": worse, "s2.jsonl": fork + better}, {})
+        self.assertEqual(turns, [("p1", "sdk", "t3code")])
+        self.assertEqual(calls, [("m1", "sdk", "t3code")])
+
+    def test_a_t3_turn_after_running_in_neither_keeps_its_hint(self):
+        neither = {("claude", "s1"): Origin(None)}
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                folder = self.temp / f"restart-{restart}"
+                path = folder / "claude" / "projects" / "demo" / "s1.jsonl"
+                path.parent.mkdir(parents=True)
+
+                def collect(saved, collector, rows, at, found):
+                    with path.open("a") as file:
+                        file.writelines(json.dumps(row) + "\n" for row in rows)
+                    collector = collector or Collector(saved, [Claude(folder / "claude")])
+                    collector.origins = lambda _: found
+                    self.assertEqual(collector.collect(parse_time(f"2026-12-20T11:{at}Z"))[1], [])
+                    return collector
+
+                saved = Store(folder / "state.db", "h", 0)
+                # Seen in neither 9 seconds after p2 ended, so p1 and both calls are saved and p2 is not yet.
+                rows = self._turn_rows("p1", "m1", 0, "cli") + self._turn_rows("p2", "m2", 1, "t3-code")
+                collector = collect(saved, None, rows, "01:10", neither)
+                self.assertEqual(saved.db.execute("SELECT id, orchestrator FROM turns").fetchall(), [("p1", None)])
+                if restart:
+                    saved.close()
+                    saved, collector = Store(folder / "state.db", "h", 0), None
+                self.addCleanup(saved.close)
+                # The session has ended, so this look knows nothing about it.
+                collect(saved, collector, self._turn_rows("p3", "m3", 5, "t3-code"), "07:00", {})
+                turns = dict(saved.db.execute("SELECT id, orchestrator FROM turns"))
+                calls = dict(saved.db.execute("SELECT id, orchestrator FROM model_calls"))
+                # p3 began after that look, so it does not matter whether the look is remembered.
+                self.assertEqual((turns["p1"], turns["p3"]), (None, "t3code"))
+                self.assertEqual(calls, {"m1": None, "m2": None, "m3": "t3code"})
+                # p2 began before it. The look is only remembered while the service runs.
+                self.assertEqual(turns["p2"], "t3code" if restart else None)
 
 
 if __name__ == "__main__":

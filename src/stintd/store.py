@@ -216,8 +216,8 @@ class Store:
         self.host = host
         self.attributes = {}
         self.sources = list(sources or [])
-        # Sessions live detection saw running in neither orchestrator.
-        self._cleared = set()
+        # When live detection last saw each session run in neither orchestrator.
+        self._cleared = {}
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
         self.db.execute("PRAGMA journal_mode = WAL")
         with self._transaction():
@@ -402,14 +402,17 @@ class Store:
         """What ran each session, as {(agent, session id): Origin}."""
         return saved_origins(self.db)
 
-    def save_origins(self, found):
-        """Remember what runs each session, because its last events are saved after it ends."""
+    def save_origins(self, found, now_ns):
+        """Remember what runs each session, because its last events are saved after it ends.
+
+        That a session runs in neither is only remembered until the service stops.
+        """
         cleaned = {tuple(map(clean_text, key)): origin for key, origin in found.items()}
         for key, origin in cleaned.items():
             if origin.orchestrator is None:
-                self._cleared.add(key)
+                self._cleared[key] = now_ns
             else:
-                self._cleared.discard(key)
+                self._cleared.pop(key, None)
         known = self.origins()
         joined = remember(known, cleaned)
         if joined == known:
@@ -485,13 +488,13 @@ class Store:
         `stat` is (size, time). It must be from before the file was read, so that a later write is
         noticed next time. `copies` maps (agent, type, id) to every path that held that event.
         `hints` maps (agent, type, id) to a fallback orchestrator used only when a session has no
-        saved origin and live detection did not report it running in neither orchestrator.
+        saved origin and live detection did not see it run in neither orchestrator since the event started.
         """
         fresh = []
         chosen = {}
         origins = self.origins()
-        for key in self._cleared:
-            origins.setdefault(key, Origin(None))
+        for key, seen_ns in self._cleared.items():
+            origins.setdefault(key, Origin(None, seen_ns=seen_ns))
         cleaned_hints = {tuple(map(clean_text, key)): value for key, value in (hints or {}).items()}
         paths_for = {key: list(paths) for key, paths in (copies or {}).items()}
         with self._transaction():

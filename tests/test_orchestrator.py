@@ -836,12 +836,36 @@ class Saved(Case):
             for since, name in ((0, "herdr"), (1, None)):
                 self.assertEqual(label(event, {key: Origin("herdr", since)}).orchestrator, name)
 
+    def test_seen_in_neither_covers_only_what_had_started(self):
+        key, hints = ("claude", "s1"), {("claude", "turn", "t1"): "t3code"}
+        # turn() starts at 999.
+        for origins, name in (
+            ({}, "t3code"),
+            ({key: Origin(None)}, None),
+            ({key: Origin(None, seen_ns=1000 * SECOND)}, None),
+            ({key: Origin(None, seen_ns=999 * SECOND)}, None),
+            ({key: Origin(None, seen_ns=998 * SECOND)}, "t3code"),
+            ({key: Origin(None, seen_ns=0)}, "t3code"),
+        ):
+            with self.subTest(origins=origins):
+                self.assertEqual(label(turn(), origins, hints).orchestrator, name)
+        # Without a start, it is not known to have started later.
+        self.assertIsNone(label(replace(turn(), start_ns=None), {key: Origin(None, seen_ns=1)}, hints).orchestrator)
+
+    def test_the_last_look_that_saw_neither_counts(self):
+        store = self.store()
+        for at in (900, 1100):
+            store.save_origins({("claude", "s1"): Origin(None)}, at * SECOND)
+        turns = [turn("t1", at=1000), turn("t2", at=1200)]
+        store.record([("f", (1, 1), turns)], 2000 * SECOND, hints={("claude", "turn", t.id): "t3code" for t in turns})
+        self.assertEqual(store.db.execute("SELECT id, orchestrator FROM turns ORDER BY id").fetchall(), [("t1", None), ("t2", "t3code")])
+
     def test_totals_continue_and_an_orchestrator_starts_from_zero(self):
         store = self.store()
         store.record([("f", (1, 1), [turn(), call()])], 2000 * SECOND)
         before = store.counters()
         store.counters_sent(before, 2000 * SECOND)
-        store.save_origins({("claude", "s1"): Origin("herdr")})
+        store.save_origins({("claude", "s1"): Origin("herdr")}, 2000 * SECOND)
         store.record([("f", (2, 2), [turn(), call(), turn("t2"), call("m2")])], 2100 * SECOND)
         after = store.counters()
         self.assertEqual([c for c in after if "orchestrator" not in c.labels], [replace(c, sent=c.value) for c in before])
@@ -877,7 +901,7 @@ class Saved(Case):
         self.assertEqual(store.counters(), counters)
         self.assertEqual(store.db.execute("SELECT count(*) FROM files").fetchone()[0], 1, "no need to read again")
         self.assertEqual(store.db.execute("SELECT id, orchestrator FROM turns").fetchall(), [("t1", None)])
-        store.save_origins({("claude", "s1"): Origin("t3code")})
+        store.save_origins({("claude", "s1"): Origin("t3code")}, 2000 * SECOND)
         store.record([("f", (2, 2), [turn("t2"), call("m2")])], 2100 * SECOND)
         self.assertEqual(store.db.execute("SELECT orchestrator FROM model_calls WHERE id = 'm2'").fetchone()[0], "t3code")
 
@@ -902,7 +926,7 @@ class Saved(Case):
         with closing(sqlite3.connect(self.temp / "state.db")) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         store = self.store()
-        store.save_origins({("claude", "s1"): Origin("t3code")})
+        store.save_origins({("claude", "s1"): Origin("t3code")}, 2000 * SECOND)
         store.record([("f", (2, 2), [turn("t2", at=1001)])], 2100 * SECOND)
         with history.open_history([], directory=self.temp) as report:
             self.assertEqual(history.session_rows(report, span)[0]["orchestrator"], "t3code")
