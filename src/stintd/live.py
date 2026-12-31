@@ -2,6 +2,9 @@
 
 Nothing here writes to an agent's files, and every format is undocumented, so each
 reader was built from what running agents were seen to do. See docs/design.md.
+
+Each source calls its own reader in live(). They are here, and not beside the source, because
+they share how to read locks and processes.
 """
 
 import base64
@@ -16,7 +19,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from stintd import claude_state, grok_app, orchestrator, t3code
-from stintd.sources import is_dir
+from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
@@ -27,6 +30,10 @@ from stintd.transcript import as_count, as_dict, as_text, read_only
 from stintd.wire import fields, message, whole
 
 MILLISECOND = 1_000_000
+
+
+def claude(config=None, proc=PROC):
+    return claude_state.read_sessions(config, proc)
 
 
 def lock_holders(proc=PROC):
@@ -311,65 +318,14 @@ def opencode(root=None, proc=PROC, state_home=None):
     return sessions
 
 
-READERS = {"claude": claude_state.read_sessions, "antigravity": antigravity, "antigravity app": antigravity_app,
-           "grok": grok, "grok app": grok_build, "opencode": opencode}
-
-
 def _live_one(source, proc=PROC):
-    if source.id == "claude":
-        return claude_state.read_sessions(source.directory, proc)
-    if source.id == "antigravity":
-        return antigravity(source.directory, proc)
-    if source.id == "antigravity-app":
-        return antigravity_app(source.directory, proc)
-    if source.id == "grok":
-        return grok(source.directory, proc)
-    if source.id == "grok-app":
-        return grok_build(source.directory, proc)
-    if source.id == "opencode":
-        return opencode(source.directory, proc)
-    return []
-
-
-def _live_folders(source):
-    if source.id == "claude":
-        return [source.directory / "sessions"]
-    if source.id in ("antigravity", "antigravity-app"):
-        return [source.directory / "conversations", source.directory / "presence"]
-    if source.id == "grok":
-        found = [source.root, source.directory / "session-writers"]
-        try:
-            found += [source.root / lock.stem for lock in (source.directory / "session-writers").glob("*.lock")]
-        except OSError:
-            pass
-        return found
-    if source.id in ("grok-app", "opencode"):
-        return [source.root]
-    return []
+    return source.live(proc)
 
 
 def folders(sources=None):
     """The folders whose files change when the answer of read_all() may change."""
-    if sources is None:
-        grok_root = Grok().root
-        found = [claude_state.config_dir() / "sessions", grok_root, grok_root.parent / "session-writers",
-                 grok_app.GrokApp().root, OpenCode().root]
-        # Grok keeps each session in a folder of its own.
-        try:
-            found += [grok_root / lock.stem for lock in (grok_root.parent / "session-writers").glob("*.lock")]
-        except OSError:
-            pass
-        for source in (Antigravity(), AntigravityApp()):
-            found += [source.root.parent / "conversations", source.root.parent / "presence"]
-        return [folder for folder in found if is_dir(folder)] + orchestrator.folders()
-    found = []
-    for source in sources:
-        found += _live_folders(source)
+    found = [folder for source in (default_sources() if sources is None else sources) for folder in source.live_folders()]
     return [folder for folder in found if is_dir(folder)] + orchestrator.folders()
-
-
-# The sources whose sessions herdr and T3 Code can run.
-RUN_BY_OTHERS = ("claude", "antigravity", "antigravity-acp", "grok", "opencode")
 
 
 def origins(sources, look=None):
@@ -378,7 +334,7 @@ def origins(sources, look=None):
     for source in sources:
         # In the others, one process runs every session, so it says nothing about each.
         # Antigravity's ACP server is one of them.
-        if getattr(source, "id", None) in ("claude", "antigravity", "grok"):
+        if getattr(source, "own_process", False):
             try:
                 sessions += _live_one(source)
             except orchestrator.ERRORS:
@@ -406,14 +362,14 @@ def read_all(readers=None, sources=None, look=None):
     `readers` replaces every reader, so then only `look` adds what an orchestrator knows.
     """
     sessions, problems = [], []
-    if readers is None and sources is not None:
-        for source in sources:
+    if readers is None:
+        for source in default_sources() if sources is None else sources:
             try:
                 sessions += _live_one(source)
             except (OSError, ValueError, sqlite3.Error) as error:
                 problems.append(f"cannot read {source.name} sessions: {error}")
     else:
-        for agent, read in (readers or READERS).items():
+        for agent, read in readers.items():
             try:
                 sessions += read()
             except (OSError, ValueError, sqlite3.Error) as error:
@@ -430,9 +386,8 @@ def read_all(readers=None, sources=None, look=None):
     if readers is None or look:
         look = look or orchestrator.Look()
         # Someone who left out an agent's usual folder does not want the sessions in it.
-        # The apps share an agent with a command line, but herdr and T3 Code do not run them.
-        shown = None if sources is None else {
-            s.id for s in sources if getattr(s, "configured", None) == "default" and s.id in RUN_BY_OTHERS}
+        # herdr and T3 Code name the command line of an agent. The apps have other ids.
+        shown = None if sources is None else {s.id for s in sources if getattr(s, "configured", None) == "default"}
         unique = _name_acp(look.add_to(unique, shown), sources)
         problems += look.problems
     return unique, problems

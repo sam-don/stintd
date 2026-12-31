@@ -51,7 +51,7 @@ TARGETS = {
     # Every module that reads an agent's files, and the helpers they share.
     "parsers": (
         "antigravity", "claude_state", "claude_transcript", "grok", "grok_app", "opencode", "transcript", "wire",
-        "orchestrator", "herdr", "processes", "t3code",
+        "orchestrator", "herdr", "processes", "t3code", "source", "registry", "guard",
     ),
 }
 TARGET_FILES = tuple(f"src/stintd/{name}.py" for names in TARGETS.values() for name in names)

@@ -42,6 +42,12 @@ class Transcript:
         )
 
 
+def originals_first(transcript):
+    """Sorts transcripts so that one comes before those that can begin with a copy of it."""
+    helper = transcript.subagent
+    return helper is not None, transcript.fork, transcript.session_id, helper.id if helper else ""
+
+
 def parse_time(value):
     """Return whole nanoseconds since 1970, or 0 when there is no usable time."""
     if not isinstance(value, str):

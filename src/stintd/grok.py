@@ -16,6 +16,8 @@ from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
+from stintd.processes import PROC
+from stintd.source import Source, home_dir
 from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 from stintd.wire import fields, message, whole
 
@@ -272,13 +274,21 @@ class Follower:
                 turn.tools = []
 
 
-class Grok:
+class Grok(Source):
     agent = AGENT
     id = "grok"
     name = "grok"
 
+    environment = ("GROK_HOME",)
+    inner = ("agent-host",)
+    own_process = True
+
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return Path(environ.get("GROK_HOME") or home_dir(environ) / ".grok")
+
     def __init__(self, home=None):
-        self.directory = Path(home or os.environ.get("GROK_HOME") or Path.home() / ".grok")
+        super().__init__(home)
         self.root = self.directory / "agent-host" / "sessions"
 
     def watches(self, parts):
@@ -305,8 +315,15 @@ class Grok:
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, content=content)
 
-    def read(self, path, content="full"):
-        return Follower(path, content=content).update()
+    def live(self, proc=PROC):
+        from stintd import live
 
-    def originals(self, transcripts):
-        return [(t, t) for t in transcripts]
+        return live.grok(self.directory, proc)
+
+    def live_folders(self):
+        writers = self.directory / "session-writers"
+        try:
+            # Grok keeps each session in a folder of its own.
+            return [self.root, writers, *(self.root / lock.stem for lock in writers.glob("*.lock"))]
+        except OSError:
+            return [self.root, writers]

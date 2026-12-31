@@ -394,13 +394,15 @@ def today_usage(directory=None, now_ns=None):
 def configured_read():
     """Live sessions from the configured sources, as `stintd status` reads them."""
     from stintd.settings import Settings
-    from stintd.sources import open_sources
+    from stintd.sources import described, open_sources
 
     try:
-        sources = open_sources(Settings().load())
+        broken = []
+        sources = open_sources(Settings().load(), problems=broken)
     except (OSError, ValueError) as error:
         return [], [f"settings: {error}"]
-    return live.read_all(sources=sources)
+    sessions, problems = live.read_all(sources=sources)
+    return sessions, [*described(broken), *problems]
 
 
 def poll_snapshot(read=None, usage=None):

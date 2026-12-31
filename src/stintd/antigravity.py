@@ -7,6 +7,7 @@ Antigravity keeps beside it. Both formats are undocumented.
 """
 
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,8 @@ from urllib.parse import unquote, urlsplit
 from stintd import t3code
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
+from stintd.processes import PROC
+from stintd.source import Source, home_dir
 from stintd.transcript import Subagent, Tail, Transcript, as_count, as_dict, as_json_text, as_text, parse_time, read_only
 from stintd.wire import fields, message, whole
 
@@ -311,15 +314,21 @@ class Follower:
         self.turns = [t for t in self.turns[:-1] if ("turn", t.id) not in saved] + self.turns[-1:]
 
 
-class Antigravity:
+class Antigravity(Source):
     agent = AGENT
     id = "antigravity"
     name = "antigravity"
     client = "cli"
     folder = "antigravity-cli"
+    inner = ("brain", "conversations", "presence")
+    own_process = True
+
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return home_dir(environ) / ".gemini" / cls.folder
 
     def __init__(self, home=None):
-        self.directory = Path(home or Path.home() / ".gemini" / self.folder)
+        super().__init__(home)
         self.root = self.directory / "brain"
 
     def watches(self, parts):
@@ -336,18 +345,16 @@ class Antigravity:
     def find(self):
         return sorted(self.root.glob("/".join(("*", *LOG))))
 
-    def stat(self, path):
-        stat = path.stat()
-        return stat.st_size, stat.st_mtime_ns
-
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, self.client, content=content)
 
-    def read(self, path, content="full"):
-        return self.follow(path, content=content).update()
+    def live(self, proc=PROC):
+        from stintd import live
 
-    def originals(self, transcripts):
-        return [(t, t) for t in transcripts]
+        return live.antigravity(self.directory, proc, kind=type(self))
+
+    def live_folders(self):
+        return [self.directory / "conversations", self.directory / "presence"]
 
 
 class AntigravityApp(Antigravity):
@@ -357,6 +364,7 @@ class AntigravityApp(Antigravity):
     name = "antigravity app"
     client = "app"
     folder = "antigravity"
+    own_process = False
 
 
 class AntigravityAcp(Antigravity):
@@ -371,9 +379,21 @@ class AntigravityAcp(Antigravity):
     client = "acp"
     folder = "antigravity-acp"
     orchestrator = t3code.NAME
+    # One server runs every session of an instance.
+    own_process = False
+
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return t3code.antigravity_dir(environ)
+
+    @classmethod
+    def outer_folder(cls, path):
+        # <directory>/<instance>/antigravity-acp, or a folder inside that
+        data = path.parent if path.name in cls.inner else path
+        return data.parent.parent if data.name == cls.folder else None
 
     def __init__(self, directory=None):
-        self.directory = Path(directory or t3code.antigravity_dir())
+        super().__init__(directory)
         self.root = self.directory
 
     def watches(self, parts):
@@ -391,6 +411,13 @@ class AntigravityAcp(Antigravity):
 
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, self.client, content=content, orchestrator=self.orchestrator)
+
+    def live(self, proc=PROC):
+        # Only T3 Code knows, so live.py takes them from there.
+        return []
+
+    def live_folders(self):
+        return []
 
     def holds(self, session_id):
         """Whether one of the instances has this conversation."""
