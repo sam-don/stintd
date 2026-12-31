@@ -134,8 +134,9 @@ Sam's decision, and the plan must then say why.
 
 ## To resume
 
-- Blood is in `~/.local/opt/blood-0.0.28`. Its source, test stores and logs are in
-  `~/.cache/stintd-blood-gate`; `res/SUMMARY` has one line per folder.
+- Blood is in `~/.local/opt/blood-0.0.28`. Its source and the test logs are in
+  `~/.cache/stintd-blood-gate`; `res/SUMMARY` has one line per folder. The test stores were deleted
+  to free 10 GB, and Blood rebuilds them.
 - `tools/bl` there runs one command under the limits and holds the lock.
 - Open questions: does the gate rule change, and can the eleven folders run on a machine with more
   memory, or file by file?
