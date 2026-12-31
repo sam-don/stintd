@@ -19,8 +19,8 @@ from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
 from stintd.settings import (
-    COMPRESSIONS, CREDENTIALS, ENCODINGS, SETTINGS, SIGNALS, SOURCE_IDS, Settings, _load, _save, basic,
-    check_ca_file, check_header_name, check_signal, server,
+    COMPRESSIONS, CREDENTIALS, DEFAULT_RECEIVER_PORT, ENCODINGS, SETTINGS, SIGNALS, SOURCE_IDS, Settings,
+    _load, _save, basic, check_ca_file, check_header_name, check_signal, server,
 )
 from stintd.sources import folder_problem, open_sources, resolved_directories
 from stintd.sync import state_dir
@@ -69,6 +69,9 @@ def add_arguments(parser):
         parser.add_argument(f"--{signal}-ca-file", help=f"CA file for the custom {signal} address, or none")
     parser.add_argument("--content", choices=CONTENT_MODES, help="what traces may include (default: metadata_only)")
     parser.add_argument("--project-path", choices=PROJECT_MODES, help="what traces say about the project (default: none)")
+    parser.add_argument("--otlp-receiver", choices=("on", "off"),
+                        help="let programs on this computer send their telemetry to stintd (default: off)")
+    parser.add_argument("--otlp-receiver-port", type=int, help=f"its port (default: {DEFAULT_RECEIVER_PORT})")
     parser.add_argument("--clear-backend", action="store_true", help="let --mode local remove the saved addresses")
     parser.add_argument("--install-service", action="store_true", help="install and start the background service")
 
@@ -511,6 +514,13 @@ class Wizard:
         self.exported("project_path", "What may traces say about the project?", PROJECT_HELP, DEFAULT_PROJECT,
                       draft.project_path(), draft.set_project_path, moved, destination)
 
+    def receiver(self):
+        """Not a question, because it needs a setting in the other program too."""
+        if self.args.otlp_receiver_port is not None:
+            self.draft.set_receiver_port(self.args.otlp_receiver_port)
+        if self.args.otlp_receiver is not None:
+            self.draft.set_receiver(self.args.otlp_receiver == "on")
+
     def exported(self, option, question, options, private, current, save, moved, destination):
         """Choose one privacy mode. More data, or a new destination for it, must be agreed to."""
         given, names = getattr(self.args, option), list(options)
@@ -554,6 +564,8 @@ class Wizard:
             say(f"  {signal:<12}  {address(backend.url)} ({', '.join(extra)})")
         say(f"  {'content':<12}  {config.content}")
         say(f"  {'project-path':<12}  {config.project_path}")
+        if config.otlp_receiver:
+            say(f"  {'receiver':<12}  http://127.0.0.1:{config.otlp_receiver_port}")
         off = [source_id for source_id in SOURCE_IDS if not config.sources[source_id].enabled]
         if off:
             say(f"  {'disabled':<12}  {', '.join(off)}")
@@ -675,6 +687,7 @@ def prepare(args):
         say()
     wizard.backend()
     wizard.privacy()
+    wizard.receiver()
     problem = wizard.conflict()
     if problem:
         raise ValueError(problem)

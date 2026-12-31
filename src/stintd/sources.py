@@ -28,6 +28,7 @@ from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
 from stintd.opencode import NAME, OpenCode
+from stintd.otlp_source import OtlpSource, spool_dir
 from stintd.settings import SOURCE_IDS, SourceConfig
 from stintd.t3code import antigravity_dir
 
@@ -178,6 +179,9 @@ def open_sources(config=None, environ=os.environ, include_disabled=False, check_
                 elif other is None:
                     enabled_roots[data] = source_id
             opened.append(instance)
+    # What the receiver saved is still read after it is turned off.
+    if config is not None and (config.otlp_receiver or is_dir(spool_dir(environ))):
+        opened.append(OtlpSource(spool_dir(environ)))
     return opened
 
 

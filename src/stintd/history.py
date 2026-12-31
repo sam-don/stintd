@@ -13,7 +13,7 @@ from datetime import time as clock
 from pathlib import Path, PurePath
 from urllib.parse import quote
 
-from stintd import live
+from stintd import inputs, live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import label, remember
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
@@ -138,7 +138,7 @@ def _ready(event, now_ns):
     return when is not None and when <= now_ns
 
 
-def _collect_transcripts(sources, now_ns, wanted=None):
+def _collect_transcripts(sources, now_ns, wanted=None, periods=None):
     """Parse sessions, keep originals, and return ready events plus problems."""
     problems, complete = [], True
     grouped = {}
@@ -187,6 +187,8 @@ def _collect_transcripts(sources, now_ns, wanted=None):
         seen = set()
         for transcript in kept:
             for event in transcript.events():
+                if not inputs.counts_from(event, transcript.input, periods or {}):
+                    continue
                 key = (event.agent, event.type, event.id)
                 if key in seen:
                     continue
@@ -351,7 +353,7 @@ def open_history(sources, now_ns=None, directory=None):
     directory = Path(directory or state_dir())
     path = directory / STATE
     notes, problems, complete = [], [], True
-    disk, version, has_history, history_ready, files = None, None, False, False, {}
+    disk, version, has_history, history_ready, files, periods = None, None, False, False, {}, {}
 
     if path.exists():
         disk = _connect_ro(path)
@@ -370,6 +372,7 @@ def open_history(sources, now_ns=None, directory=None):
                 row = disk.execute("SELECT value FROM meta WHERE key = 'history_complete_ns'").fetchone()
                 history_ready = bool(row)
                 files = _saved_files(disk)
+                periods = inputs.load(disk)
 
     running = service_running(directory)
     wanted, parse_all = None, False
@@ -385,11 +388,11 @@ def open_history(sources, now_ns=None, directory=None):
 
     extra, hints, sessions = [], {}, 0
     if parse_all:
-        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, periods=periods)
         problems.extend(problems_found)
         complete = complete and collected
     elif wanted:
-        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted, periods)
         problems.extend(problems_found)
         complete = complete and collected
         if sessions:

@@ -18,6 +18,7 @@ from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
 from stintd import doctor, history, live, service, systemd
 from stintd import doctor, live, service, systemd
+from stintd.inputs import DEFAULTS, INPUTS, current_input, file_agents
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import STATES
@@ -470,7 +471,7 @@ def run_sync(args):
     new, waiting, problems = sync(
         open_sources(config), traces, metrics, content=config.content, host=config.host,
         attributes=config.attributes, project_path=config.project_path,
-        stop=changed,
+        stop=changed, inputs=config.active_inputs,
     )
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
@@ -517,6 +518,12 @@ def show_config(args):
     print(f"content      {settings.content()}")
     print(f"project-path {settings.project_path()}")
     print(f"host-name    {settings.host_name()}")
+    receiving, port = settings.receiver()
+    chosen = settings.inputs()
+    if receiving:
+        print(f"otlp-receiver  http://127.0.0.1:{port}")
+    for agent, name in sorted(chosen.items()):
+        print(f"input        {agent}: {name}{'' if receiving else ' (when otlp-receiver is on)'}")
     return 0
 
 
@@ -627,8 +634,49 @@ def resource_command(args):
     return 0
 
 
+def input_command(args):
+    settings = Settings()
+    if args.verb == "set":
+        settings.set_input(args.agent, args.input)
+        if not settings.receiver()[0]:
+            print("This applies once the receiver is on: `stintd config set otlp-receiver on`.", file=sys.stderr)
+        return 0
+    if args.verb == "unset":
+        settings.set_input(args.agent, None)
+        return 0
+    chosen, receiving = settings.inputs(), settings.receiver()[0]
+    agents = {agent: (current_input(agent, chosen if receiving else {}), chosen.get(agent))
+              for agent in sorted({*file_agents(), *DEFAULTS, *chosen})}
+    if args.json:
+        print(json.dumps({"receiver": receiving, "inputs": {agent: used for agent, (used, _) in agents.items()}}, indent=2))
+        return 0
+    width = max(map(len, agents))
+    for agent, (used, wanted) in agents.items():
+        note = "" if wanted is None else "  (chosen)" if used == wanted else f"  ({wanted} when otlp-receiver is on)"
+        print(f"{agent:<{width}}  {used}{note}")
+    print(f"{'others':<{width}}  traces")
+    return 0
+
+
+def set_receiver(settings, name, value):
+    if name == "otlp-receiver":
+        if value not in (None, "on", "off"):
+            raise ValueError("otlp-receiver must be on or off")
+        settings.set_receiver(value == "on")
+    else:
+        if value is not None and not (value.isascii() and value.isdigit() and len(value) <= 5):
+            raise ValueError("otlp-receiver-port must be a number from 1024 to 65535")
+        settings.set_receiver_port(None if value is None else int(value))
+    receiving, port = settings.receiver()
+    if receiving:
+        print(f"Programs on this computer can send OTLP over HTTP to http://127.0.0.1:{port}.")
+    return 0
+
+
 def set_config(args):
     settings = Settings()
+    if args.name.startswith("otlp-receiver"):
+        return set_receiver(settings, args.name, args.value)
     if args.name == "host-name":
         if args.value is not None:
             settings.set_host_name(check_host_name(args.value))
@@ -1038,10 +1086,12 @@ def main(argv=None):
         "content",
         "project-path",
         "host-name",
+        "otlp-receiver",
+        "otlp-receiver-port",
     ]
     change = changes.add_parser("set", help="save an address, format, content mode, project path, or host name")
     change.add_argument("name", choices=names)
-    change.add_argument("value", help=f"an address, json or protobuf, none or gzip, a CA file, a host name, one of: {', '.join(CONTENT_MODES)}, or none, folder, or full")
+    change.add_argument("value", help=f"an address, json or protobuf, none or gzip, a CA file, a host name, one of: {', '.join(CONTENT_MODES)}, or none, folder, or full. on or off for otlp-receiver")
     change.set_defaults(run=set_config)
     change = changes.add_parser("unset", help="stop sending to an address, or reset a setting")
     change.add_argument("name", choices=names)
@@ -1080,6 +1130,18 @@ def main(argv=None):
     item = resource_verbs.add_parser("unset", help="remove one resource attribute")
     item.add_argument("key")
     item.set_defaults(run=resource_command)
+    chosen = changes.add_parser("input", help="choose what counts for each agent: its files, or what it sends")
+    input_verbs = chosen.add_subparsers(dest="verb", required=True)
+    listed = input_verbs.add_parser("list", help="show what counts for each agent")
+    listed.add_argument("--json", action="store_true", help="print JSON")
+    listed.set_defaults(run=input_command)
+    item = input_verbs.add_parser("set", help="count an agent from one input from now on")
+    item.add_argument("agent")
+    item.add_argument("input", choices=INPUTS)
+    item.set_defaults(run=input_command)
+    item = input_verbs.add_parser("unset", help="go back to an agent's default input")
+    item.add_argument("agent")
+    item.set_defaults(run=input_command)
     change = changes.add_parser("login", help="save a token, or a password with --user. It asks, or reads stdin")
     change.add_argument("signal", choices=SIGNALS)
     change.add_argument("--user", help="use a user name and password")

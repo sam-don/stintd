@@ -1,0 +1,618 @@
+"""The OTLP receiver and the rule that every request counts once. All payloads are made up."""
+
+import contextlib
+import gzip
+import http.client
+import io
+import json
+import os
+import select
+import socket
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import isolated  # noqa: F401
+import otlp_payloads as made
+from otlp_payloads import NOON, SECOND, agent, chat, log, logs, span, to_json, to_protobuf, traces
+from stintd import cli, doctor, history, init, inputs, receiver, service, settings, store, sync
+from stintd.claude_transcript import Claude
+from stintd.events import Turn
+from stintd.otlp_source import KEEP_NS, OtlpSource, spool_dir
+from stintd.settings import Settings
+from stintd.watcher import Watcher
+from stintd.wire import fields, message, whole
+
+PROTOBUF, JSON = "application/x-protobuf", "application/json"
+TRACES = traces(chat(2, 1), agent(1))
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class HomeCase(unittest.TestCase):
+    """An empty home with settings of its own."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        names = {"HOME": "home", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_DATA_HOME": "data"}
+        patch = mock.patch.dict(os.environ, {key: str(self.home / name) for key, name in names.items()})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.settings = Settings()
+        self.directory = sync.state_dir()
+        self.port = free_port()
+
+    def configure(self, **data):
+        self.settings.directory.mkdir(parents=True, exist_ok=True)
+        (self.settings.directory / "config.json").write_text(json.dumps(
+            {"otlp_receiver": True, "otlp_receiver_port": self.port, **data}))
+
+    def post(self, body, path="/v1/traces", kind=JSON, method="POST", host="127.0.0.1", **headers):
+        if isinstance(body, dict):
+            body = to_json(body) if kind == JSON else to_protobuf(body)
+        connection = http.client.HTTPConnection(host, self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body, {"Content-Type": kind, **{k.replace("_", "-"): v for k, v in headers.items()}})
+        response = connection.getresponse()
+        return response.status, response.read()
+
+    def cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+
+class Http(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.configure()
+        self.logged = []
+        self.receiver = receiver.Receiver(self.logged.append)
+        self.addCleanup(self.receiver.stop)
+        self.assertIsNone(self.receiver.configure(self.settings.load()))
+        self.source = OtlpSource()
+
+    def events(self):
+        return [event for path in self.source.find() for event in self.source.read(path).events()]
+
+    def refused(self, status, body=b"{}", **options):
+        answer = self.post(body, **options)
+        self.assertEqual(answer[0], status, answer)
+        self.assertEqual(self.source.find(), [])
+        return answer[1]
+
+    def test_json_and_protobuf_with_and_without_gzip(self):
+        for kind, body, empty in ((JSON, to_json(TRACES), b"{}"), (PROTOBUF, to_protobuf(TRACES), b"")):
+            for packed in (False, True):
+                with self.subTest(kind=kind, gzip=packed):
+                    headers = {"Content_Encoding": "gzip"} if packed else {}
+                    self.assertEqual(self.post(gzip.compress(body) if packed else body, kind=kind, **headers), (200, empty))
+                    self.assertEqual([e.type for e in self.events()], ["turn", "model_call"])
+                    self.source.find()[0].unlink()
+
+    def test_saved_before_it_answers(self):
+        self.assertEqual(self.post(TRACES)[0], 200)
+        self.assertEqual(len(self.events()), 2)
+
+    def test_chunks(self):
+        body = to_json(TRACES)
+        chunks = [body[i : i + 100] for i in range(0, len(body), 100)]
+        self.assertEqual(self.post(iter(chunks)), (200, b"{}"))
+        self.assertEqual(len(self.events()), 2)
+
+    def test_one_connection_for_many_requests(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        for number in range(1, 4):
+            connection.request("POST", "/v1/traces", to_json(traces(chat(number))), {"Content-Type": JSON})
+            self.assertEqual(connection.getresponse().read(), b"{}")
+        self.assertEqual(len(self.events()), 3)
+
+    def test_both_loopback_addresses_and_no_other(self):
+        self.assertLessEqual({s.server_address[0] for s in self.receiver.servers}, {"127.0.0.1", "::1"})
+        self.assertIn("127.0.0.1", {s.server_address[0] for s in self.receiver.servers})
+        self.assertEqual({address for _, address in receiver.ADDRESSES}, {"127.0.0.1", "::1"})
+        if len(self.receiver.servers) == 2:
+            self.assertEqual(self.post(TRACES, host="::1")[0], 200)
+
+    def test_an_address_of_this_computer_on_the_network_is_not_open(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                # Sends nothing. It only chooses an address.
+                probe.connect(("192.0.2.1", 9))
+            except OSError:
+                self.skipTest("there is no network")
+            address = probe.getsockname()[0]
+        if settings.is_loopback(address):
+            self.skipTest("there is no network")
+        with self.assertRaises(OSError):
+            socket.create_connection((address, self.port), timeout=2).close()
+
+    def test_other_computers_are_refused(self):
+        server = self.receiver.servers[0]
+        for address in ("192.0.2.7", "10.0.0.1", "0.0.0.0", "2001:db8::1", "::ffff:192.0.2.7", "fe80::1"):
+            self.assertFalse(server.verify_request(None, (address, 5)), address)
+        for address in ("127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"):
+            self.assertTrue(server.verify_request(None, (address, 5)), address)
+        # And once more for each request, should a connection ever get that far.
+        with mock.patch.object(receiver._Server, "verify_request", return_value=True), \
+                mock.patch.object(receiver, "is_loopback", side_effect=lambda host: host != "127.0.0.1"):
+            self.assertIn(b"only programs on this computer", self.refused(403))
+
+    def test_web_pages_are_refused(self):
+        self.refused(403, Origin="http://localhost:3000")
+        for host in ("evil.example", "evil.example:4319", "", "127.0.0.1.evil.example", "192.0.2.1"):
+            with self.subTest(host=host):
+                self.refused(403, Host=host)
+        for kind in ("text/plain", "application/x-www-form-urlencoded", ""):
+            self.refused(415, kind=kind)
+        for host in ("localhost", f"localhost:{self.port}", f"[::1]:{self.port}", "127.0.0.1"):
+            self.assertEqual(self.post(b"{}", Host=host)[0], 200, host)
+
+    def test_only_the_three_paths_and_only_post(self):
+        self.refused(404, path="/v1/profiles")
+        self.refused(404, path="/")
+        for method in ("GET", "PUT", "OPTIONS", "DELETE"):
+            self.assertEqual(self.post(b"", method=method)[0], 501)
+        for path in ("/v1/logs", "/v1/metrics", "/v1/traces/"):
+            self.assertEqual(self.post(b"{}", path=path)[0], 200)
+
+    def test_too_large(self):
+        with mock.patch.object(receiver, "MAX_BODY", 1000):
+            self.refused(413, b"x" * 1001)
+            self.refused(413, iter([b"x" * 600] * 2))
+            # Small as sent, large when decompressed.
+            self.refused(413, gzip.compress(b" " * 100_000), Content_Encoding="gzip")
+            self.assertEqual(self.post(b"{}" + b" " * 998)[0], 200)
+            self.assertEqual(self.post(gzip.compress(b"{}" + b" " * 998), Content_Encoding="gzip")[0], 200)
+
+    def test_a_refused_body_is_not_taken_for_the_next_request(self):
+        inner = to_json(TRACES)
+        hidden = b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%b" % (len(inner), inner)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
+            raw.sendall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n"
+                        b"Content-Length: %d\r\n\r\n%b" % (len(hidden), hidden))
+            answer = b""
+            with contextlib.suppress(ConnectionError):
+                while data := raw.recv(1000):
+                    answer += data
+        self.assertEqual(answer.count(b"HTTP/1.1 "), 1)
+        self.assertEqual(self.source.find(), [])
+
+    def test_without_a_length(self):
+        for header in (b"", b"Content-Length: x\r\n", b"Content-Length: -1\r\n"):
+            with self.subTest(header=header), socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
+                raw.sendall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n" + header + b"\r\n")
+                self.assertIn(b" 411 ", raw.recv(1000))
+
+    def test_a_length_that_is_a_lie_is_not_read(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
+            raw.sendall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                        b"Content-Length: 99999999999\r\n\r\n")
+            self.assertIn(b" 413 ", raw.recv(1000))
+
+    def test_damaged(self):
+        for body, options in (
+            (b"nope", {}), (b"nope", {"kind": PROTOBUF}), (b"[" * 100_000, {}),
+            (b"nope", {"Content_Encoding": "gzip"}), (gzip.compress(b"{}")[:-4], {"Content_Encoding": "gzip"}),
+            (gzip.compress(b"") * 100, {"Content_Encoding": "gzip"}),
+        ):
+            with self.subTest(body=body[:20], **options):
+                self.refused(400, body, **options)
+        self.refused(415, Content_Encoding="br")
+        # It still works afterwards.
+        self.assertEqual(self.post(TRACES)[0], 200)
+
+    def test_damaged_chunks(self):
+        for body in (b"zz\r\n{}\r\n0\r\n\r\n", b"-2\r\n{}\r\n0\r\n\r\n", b"2\r\n{}xx0\r\n\r\n", b"\r\n"):
+            with self.subTest(body=body), socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
+                raw.sendall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                            b"Transfer-Encoding: chunked\r\n\r\n" + body)
+                self.assertIn(b" 400 ", raw.recv(1000))
+
+    def test_errors_are_protobuf_for_protobuf(self):
+        body = self.refused(400, b"nope", kind=PROTOBUF)
+        self.assertEqual(message(fields(body), 2), b"damaged protobuf data")
+
+    def test_a_silent_sender_is_let_go(self):
+        with mock.patch.object(receiver._Handler, "timeout", 0.2), \
+                socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
+            raw.sendall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{")
+            self.assertEqual(raw.recv(1000), b"")
+
+    def test_connections_are_limited(self):
+        server = self.receiver.servers[0]
+        for _ in range(receiver.MAX_CONNECTIONS):
+            self.assertTrue(server.free.acquire(blocking=False))
+        with self.assertRaises((OSError, http.client.HTTPException)):
+            self.post(b"{}")
+        server.free.release()
+        self.assertEqual(self.post(b"{}")[0], 200)
+
+    def test_an_agent_that_is_counted_from_its_files_is_told(self):
+        status, body = self.post(traces(span(1, name="claude_code.llm_request", input_tokens=1, output_tokens=1), service="claude-code"))
+        partial = json.loads(body)["partialSuccess"]
+        self.assertEqual((status, partial["rejectedSpans"], self.source.find()), (200, "1", []))
+        self.assertIn("stintd config input set claude traces", partial["errorMessage"])
+        status, body = self.post(traces(chat(1), service="claude"), kind=PROTOBUF)
+        partial = fields(message(fields(body), 1))
+        self.assertEqual((whole(partial, 1), b"claude is counted from its files" in message(partial, 2)), (1, True))
+
+    def test_no_room_and_no_disk(self):
+        with mock.patch.object(self.receiver.spool, "limit", 10):
+            self.refused(503, TRACES)
+        with mock.patch("stintd.otlp_source._append", side_effect=OSError(28, "No space left on device")):
+            self.assertIn(b"No space left", self.refused(503, TRACES))
+
+    def test_changing_the_settings(self):
+        old, self.port = self.port, free_port()
+        self.configure()
+        self.assertIsNone(self.receiver.configure(self.settings.load()))
+        self.assertEqual(self.post(TRACES)[0], 200)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", old), timeout=2).close()
+        self.configure(otlp_receiver=False)
+        self.assertIsNone(self.receiver.configure(self.settings.load()))
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", self.port), timeout=2).close()
+
+    def test_a_stricter_content_mode_applies_to_what_was_saved(self):
+        text = json.dumps([{"role": "user", "parts": [{"type": "text", "content": "the prompt"}]}])
+        payload = traces(agent(1, gen_ai__input__messages=text))
+        self.configure(content="full")
+        self.receiver.configure(self.settings.load())
+        self.post(payload)
+        self.assertIn(b"the prompt", self.source.find()[0].read_bytes())
+        self.configure()
+        self.receiver.configure(self.settings.load())
+        self.post(payload)
+        self.assertNotIn(b"the prompt", self.source.find()[0].read_bytes())
+
+    def test_no_other_program_may_answer_for_localhost(self):
+        if len(self.receiver.servers) < 2:
+            self.skipTest("there is no IPv6")
+        with socket.create_server(("::1", 0), family=socket.AF_INET6) as other:
+            self.port = other.getsockname()[1]
+            self.configure()
+            self.assertIn(f"port {self.port}", self.receiver.configure(self.settings.load()))
+            self.assertEqual(self.receiver.servers, [])
+
+    def test_a_port_in_use_is_a_problem_and_not_the_end(self):
+        with socket.create_server(("127.0.0.1", 0)) as other:
+            self.port = other.getsockname()[1]
+            self.configure()
+            self.assertIn(f"port {self.port}", self.receiver.configure(self.settings.load()))
+            self.assertEqual(self.receiver.servers, [])
+        self.assertIsNone(self.receiver.configure(self.settings.load()))
+        self.assertEqual(self.post(TRACES)[0], 200)
+
+
+CLAUDE_SESSION = "11111111-1111-4111-8111-111111111111"
+
+
+class ServiceCase(HomeCase):
+    """A service that receives, with a clock of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = NOON
+        self.project = self.home / "home" / ".claude" / "projects" / "demo"
+        self.project.mkdir(parents=True)
+        self.logged = []
+
+    def start(self):
+        opened = sync.open_store(self.directory, self.now)
+        watcher = Watcher()
+        self.receiver = receiver.Receiver(self.logged.append, clock=lambda: self.now)
+        made_service = service.Service(None, self.settings, opened, watcher, clock=lambda: self.now,
+                                       log=self.logged.append, receiver=self.receiver)
+        made_service.collector.origins = lambda sources: {}
+        self.stop = contextlib.ExitStack()
+        self.stop.callback(opened.close)
+        self.stop.callback(watcher.close)
+        self.stop.callback(self.receiver.stop)
+        self.addCleanup(self.stop.close)
+        self.service = made_service
+        self.look()
+        return made_service
+
+    def look(self):
+        self.service.look_at = 0
+        self.service.work()
+
+
+class Once(ServiceCase):
+    """The same requests from files and from telemetry must count once."""
+
+    def in_file(self, number, at):
+        """What Claude Code writes itself about one request, at a number of seconds after NOON."""
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOON // SECOND + at))
+        with (self.project / f"{CLAUDE_SESSION}.jsonl").open("a") as handle:
+            handle.write(json.dumps({
+                "type": "assistant", "sessionId": CLAUDE_SESSION, "timestamp": when,
+                "message": {"id": f"msg_{number}", "model": "claude-opus-5-6", "stop_reason": "end_turn", "content": [],
+                            "usage": {"input_tokens": 100, "output_tokens": 20}},
+            }) + "\n")
+
+    def exported(self, number, at, took=0):
+        """The same request, as it sends it in a span and in a log record."""
+        used = {"model": "claude-opus-5-6", "input_tokens": 100, "output_tokens": 20, "session__id": CLAUDE_SESSION}
+        self.post(traces(span(1, name="claude_code.llm_request", trace=number, start=at - took, end=at, **used), service="claude-code"))
+        self.post(logs(log("api_request", at, body="claude_code.api_request", **used), service="claude-code"), "/v1/logs")
+
+    def request(self, number, at, took=0):
+        self.now = NOON + (at + 1) * SECOND
+        self.in_file(number, at)
+        self.exported(number, at, took)
+        self.look()
+
+    def tokens(self):
+        """What the counters, the days, and the local history each say."""
+        day = store.local_day(self.now)
+        counted = sum(c.value for c in self.service.store.counters() if c.name == "stintd.tokens")
+        days = sum(row["tokens"] for row in store.day_usage(self.directory / sync.STATE, day).values())
+        calls = self.service.store.db.execute("SELECT count(*) FROM model_calls").fetchone()[0]
+        self.assertEqual({counted, days, self.in_history()}, {counted})
+        return calls, counted
+
+    def in_history(self):
+        with history.open_history([Claude(self.home / "home" / ".claude"), OtlpSource()], self.now, self.directory) as report:
+            rows = history.usage_rows(report, history.parse_range(), ["agent"])
+        return sum(row["tokens"][kind] for row in rows for kind in ("input", "output"))
+
+    def test_files_count_by_default(self):
+        self.configure()
+        self.start()
+        for number in range(1, 4):
+            self.request(number, number * 10)
+        self.assertEqual(self.tokens(), (3, 360))
+
+    def test_one_signal_counts_when_chosen(self):
+        for signal in ("traces", "logs"):
+            with self.subTest(signal):
+                self.setUp()
+                self.configure(inputs={"claude": signal})
+                self.start()
+                for number in range(1, 4):
+                    self.request(number, number * 10)
+                self.assertEqual(self.tokens(), (3, 360))
+
+    def test_changing_the_input_counts_everything_once(self):
+        self.configure()
+        self.start()
+        self.request(1, 10)
+        for number, chosen in ((2, "traces"), (3, "logs"), (4, "files"), (5, "traces")):
+            self.now = NOON + (number * 10 - 5) * SECOND
+            self.configure(inputs={"claude": chosen})
+            self.service.load_settings()
+            self.request(number, number * 10)
+            self.look()
+            self.assertEqual(self.tokens(), (number, 120 * number), chosen)
+        # A new service, and reading every file again, change nothing.
+        self.stop.close()
+        self.start()
+        self.service.store.db.execute("DELETE FROM files")
+        self.look()
+        self.assertEqual(self.tokens(), (5, 600))
+
+    def test_a_request_during_the_change_is_never_counted_twice(self):
+        self.configure()
+        self.start()
+        self.now = NOON + 15 * SECOND
+        self.configure(inputs={"claude": "traces"})
+        self.service.load_settings()
+        self.request(1, 20, took=10)
+        # Neither input can be sure of it, so it is left out.
+        self.assertEqual(self.tokens(), (0, 0))
+        self.request(2, 30)
+        self.assertEqual(self.tokens(), (1, 120))
+
+    def test_turning_the_receiver_off_goes_back_to_files(self):
+        self.configure(inputs={"claude": "traces"})
+        self.start()
+        self.request(1, 10)
+        self.now = NOON + 15 * SECOND
+        self.configure(inputs={"claude": "traces"}, otlp_receiver=False)
+        self.service.load_settings()
+        self.now = NOON + 21 * SECOND
+        self.in_file(2, 20)
+        self.look()
+        self.assertEqual(self.tokens(), (2, 240))
+
+    def test_an_agent_can_be_left_out(self):
+        self.configure(inputs={"my-agent": "off"})
+        self.start()
+        _, body = self.post(TRACES)
+        self.look()
+        self.assertIn(b"my-agent is not counted", body)
+        self.assertEqual(self.service.store.db.execute("SELECT count(*) FROM model_calls").fetchone()[0], 0)
+
+    def test_history_without_the_service_agrees(self):
+        self.configure(inputs={"claude": "traces"})
+        self.start()
+        self.request(1, 10)
+        # Received, but the service stopped before it looked.
+        self.now = NOON + 21 * SECOND
+        self.in_file(2, 20)
+        self.exported(2, 20)
+        self.stop.close()
+        self.assertEqual(self.in_history(), 240)
+
+
+class Whole(ServiceCase):
+    """From a request over HTTP to the local history and the backends."""
+
+    def test_it_reaches_the_queue_and_the_history(self):
+        self.configure()
+        self.start()
+        self.now += 5 * SECOND
+        self.post(TRACES)
+        changed, _, _ = select.select([self.service.watcher], [], [], 10)
+        self.assertTrue(changed)
+        self.service.file_events()
+        self.now += 60 * SECOND
+        self.service.work()
+        self.service.work()
+        body = self.service.store.db.execute("SELECT group_concat(CAST(body AS TEXT)) FROM outbox").fetchone()[0]
+        self.assertIn('"stringValue":"my-agent"', body)
+        self.assertIn("talk-1", body)
+        self.assertNotIn("otlp:" + made.trace_id(1) + "-", body)
+        names = {(c.name, c.labels["agent"]) for c in self.service.store.counters()}
+        self.assertEqual(names, {("stintd.tokens", "my-agent"), ("stintd.turns", "my-agent")})
+        code, out, _ = self.cli("usage", "--since", "2026-01-01", "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("my-agent", out)
+
+    def test_ids_that_stintd_made_are_not_sent_as_the_agents(self):
+        self.configure()
+        self.start()
+        self.now += 5 * SECOND
+        self.post(traces(chat(1)))
+        self.look()
+        body = json.loads(self.service.store.db.execute("SELECT body FROM outbox").fetchone()[0])
+        sent = {a["key"] for a in body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]}
+        self.assertFalse({"gen_ai.conversation.id", "gen_ai.response.id"} & sent)
+
+    def test_old_files_are_removed_once_saved(self):
+        self.configure()
+        self.start()
+        self.now += 5 * SECOND
+        self.post(TRACES)
+        path, = OtlpSource().find()
+        os.utime(path, ns=(self.now, self.now))
+        self.service.sources[-1].clock = lambda: self.now
+        self.look()
+        self.assertTrue(path.exists())
+        self.now += KEEP_NS + SECOND
+        self.look()
+        self.look()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.service.store.db.execute("SELECT count(*) FROM files").fetchone()[0], 0)
+        self.assertEqual(self.service.store.db.execute("SELECT count(*) FROM model_calls").fetchone()[0], 1)
+
+    def test_a_port_in_use_is_tried_again(self):
+        with socket.create_server(("127.0.0.1", self.port)):
+            self.configure()
+            self.start()
+            self.assertTrue(any("cannot receive on port" in line for line in self.logged))
+        self.look()
+        self.assertIn("otlp receiver: working again", self.logged)
+        self.assertEqual(self.post(TRACES)[0], 200)
+
+    def test_off_by_default(self):
+        self.settings.directory.mkdir(parents=True)
+        self.start()
+        self.assertEqual(self.receiver.servers, [])
+        self.assertFalse(spool_dir().exists())
+        self.assertNotIn("otlp", [s.id for s in self.service.sources])
+        self.assertNotIn("otlp receiver", self.cli("doctor")[1])
+        self.assertNotIn("otlp", self.cli("config")[1])
+
+
+class Periods(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual({name: inputs.default_input(name) for name in ("claude", "grok", "opencode", "antigravity", "codex",
+                                                                       "gemini-cli", "anything")},
+                         {"claude": "files", "grok": "files", "opencode": "files", "antigravity": "files", "codex": "logs",
+                          "gemini-cli": "logs", "anything": "traces"})
+
+    def test_a_change_is_remembered_and_the_same_choice_is_not(self):
+        first = inputs.changed({}, {"claude": "traces"}, 100)
+        self.assertEqual(first, {"claude": [[0, "files"], [100, "traces"]]})
+        self.assertEqual(inputs.changed(first, {"claude": "traces"}, 200), first)
+        self.assertEqual(inputs.changed(first, {}, 300)["claude"][-1], [300, "files"])
+        self.assertEqual(inputs.changed({}, {"claude": "files"}, 100), {})
+
+
+    def test_an_event_belongs_to_one_period_at_most(self):
+        periods = {"claude": [[0, "files"], [100, "traces"], [200, "files"]]}
+
+        def used(start, end):
+            event = Turn("claude", "s", "t", "human", start, end)
+            return [name for name in inputs.INPUTS if inputs.counts_from(event, name, periods)]
+
+        for start, end, expected in ((10, 99, ["files"]), (10, 100, []), (99, 101, []), (100, 100, ["traces"]), (100, 199, ["traces"]),
+                                     (150, 200, []), (50, 250, []), (200, 200, ["files"]), (0, 150, ["traces"]), (0, None, ["files"])):
+            self.assertEqual(used(start, end), expected, (start, end))
+
+
+class Configuring(HomeCase):
+    def test_config(self):
+        self.assertEqual(self.cli("config", "set", "otlp-receiver", "on")[0], 0)
+        self.assertEqual(self.cli("config", "set", "otlp-receiver-port", "5000")[0], 0)
+        config = self.settings.load()
+        self.assertEqual((config.otlp_receiver, config.otlp_receiver_port), (True, 5000))
+        self.assertIn("http://127.0.0.1:5000", self.cli("config")[1])
+        self.cli("config", "unset", "otlp-receiver")
+        self.cli("config", "unset", "otlp-receiver-port")
+        self.assertEqual((self.settings.directory / "config.json").read_text(), "{}\n")
+        for name, value in (("otlp-receiver", "yes"), ("otlp-receiver-port", "80"), ("otlp-receiver-port", "x"),
+                            ("otlp-receiver-port", "70000")):
+            self.assertEqual(self.cli("config", "set", name, value)[0], 1, value)
+        self.assertEqual(self.settings.receiver(), (False, settings.DEFAULT_RECEIVER_PORT))
+
+    def test_inputs(self):
+        self.assertIn("once the receiver is on", self.cli("config", "input", "set", "claude", "traces")[2])
+        self.assertEqual(self.settings.load().active_inputs, {})
+        self.assertRegex(self.cli("config", "input", "list")[1], r"claude +files +\(traces when")
+        self.cli("config", "set", "otlp-receiver", "on")
+        self.assertEqual(self.settings.load().active_inputs, {"claude": "traces"})
+        self.assertEqual(json.loads(self.cli("config", "input", "list", "--json")[1])["inputs"]["claude"], "traces")
+        self.assertIn("claude: traces", self.cli("config")[1])
+        self.cli("config", "input", "unset", "claude")
+        self.assertEqual(self.settings.inputs(), {})
+        code, _, error = self.cli("config", "input", "set", "my-agent", "files")
+        self.assertEqual((code, "cannot read files of my-agent" in error), (1, True))
+        for data in ({"inputs": []}, {"inputs": {"claude": "both"}}, {"otlp_receiver": "on"}, {"otlp_receiver_port": 80},
+                     {"otlp_receiver_port": True}):
+            with self.subTest(data), self.assertRaises(ValueError):
+                settings.parse_config(data, {}, {})
+
+    def test_it_never_sends_to_itself(self):
+        self.cli("config", "set", "otlp-receiver", "on")
+        for host in ("127.0.0.1", "localhost", "[::1]"):
+            self.assertEqual(self.cli("config", "set", "traces-url", f"http://{host}:4319/v1/traces")[0], 1, host)
+        self.assertEqual(self.cli("config", "set", "traces-url", "http://127.0.0.1:4318/v1/traces")[0], 0)
+        self.assertEqual(self.cli("config", "set", "otlp-receiver-port", "4318")[0], 1)
+
+    def test_init(self):
+        with mock.patch.object(doctor, "examine", return_value=[doctor.Check("sending", "traces", "ok", "works")]):
+            code, out, _ = self.cli("init", "--non-interactive", "--mode", "local", "--otlp-receiver", "on",
+                                    "--otlp-receiver-port", "5000")
+            self.assertEqual(code, 0)
+            self.assertRegex(out, r"receiver +http://127.0.0.1:5000")
+            self.assertEqual(self.settings.receiver(), (True, 5000))
+            self.assertEqual(self.cli("init", "--non-interactive", "--mode", "local")[0], 0)
+            self.assertEqual(self.settings.receiver(), (True, 5000))
+            self.cli("init", "--non-interactive", "--mode", "local", "--otlp-receiver", "off")
+            self.assertEqual(self.settings.receiver(), (False, 5000))
+
+    def test_doctor(self):
+        self.configure()
+
+        def check():
+            return next(c for c in doctor.examine(None, self.settings, self.directory, True, time.time_ns())
+                        if c.name == "otlp receiver")
+
+        self.assertEqual(check().status, "off")
+        with sync.only_one(self.directory):
+            self.assertEqual(check().status, "fail")
+            running = receiver.Receiver(lambda text: None)
+            self.addCleanup(running.stop)
+            running.configure(self.settings.load())
+            self.assertEqual((check().status, "nothing received" in check().message), ("ok", True))
+            self.assertEqual(self.post(TRACES)[0], 200)
+            self.assertIn("last data", check().message)
+
+
+if __name__ == "__main__":
+    unittest.main()

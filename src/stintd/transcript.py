@@ -28,6 +28,8 @@ class Transcript:
     fork: bool = False
     # Lines that were not a JSON object, such as one still being written.
     bad_lines: int = 0
+    # Where it came from: files the agent wrote, or a signal it exported. See inputs.py.
+    input: str = "files"
     # Per-event orchestrator hints {(type, id): orchestrator} from the transcript itself.
     hints: dict = field(default_factory=dict)
     turns: list = field(default_factory=list)

@@ -9,8 +9,9 @@ from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
 from stintd.events import DEFAULT_CONTENT
+from stintd.otlp_source import OtlpSource
 from stintd.sender import Refused, Unavailable, post, traces_key
-from stintd.settings import SIGNALS, SOURCE_IDS
+from stintd.settings import SIGNALS, SOURCE_IDS, Backend
 from stintd.sources import folder_problem, open_sources
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
@@ -109,6 +110,25 @@ def check_service(directory, installed):
         return Check("service", "service", "fail", "installed but not running",
                      "See why with `journalctl --user -u stintd`.")
     return Check("service", "service", "warn", "not running", "Start it with `stintd service install`.")
+
+
+def check_receiver(config, directory, now_ns):
+    """Whether programs on this computer can send to stintd."""
+    def result(status, message, hint=None):
+        return Check("service", "otlp receiver", status, message, hint)
+
+    address = f"http://127.0.0.1:{config.otlp_receiver_port}"
+    if not is_running(directory):
+        return result("off", f"{address} works while the service runs")
+    try:
+        # Empty, so nothing is saved.
+        post(Backend(f"{address}/v1/traces"), EMPTY["traces"])
+    except (Refused, Unavailable, ValueError) as error:
+        return result("fail", f"{address}: {error}",
+                      "Another program may use this port. Choose one with `stintd config set otlp-receiver-port PORT`.")
+    source = OtlpSource()
+    newest = max((source.stat(path)[1] for path in source.find()), default=0)
+    return result("ok", f"{address} works, " + (f"last data {ago(newest, now_ns)}" if newest else "nothing received yet"))
 
 
 def read_state(directory):
@@ -375,6 +395,8 @@ def examine(sources, settings, directory, installed, now_ns):
             if not source_config.enabled and source_id not in by_id:
                 checks.append(Check("agents", source_id, "off", "disabled in settings"))
     checks.append(check_service(directory, installed))
+    if config is not None and config.otlp_receiver:
+        checks.append(check_receiver(config, directory, now_ns))
     state = None
     try:
         state = read_state(directory)

@@ -1,6 +1,7 @@
 """Where to send data. Passwords are kept in a file of their own."""
 
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -12,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
+from stintd.inputs import check as check_input
 from stintd.mask import _SECRET_FIELD, mask
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import authorization_secrets, check_url
@@ -24,8 +26,11 @@ SOURCE_IDS = (
     "claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "opencode",
 )
 SOURCE_KEYS = {"enabled", "directories"}
+# 4317 and 4318 are what an OpenTelemetry Collector on the same computer uses.
+DEFAULT_RECEIVER_PORT = 4319
 KNOWN_TOP = {
-    "content", "host_name", "metrics_url", "project_path", "resource_attributes", "sources", "traces_url",
+    "content", "host_name", "inputs", "metrics_url", "otlp_receiver", "otlp_receiver_port",
+    "project_path", "resource_attributes", "sources", "traces_url",
     *(f"{signal}_{option}" for signal in SIGNALS
       for option in ("encoding", "compression", "ca_file", "headers")),
 }
@@ -100,6 +105,15 @@ class Config:
     price_warnings: tuple = ()
     warnings: tuple = ()
     raw: dict = field(default_factory=dict, repr=False)
+    otlp_receiver: bool = False
+    otlp_receiver_port: int = DEFAULT_RECEIVER_PORT
+    # {agent: input} for agents that do not use their default. See inputs.py.
+    inputs: dict = field(default_factory=dict)
+
+    @property
+    def active_inputs(self):
+        """What the user picked. Without the receiver only files can arrive, so every agent has its default."""
+        return self.inputs if self.otlp_receiver else {}
 
 
 def server(url):
@@ -127,6 +141,46 @@ def check_project_path(mode):
     if not isinstance(mode, str) or mode not in PROJECT_MODES:
         raise ValueError(f"project-path must be one of {', '.join(PROJECT_MODES)}")
     return mode
+
+
+def check_receiver(value):
+    if not isinstance(value, bool):
+        raise ValueError("otlp_receiver must be true or false")
+    return value
+
+
+def check_receiver_port(value):
+    if type(value) is not int or not 1024 <= value <= 65535:
+        raise ValueError("otlp-receiver-port must be a number from 1024 to 65535")
+    return value
+
+
+def check_inputs(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("inputs must be an object")
+    return {agent: check_input(agent, name) for agent, name in value.items()}
+
+
+def check_loop(backends, port):
+    """Refuse to send to the receiver itself."""
+    for signal, backend in backends.items():
+        if backend is None:
+            continue
+        parts = urlsplit(backend.url)
+        if parts.port == port and is_loopback(parts.hostname):
+            raise ValueError(f"the {signal} address is stintd's own OTLP receiver")
+
+
+def is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
 
 
 def check_encoding(value):
@@ -393,10 +447,18 @@ def parse_config(data, credentials, prices, price_warnings=()):
             raise ValueError(f"{signal}_url must be text")
         url = check_signal(signal, check_url(url))
         backends[signal] = _backend(data, credentials.get(signal), signal, url)
+    receiver = data.get("otlp_receiver") is not None and check_receiver(data.get("otlp_receiver"))
+    port = DEFAULT_RECEIVER_PORT
+    if data.get("otlp_receiver_port") is not None:
+        port = check_receiver_port(data.get("otlp_receiver_port"))
+    if receiver:
+        check_loop(backends, port)
     return Config(
         backends, content, project_path, host, attributes, sources, unknown_sources, prices,
-        tuple(price_warnings), tuple(warnings), data,
+        tuple(price_warnings), tuple(warnings), data, receiver, port, check_inputs(data.get("inputs")),
     )
+
+
 def _headers_map(raw, where):
     if raw is None:
         return {}
@@ -498,6 +560,9 @@ class Settings:
         data.pop(f"{signal}_url", None)
         if url is not None:
             data[f"{signal}_url"] = check_signal(signal, check_url(url))
+            on, port = self.receiver()
+            if on:
+                check_loop({signal: Backend(data[f"{signal}_url"])}, port)
         self._write(SETTINGS, data)
 
     def content(self):
@@ -520,6 +585,45 @@ class Settings:
         data.pop("project_path", None)
         if mode is not None:
             data["project_path"] = check_project_path(mode)
+        self._write(SETTINGS, data)
+
+    def receiver(self):
+        """(whether the OTLP receiver is on, its port)"""
+        data = self._read(SETTINGS)
+        on, port = data.get("otlp_receiver"), data.get("otlp_receiver_port")
+        return (
+            False if on is None else check_receiver(on),
+            DEFAULT_RECEIVER_PORT if port is None else check_receiver_port(port),
+        )
+
+    def _set_receiver(self, key, value):
+        data = self._read(SETTINGS)
+        data.pop(key, None)
+        if value is not None:
+            data[key] = value
+        # Checks it together with the addresses to send to.
+        parse_config(data, {}, {})
+        self._write(SETTINGS, data)
+
+    def set_receiver(self, on):
+        """Turn the OTLP receiver on or off. None is off, the default."""
+        self._set_receiver("otlp_receiver", check_receiver(on) if on else None)
+
+    def set_receiver_port(self, port):
+        self._set_receiver("otlp_receiver_port", None if port is None else check_receiver_port(port))
+
+    def inputs(self):
+        return check_inputs(self._read(SETTINGS).get("inputs"))
+
+    def set_input(self, agent, name):
+        """Choose where an agent is counted from. None goes back to its default."""
+        data = self._read(SETTINGS)
+        inputs = check_inputs(data.pop("inputs", None))
+        inputs.pop(agent, None)
+        if name is not None:
+            inputs[agent] = check_input(agent, name)
+        if inputs:
+            data["inputs"] = inputs
         self._write(SETTINGS, data)
 
     def host_name(self):

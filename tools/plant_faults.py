@@ -52,7 +52,10 @@ TARGETS = {
     "parsers": (
         "antigravity", "claude_state", "claude_transcript", "grok", "grok_app", "opencode", "transcript", "wire",
         "orchestrator", "herdr", "processes", "t3code",
+        # What other programs send, from its bytes to events.
+        "otlp_in", "otlp_rows", "otlp_source",
     ),
+    "receiver": ("inputs", "receiver"),
 }
 TARGET_FILES = tuple(f"src/stintd/{name}.py" for names in TARGETS.values() for name in names)
 
@@ -413,7 +416,7 @@ def parse(argv):
     parser = argparse.ArgumentParser(description="Plant small faults in a copy of the code, and report the ones "
                                                  "the tests miss.")
     parser.add_argument("files", nargs="*", help="files to plant faults in (default: delivery, masking, pricing, "
-                                                 "and the parsers)")
+                                                 "the parsers, and the receiver)")
     parser.add_argument("--base", help="only change lines that differ from where the branch left this git ref")
     parser.add_argument("--seed", type=int, default=1, help="chooses the faults (default: %(default)s)")
     parser.add_argument("--max-faults", type=positive, default=10, metavar="N", help="default: %(default)s")

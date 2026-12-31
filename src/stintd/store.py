@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from stintd import otlp
+from stintd import inputs, otlp
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import Origin, label, remember
 from stintd.otlp import DEFAULT_PROJECT
@@ -404,6 +404,16 @@ class Store:
                 known[key] = since
             if not ready:
                 self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
+
+    def use_inputs(self, chosen, now_ns):
+        """Remember since when each agent is counted from which input. `chosen` holds what the user picked."""
+        saved = inputs.load(self.db)
+        periods = inputs.changed(saved, chosen, now_ns)
+        if periods != saved:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (inputs.KEY, json.dumps(periods, sort_keys=True)))
+
+    def input_periods(self):
+        return inputs.load(self.db)
 
     def origins(self):
         """What ran each session, as {(agent, session id): Origin}."""
