@@ -1,4 +1,4 @@
-# 13. Read Antigravity in T3 Code's folders, and take the orchestrator from them
+# 14. Read Antigravity in T3 Code's folders, and take the orchestrator from them
 
 2026-12-31. Accepted. Supersedes "folder names are never used" in
 [decision 11](0011-orchestrator-field-and-label.md) and
@@ -22,10 +22,12 @@ it only for the server that it starts.
   from when the source was first read, not from when the instance was noticed.
 - `client` is `acp`. `agent` stays `antigravity`, and the model is the one of each step.
 - Being in that folder is an exact sign of `t3code`. It is a hint on every turn and model call, as
-  in decision 12, so the order stays the same: what was seen live or saved wins, including "seen
-  running in neither", and then the hint. The parser leaves `orchestrator` as `null`.
+  in decision 12, so the order stays the same: what was seen live or saved wins, and then the hint.
+  "Seen running in neither" wins only for turns and calls that had started by then, as in
+  [decision 13](0013-neither-covers-what-had-started.md). The parser leaves `orchestrator` as `null`.
 - One server runs all sessions of an instance, so its process says nothing about each, and stintd
-  does not look at it. Nothing it does look at can therefore say "neither" about these sessions.
+  does not look at it. Nothing it does look at can therefore say "neither" about these sessions, so
+  the time that decision 13 keeps in memory, and forgets at a restart, does not matter for them.
 - In the live view, the sessions that T3 Code has open in Antigravity belong to this source and not
   to `antigravity`. Turning off `antigravity-acp` hides them, and turning off `antigravity` no
   longer does.

@@ -131,7 +131,7 @@ class Collector:
         if not self.looked:
             # Now, because a turn is saved a while after it ends, when its program may be gone.
             self.looked = True
-            self.store.save_origins(self.origins(self.sources))
+            self.store.save_origins(self.origins(self.sources), now_ns)
         transcripts = [transcript for _, _, transcript, _ in read]
         best, copies, hints = {}, {}, {}
         # Originals first, so an equal fork copy cannot replace the original.

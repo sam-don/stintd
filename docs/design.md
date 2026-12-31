@@ -123,7 +123,7 @@ stintd_turns_total{agent, client, host, orchestrator, origin, outcome}
 left out when neither is known to have run the agent
 ([decision 11](decisions/0011-orchestrator-field-and-label.md),
 [decision 12](decisions/0012-claude-sdk-client-and-entrypoint-orchestrator.md),
-[decision 13](decisions/0013-t3-code-antigravity-folders.md)).
+[decision 14](decisions/0014-t3-code-antigravity-folders.md)).
 A model with no known price has no cost series. A known zero creates a cost series
 of zero. The session id is not a label, because it would grow without limit. Cost is
 worked out once, when the call is saved, from the user's `prices.json` when it

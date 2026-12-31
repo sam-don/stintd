@@ -24,7 +24,7 @@ An implementation is correct when it turns `tests/fixtures/claude` and
   event is saved or read for reports
   ([decision 11](decisions/0011-orchestrator-field-and-label.md),
   [decision 12](decisions/0012-claude-sdk-client-and-entrypoint-orchestrator.md),
-  [decision 13](decisions/0013-t3-code-antigravity-folders.md)). Claude's
+  [decision 14](decisions/0014-t3-code-antigravity-folders.md)). Claude's
   `entrypoint: "t3-code"` is kept as a per-event hint for `t3code` covering only the turns and
   calls written under that entrypoint; it is used only when the session has no saved or live
   origin and live detection did not report it as seen running in neither orchestrator. Every

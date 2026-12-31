@@ -536,11 +536,7 @@ def remove_copies(transcripts):
         turns.update(t.id for t in own_turns)
         calls.update(own_ids)
         own_tools = [t for t in transcript.tool_calls if t.model_call_id in own_ids]
-        own_keys = {("turn", t.id) for t in own_turns} | {("model_call", c.id) for c in own_calls}
-        own_hints = {k: v for k, v in transcript.hints.items() if k in own_keys}
-        kept.append(
-            (transcript, replace(transcript, turns=own_turns, model_calls=own_calls, tool_calls=own_tools, hints=own_hints))
-        )
+        kept.append((transcript, replace(transcript, turns=own_turns, model_calls=own_calls, tool_calls=own_tools)))
     return kept
 
 
