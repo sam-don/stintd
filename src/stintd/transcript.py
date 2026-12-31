@@ -28,8 +28,8 @@ class Transcript:
     fork: bool = False
     # Lines that were not a JSON object, such as one still being written.
     bad_lines: int = 0
-    # Orchestrator named by the transcript itself, used when no saved origin exists.
-    orchestrator: str | None = None
+    # Per-event orchestrator hints {(type, id): orchestrator} from the transcript itself.
+    hints: dict = field(default_factory=dict)
     turns: list = field(default_factory=list)
     model_calls: list = field(default_factory=list)
     tool_calls: list = field(default_factory=list)

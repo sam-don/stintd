@@ -49,6 +49,7 @@ class _Turn:
     interrupted: bool = False
     last_call: "_Call | None" = None
     project: str | None = None
+    orchestrator: str | None = None
 
 
 @dataclass
@@ -68,6 +69,7 @@ class _Call:
     texts: list = field(default_factory=list)
     tools: dict = field(default_factory=dict)
     project: str | None = None
+    orchestrator: str | None = None
 
 
 def _blocks(content):
@@ -150,6 +152,7 @@ class _Parser:
         # Fixed when the folder tells, or whatever the newest row says.
         self.fixed_client = client
         self.client = client
+        self.orchestrator = None
         self.folder = folder
         self.cowork = cowork
         self.custom_title = None
@@ -225,10 +228,10 @@ class _Parser:
         if client and not self.fixed_client:
             if client in SDK_ENTRYPOINTS:
                 self.client = "sdk"
-                if SDK_ENTRYPOINTS[client]:
-                    self.out.orchestrator = SDK_ENTRYPOINTS[client]
+                self.orchestrator = SDK_ENTRYPOINTS[client]
             else:
                 self.client = client if CLIENT.fullmatch(client) else None
+                self.orchestrator = None
         if kind == "user":
             self.user(row, number)
         elif kind == "assistant":
@@ -265,7 +268,7 @@ class _Parser:
                 self.turns[-1].finished = True
             self.turns.append(
                 _Turn(self.turn_id, origin, self.now, self.now, (clip(prompt) or "") if self.keep_messages else "",
-                      self.client, project=self._project())
+                      self.client, project=self._project(), orchestrator=self.orchestrator)
             )
 
     def starts_turn(self, row, prompt):
@@ -298,7 +301,8 @@ class _Parser:
             project = self._project() if self.out.subagent else next(
                 (turn.project for turn in self.turns if turn.id == self.turn_id), self._project()
             )
-            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now, self.client, project=project)
+            call = _Call(call_id, self.turn_id, self.request_ns or self.now, self.now, self.client, project=project,
+                         orchestrator=self.orchestrator)
             self.calls[call_id] = call
             if self.turns:
                 self.turns[-1].last_call = call
@@ -320,7 +324,7 @@ class _Parser:
                 call.tools.setdefault(block["id"], (_text(block.get("name")) or "unknown", arguments, self.now))
 
     def snapshot(self):
-        out = replace(self.out, turns=[], model_calls=[], tool_calls=[])
+        out = replace(self.out, turns=[], model_calls=[], tool_calls=[], hints={})
         helper = out.subagent
         calls = list(self.calls.values())
         turn_ends = {}
@@ -361,6 +365,8 @@ class _Parser:
                     output="\n\n".join(call.texts) or None,
                 )
             )
+            if call.orchestrator:
+                out.hints[("model_call", call.id)] = call.orchestrator
             for tool_id, (name, arguments, started) in call.tools.items():
                 end_ns, error, output = self.results.get(tool_id, (None, False, None))
                 out.tool_calls.append(
@@ -380,6 +386,8 @@ class _Parser:
                 )
         for turn in self.turns:
             out.turns.append(self.turn(turn, turn_ends.get(turn.id, 0)))
+            if turn.orchestrator:
+                out.hints[("turn", turn.id)] = turn.orchestrator
         return out
 
     def forget(self, turn_ids, call_ids):
@@ -528,8 +536,10 @@ def remove_copies(transcripts):
         turns.update(t.id for t in own_turns)
         calls.update(own_ids)
         own_tools = [t for t in transcript.tool_calls if t.model_call_id in own_ids]
+        own_keys = {("turn", t.id) for t in own_turns} | {("model_call", c.id) for c in own_calls}
+        own_hints = {k: v for k, v in transcript.hints.items() if k in own_keys}
         kept.append(
-            (transcript, replace(transcript, turns=own_turns, model_calls=own_calls, tool_calls=own_tools))
+            (transcript, replace(transcript, turns=own_turns, model_calls=own_calls, tool_calls=own_tools, hints=own_hints))
         )
     return kept
 

@@ -216,6 +216,8 @@ class Store:
         self.host = host
         self.attributes = {}
         self.sources = list(sources or [])
+        # Sessions live detection saw running in neither orchestrator.
+        self._cleared = set()
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
         self.db.execute("PRAGMA journal_mode = WAL")
         with self._transaction():
@@ -402,8 +404,14 @@ class Store:
 
     def save_origins(self, found):
         """Remember what runs each session, because its last events are saved after it ends."""
+        cleaned = {tuple(map(clean_text, key)): origin for key, origin in found.items()}
+        for key, origin in cleaned.items():
+            if origin.orchestrator is None:
+                self._cleared.add(key)
+            else:
+                self._cleared.discard(key)
         known = self.origins()
-        joined = remember(known, {tuple(map(clean_text, key)): origin for key, origin in found.items()})
+        joined = remember(known, cleaned)
         if joined == known:
             return
         with self._transaction():
@@ -476,14 +484,15 @@ class Store:
 
         `stat` is (size, time). It must be from before the file was read, so that a later write is
         noticed next time. `copies` maps (agent, type, id) to every path that held that event.
-        `hints` supplies fallback orchestrators used only when no saved origin exists for a session.
+        `hints` maps (agent, type, id) to a fallback orchestrator used only when a session has no
+        saved origin and live detection did not report it running in neither orchestrator.
         """
         fresh = []
         chosen = {}
         origins = self.origins()
-        if hints:
-            cleaned = {tuple(map(clean_text, key)): origin for key, origin in hints.items()}
-            origins = {**cleaned, **origins}
+        for key in self._cleared:
+            origins.setdefault(key, Origin(None))
+        cleaned_hints = {tuple(map(clean_text, key)): value for key, value in (hints or {}).items()}
         paths_for = {key: list(paths) for key, paths in (copies or {}).items()}
         with self._transaction():
             for path, stat, events in files:
@@ -508,7 +517,7 @@ class Store:
                     (str(path), *stat, due),
                 )
             for key, event in chosen.items():
-                event = label(event, origins)
+                event = label(event, origins, cleaned_hints)
                 self._save_history(event)
                 added = self.db.execute(
                     "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)

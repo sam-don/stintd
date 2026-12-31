@@ -190,15 +190,24 @@ def remember(known, found):
     return joined
 
 
-def label(event, origins):
-    """The event with its orchestrator, if that is known for the time it happened."""
+def label(event, origins, hints=None):
+    """The event with its orchestrator, if that is known for the time it happened.
+
+    `hints` maps (agent, type, id) to a fallback orchestrator from the transcript itself.
+    It is used only when the session has no entry in `origins` (so saved/live origins and
+    an explicit Origin(None) "seen running in neither" all win over hints).
+    """
     if event.type == "tool_call" or event.orchestrator:
         return event
-    origin = origins.get((event.agent, event.session_id))
-    if origin is None or origin.orchestrator is None:
-        return event
-    # Something that still goes on has no end.
-    at = event.start_ns if event.end_ns is None else event.end_ns
-    if origin.since_ns and (at is None or at < origin.since_ns):
-        return event
-    return replace(event, orchestrator=origin.orchestrator)
+    key = event.agent, event.session_id
+    if key in origins:
+        origin = origins[key]
+        if origin is None or origin.orchestrator is None:
+            return event
+        # Something that still goes on has no end.
+        at = event.start_ns if event.end_ns is None else event.end_ns
+        if origin.since_ns and (at is None or at < origin.since_ns):
+            return event
+        return replace(event, orchestrator=origin.orchestrator)
+    hint = (hints or {}).get((event.agent, event.type, event.id))
+    return replace(event, orchestrator=hint) if hint else event

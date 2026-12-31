@@ -6,6 +6,7 @@ import sqlite3
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 import isolated  # noqa: F401
 from stintd import history, service, store
@@ -331,7 +332,8 @@ class ClaudeDesktop(Case):
         config = self.temp / "claude"
         path = config / "projects" / "demo" / "sdk.jsonl"
         path.parent.mkdir(parents=True)
-        # None after "t3-code" carries over "sdk"; "T3-Code" is case-sensitive and invalid.
+        # None after "t3-code" carries over "sdk" and the t3code hint; any other entrypoint clears the hint;
+        # "T3-Code" is case-sensitive and invalid.
         entrypoints = ("t3-code", None, "sdk-ts", "sdk-py", "sdk-cli", "cli", "other-tool", "T3-Code", "Bad Name!", None)
         rows = []
         for i, entrypoint in enumerate(entrypoints):
@@ -348,9 +350,13 @@ class ClaudeDesktop(Case):
         source = Claude(config)
         out = source.read(path)
         expected = ["sdk", "sdk", "sdk", "sdk", "sdk", "cli", "other-tool", None, None, None]
+        expected_hints = {
+            ("turn", "p0"): "t3code", ("model_call", "m0"): "t3code",
+            ("turn", "p1"): "t3code", ("model_call", "m1"): "t3code",
+        }
         self.assertEqual([c.client for c in out.model_calls], expected)
         self.assertEqual([t.client for t in out.turns], expected)
-        self.assertEqual(out.orchestrator, "t3code")
+        self.assertEqual(out.hints, expected_hints)
         self.assertEqual(store.counts(out.model_calls[0])[0][1]["client"], "sdk")
         # Plain SDK entrypoints map to "sdk" without setting an orchestrator hint.
         plain_path = config / "projects" / "demo" / "plain-sdk.jsonl"
@@ -363,13 +369,13 @@ class ClaudeDesktop(Case):
         ]
         plain_path.write_text("".join(json.dumps(r) + "\n" for r in plain_rows))
         plain = source.read(plain_path)
-        self.assertEqual(([t.client for t in plain.turns], [c.client for c in plain.model_calls], plain.orchestrator),
-                         (["sdk"], ["sdk"], None))
-        # Following the same lines incrementally produces the same client and orchestrator hint.
+        self.assertEqual(([t.client for t in plain.turns], [c.client for c in plain.model_calls], plain.hints),
+                         (["sdk"], ["sdk"], {}))
+        # Following the same lines incrementally produces the same client and per-event hints.
         followed = source.follow(path).update()
         self.assertEqual([c.client for c in followed.model_calls], expected)
         self.assertEqual([t.client for t in followed.turns], expected)
-        self.assertEqual(followed.orchestrator, "t3code")
+        self.assertEqual(followed.hints, expected_hints)
         # Cowork's path-fixed client is never overridden by entrypoint, and keeps no orchestrator hint.
         cowork = Cowork(self.temp / "Claude" / "local-agent-mode-sessions")
         cowork_path = cowork.root / "account" / "org" / "local_1" / ".claude" / "projects" / "demo" / "sdk.jsonl"
@@ -378,50 +384,123 @@ class ClaudeDesktop(Case):
         cowork_out = cowork.read(cowork_path)
         self.assertEqual({c.client for c in cowork_out.model_calls}, {"cowork"})
         self.assertEqual({t.client for t in cowork_out.turns}, {"cowork"})
-        self.assertIsNone(cowork_out.orchestrator)
+        self.assertEqual(cowork_out.hints, {})
 
-    def test_t3_entrypoint_hint_and_saved_origin_precedence(self):
-        config = self.temp / "claude"
-        path = config / "projects" / "demo" / "t3-session.jsonl"
-        path.parent.mkdir(parents=True)
-        rows = [
-            {"type": "user", "timestamp": "2026-12-20T11:00:00Z", "promptId": "p1", "turnOrigin": "human",
-             "entrypoint": "t3-code", "message": {"content": "hi"}},
-            {"type": "assistant", "timestamp": "2026-12-20T11:00:01Z", "entrypoint": "t3-code",
-             "message": {"id": "m1", "model": "claude-opus-5-6", "stop_reason": "end_turn",
-                         "usage": {"output_tokens": 1}}},
+    def _turn_rows(self, turn_id, call_id, minute, entrypoint=None):
+        extra = {"entrypoint": entrypoint} if entrypoint else {}
+        start = f"2026-12-20T11:{minute:02}:00Z"
+        end = f"2026-12-20T11:{minute:02}:01Z"
+        return [
+            {"type": "user", "timestamp": start, "promptId": turn_id, "turnOrigin": "human",
+             "message": {"content": "hi"}, **extra},
+            {"type": "assistant", "timestamp": end, **extra, "message": {
+                "id": call_id, "model": "claude-opus-5-6", "stop_reason": "end_turn",
+                "usage": {"output_tokens": 1}}},
         ]
-        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def _run_both_paths(self, name, files, live_origins, saved_origins=None):
+        """Run both Collector/Store (sync) and history.open_history on the same transcripts."""
+        config = self.temp / name / "claude"
+        for rel, rows in files.items():
+            path = config / "projects" / "demo" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         source = Claude(config)
         now = BASE + 365 * 86_400 * SECOND
-        # With no saved or live origin, the transcript hint supplies orchestrator="t3code".
-        saved = Store(self.temp / "hint.db", "h", 0)
-        self.addCleanup(saved.close)
-        Collector(saved, [source], origins=lambda _: {}).collect(now)
-        self.assertEqual(saved.db.execute("SELECT client, orchestrator FROM turns").fetchall(), [("sdk", "t3code")])
-        self.assertEqual(saved.db.execute("SELECT client, orchestrator FROM model_calls").fetchall(), [("sdk", "t3code")])
+        # Sync path (Collector -> Store).
+        sync_store = Store(self.temp / name / "sync.db", "h", 0)
+        self.addCleanup(sync_store.close)
+        if saved_origins:
+            sync_store.save_origins(saved_origins)
+        Collector(sync_store, [source], origins=lambda _: dict(live_origins)).collect(now)
+        sync_turns = sync_store.db.execute("SELECT id, client, orchestrator FROM turns ORDER BY id").fetchall()
+        sync_calls = sync_store.db.execute("SELECT id, client, orchestrator FROM model_calls ORDER BY id").fetchall()
+        # History path (open_history).
+        hist_dir = self.temp / name / "hist"
+        if saved_origins:
+            hist_store = Store(hist_dir / "state.db", "h", 0)
+            hist_store.save_origins(saved_origins)
+            hist_store.close()
+        with mock.patch("stintd.history.live.origins", lambda _: dict(live_origins)):
+            with history.open_history([source], now_ns=now, directory=hist_dir) as report:
+                hist_turns = [tuple(r) for r in report.db.execute(
+                    "SELECT id, client, orchestrator FROM turns ORDER BY id")]
+                hist_calls = [tuple(r) for r in report.db.execute(
+                    "SELECT id, client, orchestrator FROM model_calls ORDER BY id")]
+        self.assertEqual(sync_turns, hist_turns)
+        self.assertEqual(sync_calls, hist_calls)
+        return sync_turns, sync_calls, sync_store
+
+    def test_t3_entrypoint_hint_per_event_and_precedence(self):
+        # 1. Pure T3 Code session with no saved or live origin gets client=sdk, orchestrator=t3code.
+        turns, calls, saved = self._run_both_paths(
+            "pure-t3", {"t3.jsonl": self._turn_rows("p1", "m1", 0, "t3-code")}, {},
+        )
+        self.assertEqual(turns, [("p1", "sdk", "t3code")])
+        self.assertEqual(calls, [("m1", "sdk", "t3code")])
         self.assertTrue(all(c.labels["client"] == "sdk" and c.labels["orchestrator"] == "t3code" for c in saved.counters()))
-        # Replaying from history with no saved database also uses the hint.
-        with history.open_history([source], now_ns=now, directory=self.temp / "empty-state") as report:
-            row, = history.session_rows(report, history.parse_range())
-            self.assertEqual((row["client"], row["orchestrator"]), ("sdk", "t3code"))
-        # When a saved origin exists for the session, it wins over the transcript hint.
-        override_dir = self.temp / "override"
-        override = Store(override_dir / "state.db", "h", 0)
-        self.addCleanup(override.close)
-        override.save_origins({("claude", "t3-session"): Origin("herdr")})
-        Collector(override, [source], origins=lambda _: {}).collect(now)
-        self.assertEqual(override.db.execute("SELECT client, orchestrator FROM turns").fetchall(), [("sdk", "herdr")])
-        self.assertEqual(override.db.execute("SELECT client, orchestrator FROM model_calls").fetchall(), [("sdk", "herdr")])
-        self.assertTrue(all(c.labels["client"] == "sdk" and c.labels["orchestrator"] == "herdr" for c in override.counters()))
-        # History replay against a database with a saved origin also lets the saved origin win.
-        replay_dir = self.temp / "replay-override"
-        replay_store = Store(replay_dir / "state.db", "h", 0)
-        self.addCleanup(replay_store.close)
-        replay_store.save_origins({("claude", "t3-session"): Origin("herdr")})
-        with history.open_history([source], now_ns=now, directory=replay_dir) as report:
-            row, = history.session_rows(report, history.parse_range())
-            self.assertEqual((row["client"], row["orchestrator"]), ("sdk", "herdr"))
+
+        # 2. T3 turn then resumed plain CLI turn with live 'neither' (Origin(None)): CLI turn stays null,
+        # and live Origin(None) also beats the T3 hint.
+        t3_then_cli = self._turn_rows("p1", "m1", 0, "t3-code") + self._turn_rows("p2", "m2", 1, "cli")
+        turns, calls, _ = self._run_both_paths(
+            "t3-then-cli-neither", {"s1.jsonl": t3_then_cli}, {("claude", "s1"): Origin(None)},
+        )
+        self.assertEqual(turns, [("p1", "sdk", None), ("p2", "cli", None)])
+        self.assertEqual(calls, [("m1", "sdk", None), ("m2", "cli", None)])
+
+        # 3. Same with a saved t3code origin that live 'neither' clears: saved origin is cleared and
+        # neither the CLI turn nor the T3 hint overrides Origin(None).
+        turns, calls, cleared_store = self._run_both_paths(
+            "saved-t3-cleared-by-neither",
+            {"s1.jsonl": t3_then_cli},
+            {("claude", "s1"): Origin(None)},
+            saved_origins={("claude", "s1"): Origin("t3code")},
+        )
+        self.assertEqual(turns, [("p1", "sdk", None), ("p2", "cli", None)])
+        self.assertEqual(calls, [("m1", "sdk", None), ("m2", "cli", None)])
+        self.assertEqual(cleared_store.origins(), {})
+
+        # 4. CLI turn first, then T3 turn later (no saved/live origin): CLI turn stays null, T3 turn gets t3code.
+        cli_then_t3 = self._turn_rows("p1", "m1", 0, "cli") + self._turn_rows("p2", "m2", 1, "t3-code")
+        turns, calls, _ = self._run_both_paths("cli-then-t3", {"s1.jsonl": cli_then_t3}, {})
+        self.assertEqual(turns, [("p1", "cli", None), ("p2", "sdk", "t3code")])
+        self.assertEqual(calls, [("m1", "cli", None), ("m2", "sdk", "t3code")])
+
+        # 5. T3 session forked and continued in CLI: fork's CLI turn stays null, original's T3 turn gets t3code.
+        orig = self._turn_rows("p1", "m1", 0, "t3-code")
+        fork = [{"type": "derived-from", "sessions": [{"id": "s1", "via": "fork"}]}] + orig + self._turn_rows("p2", "m2", 1, "cli")
+        turns, calls, _ = self._run_both_paths("fork-to-cli", {"s1.jsonl": orig, "s2.jsonl": fork}, {})
+        self.assertEqual(turns, [("p1", "sdk", "t3code"), ("p2", "cli", None)])
+        self.assertEqual(calls, [("m1", "sdk", "t3code"), ("m2", "cli", None)])
+
+        # 6. Live herdr beats the hint (both when herdr covers the turn and when herdr started later).
+        turns, calls, herdr_store = self._run_both_paths(
+            "live-herdr", {"s1.jsonl": orig}, {("claude", "s1"): Origin("herdr")},
+        )
+        self.assertEqual(turns, [("p1", "sdk", "herdr")])
+        self.assertEqual(calls, [("m1", "sdk", "herdr")])
+        self.assertTrue(all(c.labels["client"] == "sdk" and c.labels["orchestrator"] == "herdr" for c in herdr_store.counters()))
+
+        future = BASE + 400 * 86_400 * SECOND
+        turns, calls, _ = self._run_both_paths(
+            "saved-herdr-later", {"s1.jsonl": orig}, {}, saved_origins={("claude", "s1"): Origin("herdr", future)},
+        )
+        self.assertEqual(turns, [("p1", "sdk", None)])
+        self.assertEqual(calls, [("m1", "sdk", None)])
+
+        # 7. Live Origin(None) alone beats the hint on a pure T3 session.
+        turns, calls, _ = self._run_both_paths(
+            "live-neither-only", {"s1.jsonl": orig}, {("claude", "s1"): Origin(None)},
+        )
+        self.assertEqual(turns, [("p1", "sdk", None)])
+        self.assertEqual(calls, [("m1", "sdk", None)])
+
+        # 8. Lone surrogates in event ids are cleaned before hint lookup so hints still match in Store.record.
+        surrogate_rows = self._turn_rows("p\ud800", "m\ud800", 0, "t3-code")
+        turns, calls, _ = self._run_both_paths("surrogate-hint", {"s1.jsonl": surrogate_rows}, {})
+        self.assertEqual(turns, [("p?", "sdk", "t3code")])
+        self.assertEqual(calls, [("m?", "sdk", "t3code")])
 
 
 if __name__ == "__main__":

@@ -22,9 +22,15 @@ database could not be read, or history is replayed from transcripts.
   `entrypoint` (`t3-code`) in a Claude transcript is also an exact sign of `t3code`, alongside
   T3 Code's native session id and herdr's process and environment. Folder names are still
   never used.
-- The parser leaves `event.orchestrator` as `null` and keeps the orchestrator hint (`t3code`)
-  on the parsed transcript. The store and history report code use that hint only when no saved
-  or live origin exists for the session; live T3 Code and herdr detection still win.
+- This sign covers only the turns and calls written under that `entrypoint` (plus following
+  rows that omit `entrypoint`). Any row with another `entrypoint` (such as `cli`, `sdk-ts`, or
+  an invalid value) clears the hint, so plain-CLI turns before, after, or forked from a T3 Code
+  turn keep no hint.
+- The parser leaves `event.orchestrator` as `null` and keeps per-event hints (`hints`) on the
+  parsed transcript. The store and history report code apply a hint only when the session has
+  no saved or live origin and live detection did not report it as seen running in neither
+  orchestrator (`Origin(None)`). Live T3 Code, live herdr, saved origins, and "seen running in
+  neither" all win over the hint.
 - Events saved before this change keep their recorded `client` (`t3-code`, `sdk-ts`, etc.) and
   running totals; new SDK events start a `client="sdk"` series from zero
   ([decision 6](0006-metrics-are-running-totals.md)).
