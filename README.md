@@ -207,6 +207,15 @@ read once, even through a symlink. The same event is counted once, whichever pro
 came from. `stintd config source disable grok` stops reading that agent and keeps what was
 already saved or is waiting to be sent.
 
+An agent that stintd cannot read, or a script, can send its own OpenTelemetry data instead:
+
+```bash
+stintd config set otlp-receiver on
+```
+
+[Receiving telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md) has the settings for Codex, Gemini CLI, Claude Code, and scripts.
+Only programs on this computer can send, and each agent is counted from one input, so nothing counts twice.
+
 Use a different host name on each computer, or their totals will be mixed:
 
 ```bash

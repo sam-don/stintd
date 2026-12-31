@@ -2,8 +2,8 @@
 
 Live session state, the [events](events.md) of each agent, the service with its
 Unix socket, optional masked content, local history reports, project-path export
-options, price overrides, and the Grafana dashboards exist so far. Incoming OTLP
-telemetry and the settings app are planned.
+options, price overrides, the [OTLP receiver](receiver.md), and the Grafana dashboards
+exist so far. The settings app is planned.
 
 ```text
  agent files, databases          agent telemetry (OTLP)
@@ -33,8 +33,11 @@ With no backend configured, the live view still works.
 - Collecting, the live view, and `doctor` use the same list.
 - A folder is read once, whatever its name. An event is recorded once per agent,
   type, and id, whichever directory it came from.
-- Each agent has **one authoritative input**, its files or its own telemetry, so
-  usage is never counted twice.
+- Each agent has **one authoritative input**, its files or one signal of its own
+  telemetry, so usage is never counted twice. Files are the default for every agent that
+  has a parser. After a change, each input keeps the time in which it was the chosen one
+  ([decision 16](decisions/0016-loopback-otlp-receiver.md)).
+- The receiver saves what it accepts in files, and one more source reads those.
 - Messages are deduplicated by id across files, because a forked session can copy
   its history into a new file.
 - Metrics from a directory count from when that directory was first seen. Older
@@ -251,8 +254,11 @@ paths when two projects share a name. JSON and CSV keep the full path.
   setting.
 - Prompts, replies, and tool data can still contain paths when content is turned
   on. Local logs and the live feed can contain paths. stintd does not export logs.
-- No product telemetry. Incoming telemetry, once it is built, will be accepted from this
-  machine only.
+- No product telemetry.
+- Incoming telemetry is off by default and accepted from this machine only, never from a web
+  page. Of what arrives, only known names and numbers are saved. Content is dropped before it
+  reaches the disk unless the mode allows it, and masked first. A stricter mode also removes
+  it from what was received earlier. Any user of this machine can send, but not read.
 - Passwords, tokens, and secret headers are kept in their own file that only the user
   can read. They are never logged or accepted as a command argument, and are sent only
   to the server they were saved for. A public header is kept in `config.json`, also

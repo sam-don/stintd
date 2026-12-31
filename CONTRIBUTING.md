@@ -59,7 +59,7 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
 - The same code and `--seed` always give the same faults. A slow computer may not reach all of
   them, and the report says how many it did not try.
 - Without file names it covers delivery (`otlp`, `otlp_proto`, `sender`, `store`, `sync`),
-  masking (`mask`), pricing (`pricing`), and the parsers. Add a new parser to `TARGETS` in the
+  masking (`mask`), pricing (`pricing`), the parsers, and the receiver (`inputs`, `receiver`). Add a new parser to `TARGETS` in the
   script.
 - For each missed fault, add a test that fails with the changed line. If the change makes no
   difference that matters, add its id to `tools/harmless_faults.json` with a reason:
