@@ -118,6 +118,60 @@ class Runs(Project):
         self.write("tests/test_shop.py", TESTS.replace("class", "@unittest.skip('made up')\nclass"))
         self.assertEqual(self.run_tool()[0], 1)
 
+    def test_only_whole_tests_count_as_skipped(self):
+        skip = "raise unittest.SkipTest('made up')"
+        skipped_class = f"""
+class Skipped(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        {skip}
+
+    def test_skipped(self):
+        pass
+"""
+        skipped_module = f"import unittest\n\ndef setUpModule():\n    {skip}\n" + skipped_class
+        subtest = f"""
+class Partly(unittest.TestCase):
+    def test_partly(self):
+        with self.subTest():
+            {skip}
+"""
+        for name, text, code in (
+            ("only a skipped class", "import unittest\n" + skipped_class, 1),
+            ("only a skipped module", skipped_module, 1),
+            ("a skipped class and a test", TESTS + skipped_class, 0),
+            ("a skipped subtest", "import unittest\n" + subtest, 0),
+        ):
+            with self.subTest(name):
+                self.write("tests/test_shop.py", text)
+                self.assertEqual(self.run_tool("--max-faults", "1")[0], code, self.progress.getvalue())
+        # A skipped module beside a test.
+        self.write("tests/test_shop.py", TESTS)
+        self.write("tests/test_skipped.py", skipped_module)
+        self.assertEqual(self.run_tool("--max-faults", "1")[0], 0)
+
+    def test_a_fault_that_breaks_an_import_is_caught(self):
+        self.write("src/shop.py", "READY = True\nif not READY:\n    raise ImportError('made up')\n")
+        self.write("tests/test_shop.py", "import unittest\nimport shop\n\nclass Shop(unittest.TestCase):\n"
+                                         "    def test_shop(self):\n        pass\n")
+        code, text = self.run_tool()
+        self.assertEqual(code, 0)
+        self.assertIn("Caught: 2, timed out: 0, crashed: 0", text)
+
+    def test_the_tests_run_as_with_unittest_but_with_limits(self):
+        self.write("helper.py", "")
+        self.write("tests/test_shop.py", f"""\
+import os, resource, unittest
+
+class Run(unittest.TestCase):
+    def test_run(self):
+        os.chdir("/")
+        import helper
+        self.assertEqual(resource.getrlimit(resource.RLIMIT_AS)[0], {plant_faults.MAX_MEMORY})
+        self.assertEqual(resource.getrlimit(resource.RLIMIT_FSIZE)[0], {plant_faults.MAX_FILE})
+""")
+        self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())
+
     def test_a_fault_that_only_skips_tests_is_missed(self):
         # Nobody would notice: the tests still pass.
         self.write("src/shop.py", "READY = True\n")
@@ -264,10 +318,22 @@ class Shop(unittest.TestCase):
         self.write("real.py", "LIMIT = 5\n")
         (self.root / "src/stintd").mkdir()
         (self.root / "src/stintd/mask.py").symlink_to(real)
-        code, text = self.run_tool(files=())
-        self.assertEqual(code, 0)
-        self.assertIn("+LIMIT = 6", text)
-        self.assertEqual(real.read_text(encoding="utf-8"), "LIMIT = 5\n")
+        self.write("tests/test_shop.py", """\
+import unittest
+from stintd.mask import LIMIT
+
+class Mask(unittest.TestCase):
+    def test_limit(self):
+        self.assertEqual(LIMIT, 5)
+""")
+        # The fault is where the tests import it from, by default and when the link is named.
+        for files in ((), ("src/stintd/mask.py",)):
+            with self.subTest(files=files):
+                code, text = self.run_tool(files=files)
+                self.assertEqual(code, 0)
+                self.assertIn("Caught: 1,", text)
+                self.assertIn("src/stintd/mask.py:1", self.progress.getvalue())
+                self.assertEqual(real.read_text(encoding="utf-8"), "LIMIT = 5\n")
 
     def test_a_linked_folder_is_refused(self):
         self.write("../elsewhere/mask.py", "LIMIT = 5\n")
@@ -327,7 +393,9 @@ class ChangedLines(Project):
         self.assertIn("src/stintd/mask.py:1", text)
 
     def test_no_changed_lines_means_no_test_runs(self):
-        code, text = self.run_tool("--base", "main")
+        with mock.patch.object(plant_faults, "snapshot") as snapshot:
+            code, text = self.run_tool("--base", "main")
+        snapshot.assert_not_called()
         self.assertEqual((code, self.progress.getvalue()), (0, ""))
         self.assertIn("nothing to plant", text)
 
@@ -387,6 +455,7 @@ class Faults(unittest.TestCase):
             "x = True": {"x = False"},
             "x = 0.5": {"x = 1.5"},
             "x = (1e20, 1e+20, 1e309)": set(),
+            f"x = {2 ** 1024}": {f"x = {2 ** 1024 + 1}"},
             "a // b": {"a * b"},
             "a += b": {"a -= b"},
             "é + b": {"é - b"},

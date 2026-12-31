@@ -21,7 +21,6 @@ import json
 import math
 import os
 import re
-import resource
 import shutil
 import signal
 import subprocess
@@ -77,11 +76,35 @@ MAX_OUTPUT = 4000
 # Runs the tests like `python -m unittest`, and saves the result, so that nothing has to be
 # read from output that the code under test can also write to.
 RUN_TESTS = """\
-import json, sys, unittest
-path, sys.argv = sys.argv[1], ["python -m unittest", "discover", "-s", "tests", "--failfast"]
-result = unittest.main(module=None, exit=False).result
+import json, os, resource, sys, unittest
+
+class Result(unittest.TextTestResult):
+    current, skips = None, 0
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.current = test
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        # Not for a subtest, or a class or module that was never started.
+        if test is self.current:
+            self.current = None
+            self.skips += 1
+
+class Runner(unittest.TextTestRunner):
+    resultclass = Result
+
+path, *limits = sys.argv[1:]
+for kind, most in zip((resource.RLIMIT_AS, resource.RLIMIT_FSIZE), map(int, limits)):
+    most = min([most, *(limit for limit in resource.getrlimit(kind) if limit != resource.RLIM_INFINITY)])
+    resource.setrlimit(kind, (most, most))
+sys.argv = ["python -m unittest", "discover", "-s", "tests", "--failfast"]
+# As with -m, so that imports still work after a test changes folder.
+sys.path[0] = os.getcwd()
+result = unittest.main(module=None, testRunner=Runner, exit=False).result
 with open(path, "w") as file:
-    json.dump({"ok": result.wasSuccessful(), "ran": result.testsRun - len(result.skipped)}, file)
+    json.dump({"ok": result.wasSuccessful(), "ran": result.testsRun - result.skips}, file)
 sys.exit(not result.wasSuccessful())
 """
 
@@ -145,7 +168,8 @@ def find_faults(file, source):
             if isinstance(node.value, bool):
                 edit(scope, start(node), end(node), str(not node.value))
             # Adding 1 to a very large float changes nothing.
-            elif isinstance(node.value, (int, float)) and math.isfinite(node.value) and node.value + 1 != node.value:
+            elif isinstance(node.value, int) or (
+                    isinstance(node.value, float) and math.isfinite(node.value) and node.value + 1 != node.value):
                 edit(scope, start(node), end(node), str(node.value + 1))
         elif isinstance(node, ast.Compare):
             operands = [node.left, *node.comparators]
@@ -290,7 +314,7 @@ class Runner:
             }
             with open(folder / "output", "w+b") as output:
                 process = subprocess.Popen(
-                    [sys.executable, "-c", RUN_TESTS, str(folder / "result")],
+                    [sys.executable, "-c", RUN_TESTS, str(folder / "result"), str(MAX_MEMORY), str(MAX_FILE)],
                     cwd=copy, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
                 try:
                     code = self._wait(process, limit)
@@ -312,7 +336,7 @@ class Runner:
         if code is None:
             return ("late" if limit == self.deadline else "timeout"), text
         # No result means that the run ended early, whatever its exit code.
-        if result and code == 0 and result["ok"] and result["ran"]:
+        if result and code == 0 and result["ok"] and result["ran"] > 0:
             return "passed", text
         if result and code == 1 and not result["ok"]:
             return "failed", text
@@ -406,7 +430,8 @@ def parse(argv):
 def check(args, root, work):
     """Return (exit code, report)."""
     marks = load_harmless(root)
-    files = [Path(os.path.relpath(Path(f).resolve(), root)).as_posix() for f in args.files]
+    # A link keeps its own name, because that is the file Python imports.
+    files = [Path(os.path.relpath(Path(f).parent.resolve() / Path(f).name, root)).as_posix() for f in args.files]
     for given, file in zip(args.files, files):
         if file.startswith("../") or not file.endswith(".py") or not (root / file).is_file():
             raise Problem(f"{given} is not a Python file in {root}")
@@ -422,7 +447,8 @@ def check(args, root, work):
 
     runner = Runner(work, args.timeout, time.monotonic() + args.budget)
     runner.original.mkdir()
-    snapshot(root, runner.original)
+    if files:
+        snapshot(root, runner.original)
     faults = []
     for file in files:
         path = runner.original / file
@@ -498,11 +524,8 @@ def main(argv=None, root=ROOT):
 
 
 if __name__ == "__main__":
-    # The tests inherit these.
+    # The tests inherit this.
     os.nice(10)
-    for kind, most in ((resource.RLIMIT_AS, MAX_MEMORY), (resource.RLIMIT_FSIZE, MAX_FILE)):
-        most = min([most, *(limit for limit in resource.getrlimit(kind) if limit != resource.RLIM_INFINITY)])
-        resource.setrlimit(kind, (most, most))
     try:
         sys.exit(main())
     except KeyboardInterrupt:
