@@ -8,7 +8,8 @@ This protects against mistakes, not against bad intentions or code that never re
 package runs with the same rights as stintd.
 """
 
-import sqlite3
+import errno
+import os
 from dataclasses import fields, replace
 from pathlib import Path
 
@@ -16,10 +17,10 @@ from stintd.events import (
     DEFAULT_CONTENT, ORCHESTRATORS, ORIGINS, OUTCOMES, ModelCall, Tokens, ToolCall, Turn, filter_content,
 )
 from stintd.processes import PROC
-from stintd.registry import FAILURES
-from stintd.session import Session
+from stintd.registry import STOPS, reason
+from stintd.session import REASONS, STATES, Session
 from stintd.source import SourceError
-from stintd.transcript import Subagent, Transcript, clip
+from stintd.transcript import Subagent, Transcript, clip, originals_first
 
 # SQLite and OTLP have signed 64-bit numbers, and these are also added up.
 MAX_TIME = 1 << 62
@@ -30,32 +31,12 @@ MAX_TEXT = 4096
 STATE_SOURCES = ("native", "log", "hook", "inferred")
 
 
-def reason(error, module=None):
-    """Why a source failed, in words.
-
-    The message of an unexpected error can quote a prompt, so only its type and place are given.
-    """
-    if isinstance(error, SourceError):
-        text = str(error)
-    elif isinstance(error, OSError) and type(error.strerror) is str:
-        text = error.strerror
-    elif isinstance(error, sqlite3.Error):
-        text = f"{type(error).__name__}: {error}"
-    else:
-        text, place, trace = type(error).__name__, None, error.__traceback__
-        package = (module or "").partition(".")[0]
-        while trace:
-            # The last line of the package itself says more than one inside Python.
-            frame = trace.tb_frame
-            if place is None or str(frame.f_globals.get("__name__")).partition(".")[0] == package:
-                place = f"{Path(frame.f_code.co_filename).name}:{trace.tb_lineno}"
-            trace = trace.tb_next
-        text = f"{text} in {place}" if place else text
-    return "".join(c if c.isprintable() else " " for c in text)[:300]
-
-
 def _is_text(value):
     return type(value) is str and 0 < len(value) <= MAX_TEXT
+
+
+def _is_one_of(value, words):
+    return type(value) is str and value in words
 
 
 def _is_count(value, most=MAX_COUNT):
@@ -76,8 +57,8 @@ def _is_time(value):
 # What each field of an event must be. Those not named here are a text or None.
 RULES = {
     "session_id": _is_text, "id": _is_text, "name": _is_text,
-    "origin": lambda v: v in ORIGINS,
-    "outcome": lambda v: v is None or v in OUTCOMES,
+    "origin": lambda v: _is_one_of(v, ORIGINS),
+    "outcome": lambda v: v is None or _is_one_of(v, OUTCOMES),
     "start_ns": _is_time, "end_ns": _is_time,
     "complete": lambda v: type(v) is bool, "error": lambda v: type(v) is bool,
     "tokens": lambda v: v is None or _is_tokens(v),
@@ -120,7 +101,7 @@ def check_event(event, kind, agent):
     return replace(event, **long) if long else event
 
 
-def check_transcript(found, agent, content):
+def check_transcript(found, kind, content):
     """A new Transcript with only good events, and only the content that was asked for."""
     if not isinstance(found, Transcript):
         raise SourceError(f"a session is a {type(found).__name__}, not a Transcript")
@@ -133,12 +114,14 @@ def check_transcript(found, agent, content):
     ):
         raise SourceError("a Transcript has a wrong subagent")
     if type(found.hints) is not dict or any(
-        type(key) is not tuple or name not in ORCHESTRATORS for key, name in found.hints.items()
+        type(key) is not tuple or not _is_one_of(name, ORCHESTRATORS) for key, name in found.hints.items()
     ):
         raise SourceError("a Transcript has wrong hints")
     lists = {}
-    for name, kind in (("turns", Turn), ("model_calls", ModelCall), ("tool_calls", ToolCall)):
-        lists[name] = [filter_content(check_event(event, kind, agent), content) for event in getattr(found, name)]
+    for name, event_kind in (("turns", Turn), ("model_calls", ModelCall), ("tool_calls", ToolCall)):
+        lists[name] = [filter_content(check_event(event, event_kind, kind.agent), content) for event in getattr(found, name)]
+        if not kind.many_sessions and any(event.session_id != found.session_id for event in lists[name]):
+            raise SourceError(f"a {event_kind.type} has the session_id of another session")
     return Transcript(found.session_id, helper, found.fork, found.bad_lines, dict(found.hints), **lists)
 
 
@@ -146,9 +129,12 @@ def check_session(session, kind):
     if type(session) is not Session:
         raise SourceError(f"a live session is a {type(session).__name__}, not a Session")
     good = {
-        "agent": session.agent == kind.agent,
+        "agent": _is_one_of(session.agent, (kind.agent,)),
         "session_id": _is_text(session.session_id),
-        "state_source": session.state_source in STATE_SOURCES,
+        # A Session checks these itself, but only when it is made.
+        "state": _is_one_of(session.state, STATES),
+        "reason": session.reason is None or _is_one_of(session.reason, REASONS),
+        "state_source": _is_one_of(session.state_source, STATE_SOURCES),
         "since_ms": session.since_ms is None or _is_count(session.since_ms, 1 << 53),
         "pid": session.pid is None or _is_count(session.pid, (1 << 31) - 1) and session.pid > 0,
         "orchestrator": session.orchestrator is None,
@@ -179,7 +165,9 @@ def _is_utf8(path):
 def default_directory(kind, environ):
     try:
         return _path(kind.default_directory(environ))
-    except FAILURES as error:
+    except STOPS:
+        raise
+    except BaseException as error:
         raise SourceError(f"default_directory failed: {reason(error, kind.__module__)}") from None
 
 
@@ -188,7 +176,9 @@ def outer_folder(kind, path):
     try:
         found = kind.outer_folder(path)
         return None if found is None else _path(found)
-    except FAILURES:
+    except STOPS:
+        raise
+    except BaseException:
         return None
 
 
@@ -203,7 +193,7 @@ class _Follower:
         def update():
             if self.inner is None:
                 self.inner = self.guard.source.follow(self.path, content=self.content)
-            return check_transcript(self.inner.update(), self.guard.agent, self.content)
+            return check_transcript(self.inner.update(), self.guard.kind, self.content)
 
         try:
             return self.guard.run("follow", update, self.path)
@@ -247,19 +237,20 @@ class Guarded:
     def run(self, method, call, path=None):
         try:
             return call()
-        except FileNotFoundError as error:
-            if path is not None and not _exists(path):
+        except STOPS:
+            raise
+        except BaseException as error:
+            if isinstance(error, FileNotFoundError) and path is not None and not _exists(path):
                 # The session was deleted, which is normal.
-                raise FileNotFoundError(error.errno, error.strerror) from None
-            why = reason(error, self.kind.__module__)
-        except FAILURES as error:
-            why = reason(error, self.kind.__module__)
-        raise SourceError(f"{method} failed: {why}")
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT)) from None
+            raise SourceError(f"{method} failed: {reason(error, self.kind.__module__)}") from None
 
     def quietly(self, method, call, otherwise):
         try:
             return call()
-        except FAILURES as error:
+        except STOPS:
+            raise
+        except BaseException as error:
             self.failures[method] = reason(error, self.kind.__module__)
             return otherwise
 
@@ -298,22 +289,28 @@ class Guarded:
 
     def read(self, path, content="full"):
         return self.run(
-            "read", lambda: check_transcript(self.source.read(path, content=content), self.agent, content), path)
+            "read", lambda: check_transcript(self.source.read(path, content=content), self.kind, content), path)
 
     def originals(self, transcripts):
         def originals():
-            pairs = []
+            pairs, taken = [], set()
             for original, kept in self.source.originals(list(transcripts)):
                 if not isinstance(kept, Transcript):
                     raise SourceError(f"a session is a {type(kept).__name__}, not a Transcript")
-                # It can only leave events out. So nothing new has to be checked.
-                ids = {(event.type, event.id) for event in kept.events()}
-                lists = {name: [event for event in getattr(original, name) if (event.type, event.id) in ids]
-                         for name in ("turns", "model_calls", "tool_calls")}
-                pairs.append((original, replace(original, **lists)))
+                pairs.append((original, {(event.type, event.id) for event in kept.events()}))
             if sorted(id(original) for original, _ in pairs) != sorted(map(id, transcripts)):
                 raise SourceError("the answer does not have every session once")
-            return pairs
+            pairs.sort(key=lambda pair: originals_first(pair[0]))
+            found = []
+            for original, ids in pairs:
+                # It can only leave events out. So nothing new has to be checked. What it left in two
+                # sessions is not an error: the same session can be in two profiles.
+                ids -= taken
+                taken |= ids
+                lists = {name: [event for event in getattr(original, name) if (event.type, event.id) in ids]
+                         for name in ("turns", "model_calls", "tool_calls")}
+                found.append((original, replace(original, **lists)))
+            return found
 
         return self.run("originals", originals)
 

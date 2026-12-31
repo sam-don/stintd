@@ -5,9 +5,11 @@ point is the id of its source, so the ids are known without running any code of 
 See docs/decisions/0015-source-plugins.md.
 """
 
+import os
 import re
 from functools import cache
 from importlib.metadata import EntryPoint, entry_points
+from pathlib import PurePath
 
 from stintd.source import Source, SourceError
 
@@ -26,18 +28,45 @@ BUILT_IN_IDS = tuple(point.name for point in BUILT_IN)
 ID = re.compile(r"[a-z][a-z0-9-]{0,39}")
 VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,99}")
 REQUIRED = ("default_directory", "source_of", "find", "follow")
-# What a package can raise. Importing one can even try to end the program.
-FAILURES = (Exception, SystemExit)
+# Anything else that a package raises is its own failure, also what is not an Exception.
+STOPS = (KeyboardInterrupt, GeneratorExit)
 
 
 def _shown(text, limit=300):
     return "".join(c if c.isprintable() else " " for c in text)[:limit]
 
 
+def reason(error, module):
+    """Why the code of a package failed, in words.
+
+    A message can quote a prompt, so only a SourceError is shown as it is. Of any other error it is
+    the type and the place, or what the system says about an error number.
+    """
+    text = getattr(error, "strerror", None) if isinstance(error, OSError) else None
+    if type(text) is str and (isinstance(error, SourceError) or _is_system_text(error.errno, text)):
+        return _shown(text)
+    place, trace = None, error.__traceback__
+    package = module.partition(".")[0]
+    while trace:
+        # The last line of the package itself says more than one inside Python.
+        frame = trace.tb_frame
+        if place is None or str(frame.f_globals.get("__name__")).partition(".")[0] == package:
+            place = frame.f_code.co_filename, trace.tb_lineno
+        trace = trace.tb_next
+    if isinstance(error, SyntaxError) and str(error.filename).endswith(".py"):
+        place = error.filename, error.lineno
+    name = type(error).__name__
+    return _shown(f"{name} in {PurePath(place[0]).name}:{place[1]}" if place else name)
+
+
+def _is_system_text(number, text):
+    return type(number) is int and 0 < number < 1000 and text == os.strerror(number)
+
+
 def _package(point):
     try:
         return _shown(f"{point.dist.name} {point.dist.version}")
-    except FAILURES:
+    except Exception:
         return _shown(point.value)
 
 
@@ -48,7 +77,7 @@ def _installed():
     try:
         points = sorted(entry_points(group=GROUP), key=lambda point: (point.name, point.value))
     except Exception as error:
-        return {}, [("plugins", _shown(f"cannot list the installed plugins: {type(error).__name__}: {error}"))]
+        return {}, [("plugins", f"cannot list the installed plugins: {reason(error, 'importlib')}")]
     for point in points:
         if not ID.fullmatch(point.name):
             problem = "its name must be lowercase letters, digits and hyphens"
@@ -95,8 +124,9 @@ def check_type(kind, source_id):
         raise SourceError("its environment must be a tuple of variable names")
     if type(kind.inner) is not tuple or not all(type(name) is str for name in kind.inner):
         raise SourceError("its inner must be a tuple of folder names")
-    if type(kind.own_process) is not bool:
-        raise SourceError("its own_process must be True or False")
+    for name in ("own_process", "many_sessions"):
+        if type(getattr(kind, name)) is not bool:
+            raise SourceError(f"its {name} must be True or False")
     for name in REQUIRED:
         if _same(getattr(kind, name), getattr(Source, name)):
             raise SourceError(f"it does not define {name}")
@@ -120,15 +150,10 @@ def _load(source_id):
         check_type(kind, source_id)
         _check_names(kind)
         return kind, None
-    except SourceError as error:
-        problem = str(error)
-    except FAILURES as error:
-        # No session was read yet, so the message cannot quote one.
-        try:
-            problem = f"{type(error).__name__}: {error}"
-        except FAILURES:
-            problem = type(error).__name__
-    return None, f"cannot load {_package(point)}: {_shown(problem)}"
+    except STOPS:
+        raise
+    except BaseException as error:
+        return None, f"cannot load {_package(point)} ({_shown(point.value)}): {reason(error, point.value.partition(':')[0])}"
 
 
 @cache

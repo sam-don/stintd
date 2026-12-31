@@ -376,6 +376,7 @@ class OpenCode(Source):
     id = "opencode"
     name = "opencode"
     inner = (NAME,)
+    many_sessions = True
 
     @classmethod
     def default_directory(cls, environ=os.environ):

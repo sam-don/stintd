@@ -188,6 +188,11 @@ def open_sources(config=None, environ=os.environ, include_disabled=False, check_
     return opened
 
 
+def described(problems):
+    """The problems of open_sources(), as text."""
+    return [f"{source_id}: {reason}" for source_id, reason in dict.fromkeys(problems)]
+
+
 def all_sources(environ=os.environ):
     return open_sources(None, environ)
 
@@ -267,6 +272,8 @@ def source_for(path, sources=None):
 
 def inner_folder_hint(source_id, path):
     """If the path looks like a folder inside the source, return the parent to use."""
+    if source_id not in registry.source_ids():
+        return None
     try:
         kind = registry.source_type(source_id)
     except SourceError:

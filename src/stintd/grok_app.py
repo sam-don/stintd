@@ -287,6 +287,7 @@ class GrokApp(Source):
     id = "grok-app"
     name = "grok app"
     inner = ("User",)
+    many_sessions = True
 
     @classmethod
     def default_directory(cls, environ=os.environ):

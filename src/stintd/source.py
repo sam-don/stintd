@@ -12,7 +12,10 @@ from stintd.processes import PROC
 
 
 class SourceError(OSError):
-    """Something went wrong in a source. The text is shown to the user, so never quote a session in it."""
+    """Something went wrong in a source. The text is shown to the user, so never quote a session in it.
+
+    Of any other error only the type and the line are shown.
+    """
 
     def __init__(self, reason):
         super().__init__(None, reason)
@@ -50,6 +53,9 @@ class Source:
     # Whether the pid of a live session runs that session and no other. Only then can the pid
     # say which program started the session.
     own_process = False
+    # Whether one path of find() holds many sessions, like a database. Otherwise every event must have
+    # the session id of its Transcript.
+    many_sessions = False
 
     @classmethod
     def default_directory(cls, environ=os.environ):
@@ -101,7 +107,10 @@ class Source:
         return self.follow(path, content=content).update()
 
     def originals(self, transcripts):
-        """[(transcript as read, the same without what it copied from the others)], originals first."""
+        """[(transcript as read, the same without what it copied from the others)].
+
+        What two of them still share belongs to the first by transcript.originals_first().
+        """
         return [(t, t) for t in transcripts]
 
     # What its running sessions are doing.

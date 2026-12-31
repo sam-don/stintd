@@ -254,13 +254,16 @@ class Wizard:
         width = max(map(len, (*source_ids(), *config.unknown_sources)))
         for source_id in source_ids():
             state = "on" if config.sources[source_id].enabled else "disabled"
-            problems = []
-            found = resolved_directories(source_id, config, problems=problems)
+            found = resolved_directories(source_id, config)
             for _, path in found:
                 say(f"  {source_id:<{width}}  {state:<8}  {path} ({folder_problem(path) or 'found'})")
             if not found:
                 # Only a source from another package can be without its usual folder.
-                say(f"  {source_id:<{width}}  {state:<8}  {'; '.join(reason for _, reason in problems)}".rstrip())
+                say(f"  {source_id:<{width}}  {state}")
+        problems = []
+        open_sources(config, check_conflicts=False, problems=problems)
+        for source_id, reason in dict.fromkeys(problems):
+            say(f"  {source_id:<{width}}  problem   {reason}")
         for source_id in config.unknown_sources:
             say(f"  {source_id:<{width}}  unknown")
 

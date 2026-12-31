@@ -14,6 +14,7 @@ from stintd.otlp import DEFAULT_PROJECT
 from stintd.source import SourceError
 from stintd.sources import owner_of
 from stintd.store import SECOND, Store, better, ready_at
+from stintd.transcript import originals_first
 
 # A file quiet for this long is forgotten, and read from the start if it changes.
 FOLLOW_NS = 3600 * SECOND
@@ -136,13 +137,7 @@ class Collector:
         transcripts = [transcript for _, _, transcript, _ in read]
         best, copies, hints = {}, {}, {}
         # Originals first, so an equal fork copy cannot replace the original.
-        ordered = sorted(
-            read,
-            key=lambda item: (
-                item[2].subagent is not None, item[2].fork, item[2].session_id,
-                item[2].subagent.id if item[2].subagent else "",
-            ),
-        )
+        ordered = sorted(read, key=lambda item: originals_first(item[2]))
         for path, _, transcript, _ in ordered:
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)

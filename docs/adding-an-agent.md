@@ -135,7 +135,7 @@ The comments in [`source.py`](../src/stintd/source.py) describe each method. Onl
 | `default_directory`, `directory`, `root` | Where the agent keeps its data |
 | `watches`, `source_of` | Which folders to watch, and which session a changed file belongs to |
 | `find`, `stat` | Finding sessions, and noticing that one changed |
-| `follow`, `read`, `originals` | Reading transcripts, and leaving out what one copied from another |
+| `follow`, `read`, `originals`, `many_sessions` | Reading transcripts, and leaving out what one copied from another |
 | `live`, `live_folders`, `own_process` | What running sessions do |
 
 ## Rules
@@ -147,6 +147,10 @@ The comments in [`source.py`](../src/stintd/source.py) describe each method. Onl
   `metadata_only` has none, `no_tool_content` has titles, prompts, and replies, and `full` has
   everything.
 - **An id never changes** and is unique for its agent and type. stintd counts each one once.
+- **One path is one session.** Every event has the `session_id` of its `Transcript`. If a path holds
+  many sessions, like a database, set `many_sessions = True` on the class.
+- If a session can begin with a copy of another one, give its `Transcript` `fork=True`. What both have
+  then counts for the original.
 - `follow` must not lose anything when a file is half written, replaced, or cut off. `Tail` does
   this for files that only grow. For SQLite use `read_only`, which leaves no files beside it.
 - Never write to the agent's files, print, or use the network.

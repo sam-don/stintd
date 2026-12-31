@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from stintd import feed, sender
 from stintd.pricing import use as use_prices
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS, settings_stamp
-from stintd.sources import folder_problem, is_dir, known_sources, owner_of, open_sources
+from stintd.sources import described, folder_problem, is_dir, known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
 from stintd.sync import STATE, Collector, only_one, open_store
 from stintd.watcher import Watcher
@@ -132,7 +132,10 @@ class Service:
         self.collector.set_content(config.content)
         self.collector.set_project_path(config.project_path)
         self.config = config
-        self.broken = [f"{source_id}: {reason}" for source_id, reason in broken]
+        self.broken = described(broken)
+        if self.view and not self.pinned:
+            self.view.broken = tuple(self.broken)
+            self.view.nudge()
         self.settings_stamp = stamp
         use_prices(config.prices or None)
         self.problems.update("settings", [])

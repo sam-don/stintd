@@ -15,7 +15,7 @@ from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, cl
 from stintd.pricing import cost_nano_usd
 from stintd.processes import PROC
 from stintd.source import Source, config_home, home_dir
-from stintd.transcript import Subagent, Tail, Transcript, clip, compact_json, parse_time
+from stintd.transcript import Subagent, Tail, Transcript, clip, compact_json, originals_first, parse_time
 from stintd.transcript import as_count as _count, as_dict as _dict, as_text as _text
 
 AGENT = "claude"
@@ -527,9 +527,7 @@ def remove_copies(transcripts):
     another transcript, usage included. The original keeps the shared part. Returns
     (transcript as read, transcript without copies) pairs.
     """
-    ordered = sorted(
-        transcripts, key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else "")
-    )
+    ordered = sorted(transcripts, key=originals_first)
     turns, calls, kept = set(), set(), []
     for transcript in ordered:
         own_turns = [t for t in transcript.turns if t.id not in turns]

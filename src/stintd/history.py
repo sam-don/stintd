@@ -19,6 +19,7 @@ from stintd.orchestrator import label, remember
 from stintd.source import SourceError
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
 from stintd.sync import STATE, state_dir
+from stintd.transcript import originals_first
 
 SECOND = 1_000_000_000
 MILLISECOND = 1_000_000
@@ -170,10 +171,7 @@ def _collect_transcripts(sources, now_ns, wanted=None):
                     problems.append(reason)
                     complete = False
         best = {}
-        ordered = sorted(
-            transcripts,
-            key=lambda t: (t.subagent is not None, t.fork, t.session_id, t.subagent.id if t.subagent else ""),
-        )
+        ordered = sorted(transcripts, key=originals_first)
         for transcript in ordered:
             for event in transcript.events():
                 key = (event.agent, event.type, event.id)

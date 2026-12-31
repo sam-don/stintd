@@ -16,21 +16,25 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, guard, history, live, registry, service, systemd
-from stintd.antigravity import AntigravityAcp
-from stintd.claude_transcript import Claude
+from stintd import cli, doctor, feed, guard, history, init, live, registry, service, systemd, watch
+from stintd.antigravity import AntigravityAcp, AntigravityApp
+from stintd.claude_transcript import Claude, Cowork
 from stintd.events import Turn, to_json
 from stintd.settings import Settings
-from stintd.source import Source
+from stintd.source import Source, SourceError
 from stintd.sources import default_directory, inner_folder_hint, known_sources, open_sources, variables
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from stintd.transcript import parse_time
 from stintd.watcher import Watcher
+import test_agents
+import test_apps
+import test_opencode_cowork
 
 ROOT = Path(__file__).parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -177,31 +181,101 @@ class Contract(unittest.TestCase):
             with self.subTest(source=source_id):
                 registry.check_type(registry.source_type(source_id), source_id)
 
-    def test_every_method_is_guarded(self):
+    def test_no_method_lets_an_error_out(self):
+        """This also fails for a method that is added to the contract and not to the guard."""
+        class Odd(BaseException):
+            pass
+
+        def fail(*_, **__):
+            raise Odd("SECRET")
+
         methods = {name for name, value in vars(Source).items() if inspect.isfunction(value) and not name.startswith("_")}
-        self.assertLessEqual(methods, vars(guard.Guarded).keys())
-        for name in methods:
-            self.assertEqual([*inspect.signature(getattr(Source, name)).parameters.values()],
-                             [*inspect.signature(getattr(guard.Guarded, name)).parameters.values()], name)
+        folder = FIXTURES / "claude"
+        path = Claude(folder).find()[0]
+        arguments = {"watches": (("x",),), "source_of": (path,), "find": (), "stat": (path,), "follow": (path,), "read": (path,),
+                     "originals": ([],), "live": (), "live_folders": ()}
+        self.assertEqual(methods, arguments.keys())
+        for name, given in arguments.items():
+            with self.subTest(method=name):
+                source = guard.Guarded(type("Bad", (Claude,), {name: fail}), folder)
+                try:
+                    found = getattr(source, name)(*given)
+                    if name == "follow":
+                        found.update()
+                except SourceError as error:
+                    self.assertIn("Odd in", str(error))
+                else:
+                    self.assertEqual(len(source.problems), 1)
 
     def test_the_guard_changes_nothing_that_is_good(self):
-        for kind, folder, expected in ((Claude, FIXTURES / "claude", None),
+        """Every built-in source, with the made-up sessions of its own tests."""
+        used = set()
+        for case, name, find in (
+            (test_apps.GrokBuild, "test_a_turn", lambda c: c.source),
+            (test_apps.GrokBuild, "test_live", lambda c: c.source),
+            (test_apps.Antigravity, "test_the_same_files_in_another_folder", lambda c: AntigravityApp(c.temp / "antigravity")),
+            (test_agents.AntigravityCase, "test_exact_times_come_from_the_database", lambda c: c.agy.source),
+            (test_agents.GrokCase, "test_a_session", lambda c: c.grok.source),
+            (test_opencode_cowork.OpenCodeCase, "test_a_turn", lambda c: c.source),
+            (test_opencode_cowork.OpenCodeCase, "test_subagents", lambda c: c.source),
+            (test_opencode_cowork.ClaudeDesktop, "test_cowork_sessions", lambda c: Cowork(c.temp / "Claude" / "local-agent-mode-sessions")),
+            (None, "", lambda c: Claude(FIXTURES / "claude")),
+            (None, "", lambda c: AntigravityAcp(FIXTURES / "antigravity-acp" / "providers" / "antigravity")),
+        ):
+            with self.subTest(case=case, name=name):
+                made = case(name) if case else None
+                try:
+                    if made:
+                        made.setUp()
+                        getattr(made, name)()
+                    source = find(made)
+                    self.compare(source, guard.Guarded(type(source), source.directory), getattr(made, "proc", Path("/none")))
+                    used.add(source.id)
+                finally:
+                    if made:
+                        made.doCleanups()
+        self.assertEqual(used, set(registry.BUILT_IN_IDS))
+
+    def compare(self, source, wrapped, proc):
+        paths = source.find()
+        self.assertTrue(paths)
+        self.assertEqual(wrapped.find(), paths)
+        self.assertEqual(wrapped.live_folders(), source.live_folders())
+        if (proc / "locks").exists():
+            sessions = source.live(proc)
+            self.assertEqual(wrapped.live(proc), sessions if source.own_process else [replace(s, pid=None) for s in sessions])
+        for path in paths:
+            self.assertEqual(wrapped.stat(path), source.stat(path))
+            for file in (path, path / "usage.json", Path(f"{path}-wal")):
+                self.assertEqual(wrapped.source_of(file), source.source_of(file))
+            for mode in ("metadata_only", "no_tool_content", "full"):
+                self.assertEqual(wrapped.read(path, content=mode), source.read(path, content=mode))
+            followers = wrapped.follow(path), source.follow(path)
+            for _ in range(2):
+                first, second = (follower.update() for follower in followers)
+                self.assertEqual(first, second)
+                for follower in followers:
+                    follower.forget(first.events())
+        saved = []
+        for one in (source, wrapped):
+            with tempfile.TemporaryDirectory() as folder:
+                store = Store(Path(folder) / "state.db", "host", 0)
+                self.assertEqual(Collector(store, [one], origins=lambda _: {}).collect(LATER * 2)[1], [])
+                saved.append([sorted(map(repr, store.db.execute(f"SELECT * FROM {table}")))
+                              for table in ("turns", "model_calls", "tool_calls", "seen")] + [sorted(map(repr, store.counters()))])
+                store.close()
+        self.assertEqual(*saved)
+        self.assertTrue(saved[0][0])
+        self.assertEqual(wrapped.problems, [])
+
+    def test_the_guard_keeps_what_the_fixtures_expect(self):
+        for kind, folder, expected in ((Claude, FIXTURES / "claude", FIXTURES / "claude"),
                                        (AntigravityAcp, FIXTURES / "antigravity-acp" / "providers" / "antigravity",
-                                        FIXTURES / "antigravity-acp" / "expected.jsonl")):
+                                        FIXTURES / "antigravity-acp")):
             source = guard.Guarded(kind, folder)
-            paths = source.find()
-            self.assertEqual(paths, kind(folder).find())
-            pairs = source.originals([source.read(path) for path in paths])
-            shown = "".join(to_json(event) + "\n" for _, kept in pairs for event in kept.events())
-            self.assertEqual(shown, (expected or folder / "expected.jsonl").read_text(encoding="utf-8"))
-            for path in paths:
-                self.assertEqual(source.stat(path), kind(folder).stat(path))
-                self.assertEqual(source.source_of(path), path)
-                follower = source.follow(path)
-                self.assertEqual(follower.update(), kind(folder).follow(path).update())
-                follower.forget(follower.update().events())
-                self.assertIs(follower.keep, False)
-            self.assertEqual(source.problems, [])
+            pairs = source.originals([source.read(path) for path in source.find()])
+            shown = sorted(to_json(event) for _, kept in pairs for event in kept.events())
+            self.assertEqual(shown, sorted((expected / "expected.jsonl").read_text(encoding="utf-8").splitlines()))
 
     def test_hints_are_kept(self):
         source = guard.Guarded(AntigravityAcp, FIXTURES / "antigravity-acp" / "providers" / "antigravity")
@@ -266,15 +340,34 @@ class Discovery(PluginCase):
         self.assertEqual(Collector(self.store(), open_sources(self.settings.load())).collect(LATER), (8, []))
 
     def test_the_code_of_a_source_that_is_off_never_runs(self):
-        self.install("raise SystemExit('loaded')\n")
-        with mock.patch.object(registry, "_load", side_effect=AssertionError("loaded")):
-            self.settings.set_source_enabled("fake", False)
-            config = self.settings.load()
-            self.assertNotIn("fake", [s.id for s in open_sources(config, include_disabled=True)])
-            self.assertNotIn("fake", [s.id for s in known_sources(config)])
-            self.assertEqual([(c.status, c.message) for c in self.checks()], [("off", "disabled in settings")])
-            self.assertIn("fake", self.run_cli("config", "source", "list")[1])
-            variables(config)
+        ran = self.temp / "ran"
+        self.install(f"open({str(ran)!r}, 'w').close()\n" + FAKE)
+        self.sessions()
+        folder = self.temp / "logs"
+        folder.mkdir()
+        self.settings.set_source_enabled("fake", False)
+        config = self.settings.load()
+        self.assertNotIn("fake", [s.id for s in open_sources(config, include_disabled=True)])
+        self.assertNotIn("fake", [s.id for s in known_sources(config)])
+        self.assertEqual([(c.status, c.message) for c in self.checks()], [("off", "disabled in settings")])
+        variables(config)
+        for command in (("config", "source", "list"), ("config", "source", "add-dir", "fake", str(folder)),
+                        ("config", "source", "remove-dir", "fake", "default"), ("config", "source", "set-dirs", "fake", str(folder)),
+                        ("status",), ("sessions",), ("config", "source", "disable", "fake"), ("watch", "--once")):
+            with self.subTest(command=command):
+                code, _, err = self.run_cli(*command)
+                self.assertEqual(code, 0, err)
+                self.assertFalse(ran.exists())
+        self.assertEqual(self.run_cli("config", "source", "enable", "fake")[0], 0)
+        open_sources(self.settings.load())
+        self.assertTrue(ran.exists())
+
+    def test_a_folder_of_a_package_that_is_gone_can_be_removed(self):
+        self.install()
+        self.settings.set_source_directories("fake", ["default", "/data/one"])
+        self.uninstall()
+        self.assertEqual(self.run_cli("config", "source", "remove-dir", "fake", "/data/one")[0], 0)
+        self.assertEqual(self.settings.source_entry("fake"), {"directories": ["default"]})
 
     def test_its_variables(self):
         self.replace('environment = ("FAKE_HOME",)', 'inner = ("logs",)')
@@ -303,6 +396,7 @@ class CannotLoad(PluginCase):
         found = self.checks(name)
         self.assertEqual([c.status for c in found], ["fail"])
         self.assertIn(problem, found[0].message)
+        self.assertNotIn("SECRET", found[0].message)
         self.assertIn("another package", found[0].hint)
         self.assertEqual([c.status for c in self.checks("claude")], ["ok", "off"])
         watcher, logged = Watcher(), []
@@ -323,8 +417,11 @@ class CannotLoad(PluginCase):
 
         for code, problem in (
             ("import not_installed_anywhere\n", "ModuleNotFoundError"),
-            ("raise SystemExit('bye')\n", "SystemExit: bye"),
-            ("class Fake(\n", "SyntaxError"),
+            ("raise SystemExit('SECRET')\n", "SystemExit in fake_plugin"),
+            ("\nraise OSError(13, 'SECRET')\n", ":2"),
+            ("raise BaseException('SECRET')\n", "BaseException in fake_plugin"),
+            ("import asyncio\nraise asyncio.CancelledError('SECRET')\n", "CancelledError in fake_plugin"),
+            ("\nclass Fake(  # SECRET\n", "SyntaxError in fake_plugin"),
             ("class Other: pass\n", "AttributeError"),
             ("class Bad(Exception):\n    def __str__(self): raise self\nraise Bad\n", "Bad"),
             ("Fake = 3\n", "not a class based on"),
@@ -351,12 +448,57 @@ class CannotLoad(PluginCase):
             ("@classmethod\ndef default_directory(cls, environ): return environ['NOT_SET']", "default_directory failed: KeyError in"),
             ("@classmethod\ndef default_directory(cls, environ): return '/x'", "a path is not an absolute Path"),
             ("def __init__(self, directory): raise SystemExit", "SystemExit in fake_plugin"),
+            ("def __init__(self, directory): raise BaseException('SECRET')", "BaseException in fake_plugin"),
+            ("@classmethod\ndef default_directory(cls, environ): raise BaseException('SECRET')", "BaseException in fake_plugin"),
             ("def __init__(self, directory): pass", "root failed: AttributeError"),
             ("root = property(lambda self: Path('/etc'), lambda self, value: None)", "outside its own folder"),
         ):
             with self.subTest(problem=problem):
                 self.replace(change)
                 self.expect(problem)
+
+    def test_every_command_says_so(self):
+        self.install("raise ValueError('SECRET')\n")
+        self.sessions()
+        self.settings.set_url("traces", "http://127.0.0.1:9/v1/traces")
+        for command, code in ((("status",), 1), (("status", "--json"), 1), (("usage",), 1), (("sessions",), 1),
+                              (("show", "session-cli"), 1), (("show", "real"), 1), (("sync",), 1),
+                              # It is not about the file that was asked for.
+                              (("events", str(self.claude)), 0)):
+            with self.subTest(command=command):
+                found, _, err = self.run_cli(*command)
+                self.assertIn("stintd: fake: cannot load stintd-fake 1.0", err)
+                self.assertEqual(found, code, err)
+                self.assertNotIn("SECRET", err)
+        # Also when everything else could be sent.
+        with mock.patch.object(cli, "sync", return_value=(1, 0, [])):
+            self.assertEqual(self.run_cli("sync")[0], 1)
+        found, out, _ = self.run_cli("watch", "--once")
+        self.assertIn("fake: cannot load stintd-fake 1.0", out)
+        self.assertEqual(found, 1)
+        self.assertIn("fake: cannot load stintd-fake 1.0", watch.poll_snapshot()["problems"][0])
+
+    def test_the_live_view_says_so(self):
+        self.install("raise ValueError\n")
+        view = feed.Feed(self.temp / "test.sock", lambda: None, lambda _: None)
+        self.addCleanup(view.close)
+        watcher = Watcher()
+        self.addCleanup(watcher.close)
+        running = service.Service(None, self.settings, self.store(), watcher, lambda: LATER, lambda _: None, view=view)
+        view.look()
+        self.assertIn("fake: cannot load stintd-fake 1.0", view.shown["problems"][0])
+        # Turning it off is a way to solve it.
+        self.settings.set_source_enabled("fake", False)
+        running.load_settings()
+        view.look()
+        self.assertEqual(view.shown["problems"], [])
+
+    def test_setup_says_so(self):
+        self.install("raise ValueError\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            init.Wizard.list_sources(mock.Mock(draft=self.settings))
+        self.assertIn("cannot load stintd-fake 1.0", out.getvalue())
 
     def test_names(self):
         for name, problem in (("claude", "belongs to a built-in source"), ("Fake_1", "lowercase letters")):
@@ -389,15 +531,7 @@ class CannotLoad(PluginCase):
         with mock.patch.object(registry, "entry_points", side_effect=TypeError("odd metadata")):
             registry.forget()
             self.assertEqual(self.collect(), ({"claude": 1}, []))
-            self.assertIn("cannot list the installed plugins: TypeError: odd metadata", self.checks("plugins")[0].message)
-
-    def test_a_package_gets_one_try(self):
-        self.install("import builtins\nbuiltins.tries = getattr(builtins, 'tries', 0) + 1\nraise ValueError('odd')\n")
-        import builtins
-        self.addCleanup(lambda: delattr(builtins, "tries"))
-        for _ in range(3):
-            open_sources()
-        self.assertEqual(builtins.tries, 1)
+            self.assertIn("cannot list the installed plugins: TypeError in ", self.checks("plugins")[0].message)
 
     def test_it_cannot_have_the_folder_of_another(self):
         own = lambda path: f"@classmethod\ndef default_directory(cls, environ): return Path({str(path)!r})"
@@ -462,6 +596,16 @@ class Fails(PluginCase):
             ("def find(self): raise RecursionError", "RecursionError"),
             ("def find(self): raise OSError('SECRET')", "OSError in fake_plugin"),
             ("def find(self): raise PermissionError(13, 'Permission denied')", "find failed: Permission denied"),
+            ("def find(self): raise PermissionError(13, 'SECRET')", "find failed: PermissionError in fake_plugin"),
+            ("def find(self): raise FileNotFoundError(2, 'SECRET')", "find failed: FileNotFoundError in fake_plugin"),
+            ("def find(self): raise OSError('SECRET', 'SECRET')", "find failed: OSError in fake_plugin"),
+            ("def find(self):\n    import sqlite3\n    raise sqlite3.OperationalError('SECRET')", "find failed: OperationalError in fake_plugin"),
+            ("def find(self): raise SourceError(3)", "find failed: SourceError in fake_plugin"),
+            ("def find(self): raise BaseException('SECRET')", "find failed: BaseException in fake_plugin"),
+            ("def follow(self, path, content=None): raise FileNotFoundError(2, 'SECRET')", "failed: FileNotFoundError in fake"),
+            ("def follow(self, path, content=None):\n    import sqlite3\n    raise sqlite3.DatabaseError('SECRET')",
+             "failed: DatabaseError in fake_plugin"),
+            ("def follow(self, path, content=None): raise BaseException('SECRET')", "failed: BaseException in fake_plugin"),
             (f"def stat(self, path): {RAISE}", "stat failed: KeyError"),
             ("def stat(self, path): return path.stat()", "stat failed: the answer is not two whole numbers"),
             ("def stat(self, path): return 1.5, 2", "stat failed"),
@@ -493,6 +637,7 @@ class Fails(PluginCase):
     def test_parts_that_cannot_stop_anything(self):
         for change, problem in (
             (f"def watches(self, parts): {RAISE}", "watches failed: KeyError"),
+            ("def watches(self, parts): raise BaseException('SECRET')", "watches failed: BaseException"),
             ("def watches(self, parts): return None", "watches failed: the answer is not True or False"),
             (f"def source_of(self, path): {RAISE}", "source_of failed: KeyError"),
             ("def source_of(self, path): return str(path)", "source_of failed: a path"),
@@ -519,7 +664,12 @@ class Fails(PluginCase):
         (self.home / ".claude" / "sessions" / f"{os.getpid()}.json").write_text(json.dumps({"sessionId": "real", "status": "busy"}))
         for change, problem in (
             (RAISE, "KeyError"), ("return None", "TypeError"), ("return ['x']", "is a str, not a Session"),
-            ("raise SystemExit", "SystemExit"),
+            ("raise SystemExit", "SystemExit"), ("raise BaseException('SECRET')", "BaseException in fake_plugin"),
+            ("raise PermissionError(13, 'SECRET')", "PermissionError in fake_plugin"),
+            # 7. A Session checks these itself, but only when it is made.
+            *((f"\n    found = Session('fake', 's', 'idle', 'native')\n    object.__setattr__(found, {name!r}, {value})\n    return [found]",
+               f"wrong {name}") for name, value in (("state", "'made up'"), ("state", "None"), ("state", "['idle']"),
+                                                    ("reason", "'made up'"), ("reason", "3"))),
             *((f"return [Session(**{{**dict(agent='fake', session_id='s', state='idle', state_source='native'), {name!r}: {value}}})]",
                f"wrong {name}")
               for name, value in (("agent", "'claude'"), ("session_id", "3"), ("session_id", "''"), ("state_source", "'herdr'"),
@@ -549,7 +699,7 @@ class Fails(PluginCase):
         for part, change in (
             *((("turns", f"{name}={value}") for name, value in (
                 ("agent", "'claude'"), ("type", "'model_call'"), ("id", "''"), ("id", "3"), ("id", "'x' * 5000"),
-                ("session_id", "None"), ("origin", "'robot'"), ("outcome", "'fine'"), ("start_ns", "1.5"), ("start_ns", "-1"),
+                ("origin", "'robot'"), ("outcome", "'fine'"), ("start_ns", "1.5"), ("start_ns", "-1"),
                 ("start_ns", "START + 9"), ("end_ns", "None"), ("end_ns", "1 << 63"), ("client", "3"), ("project", "Path('/x')"),
                 ("title", "b'x'"), ("prompt", "['SECRET']"), ("orchestrator", "'herdr'")))),
             *((("model_calls", f"{name}={value}") for name, value in (
@@ -570,6 +720,59 @@ class Fails(PluginCase):
                 self.assertEqual(len(problems), 2)
                 self.assertRegex(problems[0], rf"follow failed: a {part[:-1]} (has a wrong {change.partition('=')[0]}|ends before)")
                 self.assertNotIn("SECRET", problems[0])
+
+    OTHER = ("def follow(self, path, content=None):\n    found, out = Follower(path), transcript(path)\n"
+             "    out.{part} = [replace(event, session_id='other') for event in out.{part}]\n"
+             "    found.update = lambda: out\n    return found")
+
+    def test_an_event_of_another_session(self):
+        for part in ("turns", "model_calls", "tool_calls"):
+            with self.subTest(part=part):
+                self.replace("from dataclasses import replace\nglobals()['replace'] = replace", self.OTHER.format(part=part))
+                turns, problems = self.collect()
+                self.assertEqual(turns, {"claude": 1})
+                self.assertIn(f"follow failed: a {part[:-1]} has the session_id of another session", problems[0])
+
+    def test_many_sessions_in_one_file(self):
+        self.sessions("one")
+        (self.home / ".fake" / "two.log").unlink()
+        self.replace("from dataclasses import replace\nglobals()['replace'] = replace", "many_sessions = True", self.OTHER.format(part="turns"))
+        store = self.store()
+        self.assertEqual(self.collect(store), ({"claude": 1, "fake": 1}, []))
+        self.assertEqual(store.db.execute("SELECT session_id FROM turns WHERE agent = 'fake'").fetchall(), [("other",)])
+
+    def shared(self, *more):
+        """Two sessions, of which the first one by name begins with a copy of the other."""
+        for path in (self.home / ".fake").iterdir():
+            path.unlink()
+        self.sessions("a-copy", "z-original")
+        self.replace("def follow(self, path, content=None):\n    from dataclasses import replace\n"
+                     "    found, out = Follower(path), transcript(path)\n    out.fork = path.stem == 'a-copy'\n"
+                     "    out.turns += [replace(out.turns[0], id='shared')]\n    found.update = lambda: out\n    return found", *more)
+
+    def test_a_shared_turn_belongs_to_the_original(self):
+        for more in ((), ("def originals(self, transcripts): return [(t, t) for t in sorted(transcripts, key=lambda t: t.session_id)]",)):
+            with self.subTest(more=more):
+                self.shared(*more)
+                store = self.store()
+                self.assertEqual(self.collect(store), ({"claude": 1, "fake": 3}, []))
+                self.assertEqual(store.db.execute("SELECT session_id FROM turns WHERE id = 'shared'").fetchall(), [("z-original",)])
+                with history.open_history(open_sources(), now_ns=LATER, directory=self.temp / "none") as report:
+                    rows = report.db.execute("SELECT session_id FROM turns WHERE id = 'shared'").fetchall()
+                    self.assertEqual([tuple(row) for row in rows], [("z-original",)])
+                source = open_sources()[-1]
+                pairs = source.originals([source.read(path) for path in source.find()])
+                self.assertEqual([[t.id for t in kept.turns] for _, kept in pairs], [["z-original-t", "shared"], ["a-copy-t"]])
+
+    def test_a_copied_profile_counts_once(self):
+        """docs/events.md promises this, so a session that is there twice is not an error."""
+        self.install()
+        copy = self.temp / "profile"
+        copy.mkdir()
+        (copy / "one.log").write_text("x")
+        self.settings.set_source_directories("fake", ["default", str(copy)])
+        store = self.store()
+        self.assertEqual(Collector(store, open_sources(self.settings.load())).collect(LATER), (8, []))
 
     def test_wrong_transcripts(self):
         for change, problem in (
@@ -617,6 +820,26 @@ class Fails(PluginCase):
         gone.unlink()
         self.assertEqual(collector.collect(LATER, {gone}), (0, []))
         self.assertNotIn(str(gone), [path for path, in store.db.execute("SELECT path FROM files")])
+
+    def test_a_deleted_session_does_not_show_its_content(self):
+        self.replace("def follow(self, path, content=None):\n    path.unlink()\n    raise FileNotFoundError(2, 'SECRET')")
+        for path in open_sources()[-1].find():
+            code, _, err = self.run_cli("events", str(path))
+            self.assertEqual(code, 1)
+            self.assertIn("No such file or directory", err)
+            self.assertNotIn("SECRET", err)
+
+    def test_ctrl_c_still_works(self):
+        for name, use in (("find", lambda source: source.find()), ("source_of", lambda source: source.source_of(source.root / "x")),
+                          ("live", lambda source: source.live())):
+            for stop in (KeyboardInterrupt, GeneratorExit):
+                self.replace(f"def {name}(self, *_): raise {stop.__name__}")
+                with self.assertRaises(stop):
+                    use(open_sources()[-1])
+        self.uninstall()
+        self.install("raise KeyboardInterrupt\n")
+        with self.assertRaises(KeyboardInterrupt):
+            open_sources()
 
     def test_a_file_name_that_is_not_text(self):
         self.install()

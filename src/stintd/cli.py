@@ -24,12 +24,12 @@ from stintd.session import STATES
 from stintd.registry import is_external, source_ids
 from stintd.source import SourceError
 from stintd.sources import (
-    _realpath, exists, folder_problem, inner_folder_hint, open_source, open_sources, resolved_directories, source_for,
+    _realpath, described, exists, folder_problem, inner_folder_hint, open_source, open_sources, resolved_directories, source_for,
 )
 from stintd.store import better
 from stintd.settings import (
     SIGNALS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
-    settings_dir, settings_stamp,
+    check_source, settings_dir, settings_stamp,
 )
 from stintd.sync import state_dir, sync
 
@@ -108,9 +108,16 @@ def load_prices():
     return table, warnings
 
 
-def configured_sources(config=None):
+def configured_sources(config=None, problems=None):
+    """The sources in the settings. Those from other packages that fail are added to `problems`."""
     config = config or load_config()
-    return open_sources(config)
+    return open_sources(config, problems=problems)
+
+
+def tell(problems):
+    """Say which sources from other packages are not used, and why."""
+    for problem in described(problems):
+        print(f"stintd: {printable(problem)}", file=sys.stderr)
 
 
 def show_watch(args):
@@ -130,14 +137,16 @@ def refresh_seconds(text):
 
 
 def show_status(args):
-    sessions, problems = live.read_all(sources=configured_sources())
+    broken = []
+    sessions, problems = live.read_all(sources=configured_sources(problems=broken))
+    tell(broken)
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     if args.json:
         print(json.dumps({"sessions": [s.to_dict() for s in sessions]}, indent=2))
     else:
         print(format_status(sessions, time.time_ns() // 1_000_000))
-    return 1 if problems else 0
+    return 1 if problems or broken else 0
 
 
 def read_transcripts(source, paths, content="full"):
@@ -159,11 +168,13 @@ def read_transcripts(source, paths, content="full"):
 
 def show_events(args):
     load_prices()
-    groups = {}
+    groups, broken = {}, []
     try:
-        sources = configured_sources()
+        sources = configured_sources(problems=broken)
     except (OSError, ValueError):
         sources = None
+    # The files can be of another agent, so this does not make the answer incomplete.
+    tell(broken)
     for name in args.files:
         source, path = source_for(name, sources)
         groups.setdefault(getattr(source, "id", source.agent), (source, []))[1].append(path)
@@ -203,7 +214,10 @@ def _open_report(args):
     if getattr(args, "limit", 0) is not None and getattr(args, "limit", 0) < 0:
         raise history.ReportError("--limit must be 0 or more", 2)
     config = load_config()
-    report = history.open_history(configured_sources(config))
+    broken = []
+    report = history.open_history(configured_sources(config, broken))
+    tell(broken)
+    report.complete = report.complete and not broken
     for note in report.notes:
         print(f"stintd: {printable(note)}", file=sys.stderr)
     return report, span
@@ -475,8 +489,11 @@ def run_sync(args):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
     changed = lambda: settings_stamp(settings.directory) != stamp
+    broken = []
+    sources = open_sources(config, problems=broken)
+    tell(broken)
     new, waiting, problems = sync(
-        open_sources(config), traces, metrics, content=config.content, host=config.host,
+        sources, traces, metrics, content=config.content, host=config.host,
         attributes=config.attributes, project_path=config.project_path,
         stop=changed,
     )
@@ -486,7 +503,7 @@ def run_sync(args):
     if changed():
         print("stintd: settings changed, so some data was not sent. Run `stintd sync` again.", file=sys.stderr)
         return 1
-    return 1 if problems else 0
+    return 1 if problems or broken else 0
 
 
 def run_service(args):
@@ -609,9 +626,11 @@ def source_command(args):
         settings.reset_source(args.source)
     elif args.verb in ("add-dir", "remove-dir", "set-dirs"):
         directories = [directory_argument(item) for item in args.directories]
+        # The hint takes the code of the source, which does not run while it is off.
+        off = is_external(args.source) and not check_source(args.source, settings.source_entry(args.source) or {}).enabled
         for directory in directories:
             if directory != "default":
-                hint = inner_folder_hint(args.source, directory)
+                hint = None if off else inner_folder_hint(args.source, directory)
                 if hint:
                     print(f"stintd: {directory} looks like an inner folder; use {hint} instead?", file=sys.stderr)
                 if not exists(directory):
