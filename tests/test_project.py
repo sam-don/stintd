@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, doctor, otlp, sender, service
 from stintd import store as store_module
 from stintd.claude_transcript import Claude, encode_folder

@@ -11,6 +11,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 - **Never include real agent data** in a test, issue, or pull request. Transcripts
   hold prompts, file contents, paths, and sometimes passwords. Write a made-up
   example with the same shape.
+- A test module that uses stintd starts with `import isolated`, which points every folder
+  at an empty one, so no test reads your own sessions or history.
 - To change a parser, change `tests/make_fixtures.py` too, run it, and check how
   `expected.jsonl` changed.
 - The daemon uses only Python's standard library.

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, orchestrator, herdr, history, live, otlp, t3code, watch
 from stintd.claude_transcript import Claude
 from stintd.events import ModelCall, Tokens, Turn
@@ -32,7 +33,8 @@ CREATE TABLE {T}runs (run_id TEXT PRIMARY KEY, ordinal INTEGER, provider_thread_
     requested_at TEXT, completed_at TEXT, payload_json TEXT);
 CREATE TABLE {T}runtime_requests (runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, kind TEXT, status TEXT,
     created_at TEXT, payload_json TEXT);
-CREATE TABLE {T}subagents (subagent_id TEXT PRIMARY KEY, provider_thread_id TEXT, origin TEXT);
+CREATE TABLE {T}subagents (subagent_id TEXT PRIMARY KEY, provider_thread_id TEXT, origin TEXT, thread_id TEXT,
+    child_thread_id TEXT);
 """
 
 
@@ -72,12 +74,15 @@ class Case(unittest.TestCase):
 
     # Processes
 
-    def process(self, pid, parent=1, start=100, state="S", environ=None, files=()):
+    def process(self, pid, parent=1, start=100, state="S", environ=None, files=(), comm="claude"):
         folder = self.proc / str(pid)
         (folder / "fd").mkdir(parents=True, exist_ok=True)
         rest = " ".join(["0"] * 17)
         (folder / "stat").write_text(f"{pid} (an agent) {state} {parent} {rest} {start * TICK} 0\n")
-        (folder / "environ").write_bytes(b"".join(f"{k}={v}\0".encode() for k, v in (environ or {}).items()))
+        (folder / "comm").write_text(comm + "\n")
+        # An empty one belongs to a process that is ending.
+        environ = {"LANG": "C"} if environ is None else environ
+        (folder / "environ").write_bytes(b"".join(f"{k}={v}\0".encode() for k, v in environ.items()))
         for number, path in enumerate(files):
             (folder / "fd" / str(number)).symlink_to(path)
 
@@ -118,10 +123,10 @@ class Case(unittest.TestCase):
         self.t3_run(f"INSERT OR REPLACE INTO {T}runs VALUES (?, ?, ?, ?, ?, ?, ?)", f"r-{name}-{ordinal}", ordinal,
                     f"pt-{name}", status, iso(at), None if ended is None else iso(ended), json.dumps({"startedAt": iso(at)}))
 
-    def t3_request(self, name, kind, status="pending", at=210, about=None):
+    def t3_request(self, name, kind, status="pending", at=210, about=None, request="q"):
         about = {"type": "live", "providerSessionId": f"ps-{name}"} if about is None else about
-        self.t3_run(f"INSERT OR REPLACE INTO {T}runtime_requests VALUES (?, ?, ?, ?, ?, ?)", f"q-{name}", f"t-{name}", kind,
-                    status, iso(at), json.dumps({"responseCapability": about}))
+        self.t3_run(f"INSERT OR REPLACE INTO {T}runtime_requests VALUES (?, ?, ?, ?, ?, ?)", f"{request}-{name}",
+                    f"t-{name}", kind, status, iso(at), json.dumps({"responseCapability": about}))
 
     def in_t3(self):
         return [(s.agent, s.session_id, s.state, s.reason, s.since_ms) for s in t3code.sessions(self.t3, self.proc)]
@@ -238,6 +243,34 @@ class T3Code(Case):
         self.t3_request("a", "command", at=210)
         self.assertEqual(self.in_t3(), [("claude", "native-a", "unknown", None, None)])
 
+    def test_a_request_from_an_earlier_server_hides_nothing(self):
+        self.t3_server(start=500)
+        self.t3_thread("a")
+        self.t3_turn("a", "running", at=600)
+        self.t3_request("a", "command", at=210, request="old")
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "working", None, ms(600))])
+        self.t3_request("a", "user_input", at=610)
+        self.t3_request("a", "command", at=620, request="later")
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", "question", ms(610))])
+
+    def test_threads_that_share_a_provider_session(self):
+        self.t3_server()
+        for name in ("a", "b"):
+            self.t3_thread(name, driver="opencode")
+            self.t3_turn(name, "running")
+        self.t3_run(f"UPDATE {T}provider_threads SET provider_session_id = 'ps-a'")
+        self.t3_request("a", "command")
+        self.assertEqual([row[1:3] for row in self.in_t3()], [("native-a", "blocked"), ("native-b", "working")])
+
+    def test_a_subagent_that_asks_blocks_its_session(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        self.t3_thread("helper")
+        self.t3_run(f"INSERT INTO {T}subagents VALUES ('s', 'pt-helper', 'provider_native', 't-a', 't-helper')")
+        self.t3_request("helper", "command", about={"type": "live", "providerSessionId": "ps-a"})
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", "permission", ms(210))])
+
     def test_missing_tables(self):
         self.t3_server()
         self.t3_thread("a")
@@ -257,7 +290,7 @@ class T3Code(Case):
         self.t3_thread("a")
         self.t3_thread("b")
         self.t3_run(f"UPDATE {T}threads SET deleted_at = 'x' WHERE thread_id = 't-a'")
-        self.t3_run(f"INSERT INTO {T}subagents VALUES ('s', 'pt-b', 'provider_native')")
+        self.t3_run(f"INSERT INTO {T}subagents VALUES ('s', 'pt-b', 'provider_native', 't-a', 't-b')")
         self.assertEqual(self.in_t3(), [])
 
     def test_a_broken_or_locked_database_is_a_problem_and_hides_nothing(self):
@@ -290,8 +323,14 @@ class Herdr(Case):
         self.terminal(11, state="finished")
         self.terminal(12, start=99)
         self.terminal(14)
+        # Saved before a restart, so its pid can belong to any program now.
+        self.process(15)
+        self.terminal(15)
+        (self.proc / "locks").write_text("")
         self.assertEqual(herdr.terminals(self.herdr, self.proc), [])
         self.terminal(13, start=100)
+        self.assertEqual(sorted(t.pid for t in herdr.terminals(self.herdr, self.proc)), [13, 15])
+        (self.proc / "locks").write_text("")
         self.assertEqual([t.pid for t in herdr.terminals(self.herdr, self.proc)], [13])
 
     def test_states(self):
@@ -304,9 +343,17 @@ class Herdr(Case):
 
     def test_an_unknown_status_leaves_what_the_agent_says(self):
         self.claude_session(10, "s1")
-        for status in ("pondering", None, {"state": 7}, {"state": "done", "app": "vim"}):
+        for status in ("pondering", None, {"state": 7}):
             self.terminal(10, 10, status)
             self.assertEqual(self.shown(), [("s1", "working", None, "native", "herdr")])
+
+    def test_whose_status_it_is(self):
+        self.process(9)
+        self.claude_session(10, "s1", parent=9)
+        for front, app, state in ((10, "claude-code", "done"), (10, "Something", "done"), (9, "Claude Code", "done"),
+                                  (9, None, "done"), (9, "vim", "working")):
+            self.terminal(9, front, {"state": "done", "app": app} if app else "done")
+            self.assertEqual(self.shown()[0][1], state, (front, app))
 
     def test_an_unknown_status_is_not_guessed_without_the_agent(self):
         self.process(10, files=["/home/x/.gemini/antigravity-cli/presence/c1.lock"])
@@ -321,7 +368,7 @@ class Herdr(Case):
 
     def test_a_status_is_old_when_herdr_core_stopped(self):
         self.claude_session(10, "s1", status="idle")
-        self.terminal(10, 10, "working")
+        self.terminal(10, 10, "working", start=100)
         (self.proc / "locks").write_text("")
         self.assertEqual(self.shown(), [("s1", "idle", None, "native", "herdr")])
 
@@ -359,7 +406,7 @@ class Herdr(Case):
             ("claude", "c1", None): "/home/x/.claude/projects/-work/c1.jsonl",
         }
         for pid, (wanted, path) in enumerate(files.items(), 20):
-            self.process(pid, files=["/dev/null", path])
+            self.process(pid, files=["/dev/null", path], comm="agy" if wanted[0] == "antigravity" else "claude")
             session = herdr.identify(pid, self.proc)
             self.assertEqual((session.agent, session.session_id, session.client), wanted)
         for pid, paths in enumerate((
@@ -367,8 +414,23 @@ class Herdr(Case):
             ["/home/x/.claude/projects/-work/c1/subagents/agent-1.jsonl"],
             ["/home/x/notes/c1.jsonl"], ["/home/x/.gemini/antigravity-cli/conversations/a2.db-wal"],
         ), 30):
-            self.process(pid, files=paths)
+            self.process(pid, files=paths, comm="agy" if "antigravity" in paths[0] else "claude")
             self.assertIsNone(herdr.identify(pid, self.proc))
+
+    def test_reading_a_transcript_is_not_a_session(self):
+        for pid, (comm, path) in enumerate((("tail", files) for files in (
+                "/home/x/.claude/projects/-work/c1.jsonl", "/home/x/.gemini/antigravity-cli/conversations/a2.db")), 20):
+            self.process(pid, files=[path], comm=comm)
+            self.assertIsNone(herdr.identify(pid, self.proc))
+
+    def test_an_agent_and_the_program_it_started(self):
+        lock = "/home/x/.gemini/antigravity-cli/presence/c1.lock"
+        self.process(10, start=100, files=[lock], comm="agy")
+        # The lock stays open in a command that the agent runs.
+        self.process(11, parent=10, start=200, files=[lock], comm="bash")
+        self.terminal(10, 10, "working")
+        self.assertEqual(self.shown([]), [("c1", "working", None, "herdr", "herdr")])
+        self.assertEqual(self.look().origins([]), {("antigravity", "c1"): Origin("herdr", (BOOTED + 100) * SECOND)})
 
     def test_an_account_with_its_own_folder(self):
         other = self.temp / "accounts" / "two"
@@ -428,6 +490,27 @@ class Together(Case):
         # The user goes on with a T3 Code session in a terminal.
         self.claude_session(60, "native-a", parent=1, environ=inherited)
         self.assertEqual(self.shown()[0][4], "herdr")
+
+    def test_an_agent_that_outlived_t3_code_inside_herdr(self):
+        self.t3_thread("a")
+        inherited = {"HERDR_PANE_ID": "x", "T3CODE_THREAD_ID": "t-a"}
+        self.claude_session(60, "native-a", environ=inherited)
+        self.claude_session(61, "early", environ=inherited)
+        self.assertEqual([(row[0], row[4]) for row in self.shown()], [("native-a", "t3code"), ("early", None)])
+
+    def test_nothing_is_forgotten_when_something_cannot_be_read(self):
+        self.claude_session(10, "s1")
+        sessions = live.claude_state.read_sessions(self.claude, self.proc)
+        self.assertEqual(self.look().origins(sessions), {("claude", "s1"): Origin(None)})
+        (self.proc / "10" / "environ").write_bytes(b"")
+        self.assertEqual(self.look().origins(sessions), {}, "a process that is ending")
+        self.claude_session(10, "s1")
+        (self.t3 / t3code.DATABASE).write_bytes(b"not a database" * 100)
+        self.assertEqual(self.look().origins(sessions), {})
+        (self.t3 / t3code.DATABASE).unlink()
+        (self.herdr / "terminals.json").write_text("[" * 200_000)
+        look = self.look()
+        self.assertEqual((look.origins(sessions), len(look.problems)), ({}, 1))
 
     def test_a_shared_process_says_nothing_about_one_session(self):
         self.process(10, environ={"HC_TERMINAL_SOCKET": "x"})

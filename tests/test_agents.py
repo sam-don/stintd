@@ -11,6 +11,7 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, service
 from stintd.antigravity import Antigravity
 from stintd.claude_transcript import Claude

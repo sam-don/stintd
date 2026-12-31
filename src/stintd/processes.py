@@ -68,11 +68,22 @@ def above(pid, parent_of):
     return found
 
 
+def command(pid, proc=PROC):
+    """The short name of a program, or "" if it is gone."""
+    try:
+        return (proc / str(pid) / "comm").read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
 def environment(pid, proc=PROC):
     """The environment a process was started with, or None if it cannot be read."""
     try:
         data = (proc / str(pid) / "environ").read_bytes()
     except OSError:
+        return None
+    if not data:
+        # A process that is ending has none left, which says nothing about how it began.
         return None
     pairs = (item.partition(b"=") for item in data.split(b"\0") if b"=" in item)
     return {os.fsdecode(name): os.fsdecode(value) for name, _, value in pairs}

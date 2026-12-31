@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import otlp_decode
+import isolated  # noqa: F401
 from stintd import cli, sender, store
 from stintd.claude_transcript import Claude, parse_time
 from stintd.pricing import use as use_prices

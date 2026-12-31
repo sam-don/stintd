@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, doctor, live, otlp, service
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import ModelCall, Tokens, Turn
@@ -990,6 +991,11 @@ class LiveAndDoctor(SyncCase):
         with mock.patch.dict(os.environ, env, clear=False):
             checks = doctor.examine(None, settings, self.state, False, self.now)
         self.assertFalse(any(c.name == "CLAUDE_CONFIG_DIR" and "disagree" in c.message for c in checks))
+        # T3 Code names its usual folder to every shell in it. Another one matters.
+        for folder, warned in ((self.state / "home" / ".t3", False), (self.state / "t3", True)):
+            with mock.patch.dict(os.environ, env | {"T3CODE_HOME": str(folder)}):
+                checks = doctor.examine(None, settings, self.state, False, self.now)
+            self.assertEqual(any(c.name == "T3CODE_HOME" for c in checks), warned)
 
     def test_watcher_can_remove_a_folder(self):
         watcher = Watcher()

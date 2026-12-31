@@ -6,6 +6,7 @@ import socket
 import unittest
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, doctor
 from stintd.claude_transcript import Claude
 from stintd.grok import Grok

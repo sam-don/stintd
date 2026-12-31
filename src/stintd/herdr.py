@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stintd import claude_state
-from stintd.processes import PROC, below, environment, open_files, parents, process_start
+from stintd.processes import PROC, below, command, environment, open_files, parents, process_start
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text
 
@@ -27,12 +27,13 @@ LOCK = "core.lock"
 VARIABLES = ("HC_TERMINAL_SOCKET", "HERDR_PANE_ID")
 STATES = ("working", "blocked", "done", "idle", "error")
 REASONS = {"permission": "permission", "question": "question"}
-# What an agent keeps open during a session, the clearest sign first.
+# What an agent keeps open during a session, the clearest sign first. Any program can read a
+# conversation, so those files count only for programs with one of the names.
 OPEN_FILES = (
-    ("grok", "cli", re.compile(r"/session-(?:leases|writers)/([^/]+)\.lock")),
-    ("antigravity", "cli", re.compile(r"/antigravity-cli/presence/([^/]+)\.lock")),
-    ("antigravity", "cli", re.compile(r"/antigravity-cli/conversations/([^/]+)\.db")),
-    ("claude", None, re.compile(r"/\.claude/projects/[^/]+/([^/]+)\.jsonl")),
+    ("grok", "cli", None, re.compile(r"/session-(?:leases|writers)/([^/]+)\.lock")),
+    ("antigravity", "cli", None, re.compile(r"/antigravity-cli/presence/([^/]+)\.lock")),
+    ("antigravity", "cli", ("agy", "antigravity"), re.compile(r"/antigravity-cli/conversations/([^/]+)\.db")),
+    ("claude", None, ("claude",), re.compile(r"/\.claude/projects/[^/]+/([^/]+)\.jsonl")),
 )
 
 
@@ -79,7 +80,10 @@ def terminals(directory=None, proc=PROC):
             continue
         root = as_dict(as_dict(about.get("resume")).get("root"))
         start = process_start(pid, proc)
-        if start is None or (root.get("pid") == pid and str(root.get("start")) != start):
+        # The start time shows that the pid is still the same program. Without one, only
+        # a herdr-core that runs keeps this true.
+        same = str(root.get("start")) == start if root.get("pid") == pid and root.get("start") else current
+        if start is None or not same:
             continue
         front = as_dict(about.get("foreground")).get("pid")
         status = as_dict(about.get("status")) if current else {}
@@ -100,14 +104,23 @@ def identify(pid, proc=PROC):
     session = claude_state.read_session((Path(folder) if folder else claude_state.config_dir()) / "sessions" / f"{pid}.json", proc)
     if session:
         return session
-    paths = open_files(pid, proc)
-    for agent, client, pattern in OPEN_FILES:
+    paths, name = open_files(pid, proc), command(pid, proc)
+    for agent, client, names, pattern in OPEN_FILES:
+        if names and not name.startswith(names):
+            continue
         ids = {match[1] for path in paths if (match := pattern.search(path)) and match.end() == len(path)}
         if len(ids) == 1:
             return Session(agent, ids.pop(), "unknown", "inferred", pid=pid, client=client)
         if ids:
             return None
     return None
+
+
+def _is_about(terminal, session):
+    """Whether the program in front, which gave the status, is the agent of this session."""
+    # The agent can be below another program, such as a launcher. Its name for itself is not
+    # always the one used here, such as claude-code.
+    return terminal.front == session.pid or terminal.app is None or session.agent in terminal.app.lower()
 
 
 class Herdr:
@@ -118,11 +131,6 @@ class Herdr:
         self.terminals = terminals(directory, proc)
         self.parent_of = parents(proc) if parent_of is None else parent_of
         self.pids = {terminal.pid for terminal in self.terminals}
-
-    def started(self, pid):
-        """Whether herdr started a process, from its environment. None if that cannot be read."""
-        about = environment(pid, self.proc)
-        return None if about is None else any(about.get(name) for name in VARIABLES)
 
     def sessions(self, known=()):
         """[(session, terminal or None)]. The terminal is given when its status is about that session.
@@ -140,7 +148,7 @@ class Herdr:
                 if session is None or pid in seen:
                     continue
                 seen.add(pid)
-                mine = pid in front and not told and terminal.state and terminal.app in (None, session.agent)
+                mine = pid in front and not told and terminal.state and _is_about(terminal, session)
                 told = told or pid in front
                 found.append((session, terminal if mine else None))
         return found

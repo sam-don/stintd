@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli
 from stintd.claude_state import classify, read_sessions
 from stintd.session import Session

@@ -10,6 +10,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import live
 from stintd.live import ASKED, REPLIED
 from test_agents import BASE, MS, Case, files_under, proto

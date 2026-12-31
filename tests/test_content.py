@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, doctor, mask, otlp, sender, service
 from stintd.claude_transcript import Claude, parse as parse_claude
 from stintd.events import ModelCall, Tokens, ToolCall, Turn, filter_content

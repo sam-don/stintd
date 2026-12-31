@@ -5,6 +5,7 @@ import struct
 import unittest
 
 import otlp_decode
+import isolated  # noqa: F401
 from stintd import otlp, otlp_proto, wire
 from pathlib import Path
 

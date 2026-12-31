@@ -19,7 +19,7 @@ from stintd.sources import is_dir
 from stintd.antigravity import Antigravity, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
-from stintd.processes import PROC, started_ms
+from stintd.processes import PROC, command, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text, read_only
@@ -53,20 +53,13 @@ def _holder(path, locks):
 OPEN_BYTE = "128"
 
 
-def _command(pid, proc):
-    try:
-        return (proc / str(pid) / "comm").read_text().strip()
-    except OSError:
-        return ""
-
-
 def _programs(path, proc, names):
     """The processes with one of these names that have an SQLite database open."""
     try:
         locks = lock_holders(proc).get(os.stat(f"{path}-shm").st_ino, [])
     except FileNotFoundError:
         return set()
-    return {pid for _, pid, first in locks if first == OPEN_BYTE and _command(pid, proc).startswith(names)}
+    return {pid for _, pid, first in locks if first == OPEN_BYTE and command(pid, proc).startswith(names)}
 
 
 def _root_of(session_id, parents):

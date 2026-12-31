@@ -7,6 +7,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+import isolated  # noqa: F401
 from stintd import service, store
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import Tokens

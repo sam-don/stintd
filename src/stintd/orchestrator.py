@@ -8,10 +8,10 @@ import sqlite3
 from dataclasses import dataclass, replace
 
 from stintd import herdr, t3code
-from stintd.processes import PROC, above, parents, started_ms
+from stintd.processes import PROC, above, environment, parents, started_ms
 from stintd.sources import is_dir
 
-ERRORS = (OSError, ValueError, sqlite3.Error)
+ERRORS = (OSError, ValueError, RecursionError, sqlite3.Error)
 MILLISECOND = 1_000_000
 
 
@@ -65,8 +65,16 @@ class Look:
                 return t3code.NAME
             if self.herdr and parent in self.herdr.pids:
                 return herdr.NAME
-        started = self.herdr.started(pid) if self.herdr else None
-        return None if started is None else herdr.NAME if started else ""
+        about = environment(pid, self.proc)
+        if about is None:
+            return None
+        # First, because T3 Code passes on what it got from herdr when it runs there itself.
+        if about.get(t3code.VARIABLE):
+            return t3code.NAME
+        if any(about.get(name) for name in herdr.VARIABLES):
+            return herdr.NAME
+        # Something that could not be read may have started it.
+        return None if self.problems else ""
 
     def _orchestrator(self, session):
         """The orchestrator of a session, "" if it runs in neither, or None when that is not known."""
@@ -121,7 +129,10 @@ class Look:
             key, name = (session.agent, session.session_id), self._orchestrator(session)
             if name == herdr.NAME:
                 # What the session did before this process started may have been elsewhere.
-                found[key] = Origin(name, started_ms(session.pid, self.proc) * MILLISECOND)
+                since = started_ms(session.pid, self.proc) * MILLISECOND
+                old = found.get(key)
+                # A command that the agent runs can hold the same files open, and starts later.
+                found[key] = Origin(name, min(since, old.since_ns) if old and old.orchestrator == name else since)
             elif name == "" and key not in found:
                 found[key] = Origin(None)
         return found

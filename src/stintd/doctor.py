@@ -14,7 +14,7 @@ from stintd.settings import SIGNALS, SOURCE_IDS
 from stintd.sources import folder_problem, open_sources
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
-from stintd.systemd import PASSED_ON, unit_path, unquote
+from stintd.systemd import PASSED_ON, passed_on, unit_path, unquote
 
 # How many of an agent's newest sessions to try.
 SAMPLE = 5
@@ -340,7 +340,7 @@ def check_environment(config):
     for name in PASSED_ON:
         if name in uses_default and not uses_default[name][1]:
             continue
-        shell, saved = os.environ.get(name), unit.get(name)
+        shell, saved = passed_on().get(name), unit.get(name)
         if shell != saved and (shell or saved):
             checks.append(Check("settings", name, "warn", "the service and this shell disagree",
                                 "Reinstall the service after changing this variable."))

@@ -21,6 +21,8 @@ from stintd.transcript import as_dict, as_text, parse_time, read_only
 NAME = "t3code"
 DATABASE = "statev2.sqlite"
 PROCESSES = "provider-processes"
+# T3 Code sets this for every agent it starts.
+VARIABLE = "T3CODE_THREAD_ID"
 # What T3 Code calls each agent that stintd can read. It still calls Grok Build "cursor".
 AGENTS = {"claudeAgent": "claude", "antigravity": "antigravity", "cursor": "grok", "opencode": "opencode"}
 TABLE = "orchestration_v2_projection_"
@@ -120,14 +122,26 @@ def _milliseconds(value):
     return parse_time(value) // MILLISECOND or None
 
 
+def _waiting(requests, helpers, began_ms):
+    """{(T3 thread, provider session or None): (kind, since)} for the oldest request of each."""
+    found = {}
+    for app, kind, created, session in requests:
+        since = _milliseconds(created)
+        if since is not None and since < began_ms:
+            # Asked by a server that is gone, so nobody waits for the answer.
+            continue
+        seen = set()
+        while app in helpers and app not in seen:
+            seen.add(app)
+            app = helpers[app]
+        found.setdefault((app, session), (kind, since))
+    return found
+
+
 def _state(session, asked, run, complete, began_ms):
     """Return (state, reason, since)."""
     if asked:
         kind, since = asked
-        since = _milliseconds(since)
-        if since is not None and since < began_ms:
-            # Asked by a server that is gone, so nobody waits for the answer.
-            return "unknown", None, None
         return "blocked", REASONS.get(kind, "other"), since
     if session == "error":
         return "error", None, None
@@ -159,8 +173,9 @@ def sessions(directory=None, proc=PROC, running=None):
             db, f"SELECT provider_session_id, status, {_field('cwd')} FROM {TABLE}provider_sessions") or []}
         gone = {row[0] for row in _rows(db, f"SELECT thread_id FROM {TABLE}threads WHERE deleted_at IS NOT NULL") or []}
         # An agent's own subagents belong to the session that started them.
-        helpers = {row[0] for row in _rows(
-            db, f"SELECT provider_thread_id FROM {TABLE}subagents WHERE origin = 'provider_native'") or []}
+        native_helpers = f"FROM {TABLE}subagents WHERE origin = 'provider_native'"
+        hidden = {row[0] for row in _rows(db, f"SELECT provider_thread_id {native_helpers}") or []}
+        helpers = dict(_rows(db, f"SELECT child_thread_id, thread_id {native_helpers}") or [])
         current = dict(_rows(db, f"SELECT thread_id, active_provider_thread_id FROM {TABLE}threads") or [])
         runs = _rows(db, f"""
             SELECT provider_thread_id, status, requested_at, {_field('startedAt')}, completed_at
@@ -170,18 +185,18 @@ def sessions(directory=None, proc=PROC, running=None):
             SELECT thread_id, kind, created_at, {_field('responseCapability.providerSessionId')}
             FROM {TABLE}runtime_requests WHERE status = 'pending'
               AND coalesce({_field('responseCapability.type')}, '') != 'not_resumable'
-            ORDER BY created_at DESC
+            ORDER BY created_at
         """)
     latest = {row[0]: row[1:] for row in runs or []}
-    by_session = {row[3]: row[1:3] for row in requests or [] if row[3]}
-    by_thread = {row[0]: row[1:3] for row in requests or [] if not row[3]}
+    waiting = _waiting(requests or [], helpers, running.started_ms)
     complete = runs is not None and requests is not None
     found = {}
     for thread, app, session, agent, native in threads:
         status, cwd = opened.get(session, (None, None))
-        if status not in OPEN or app in gone or thread in helpers:
+        if status not in OPEN or app in gone or thread in hidden:
             continue
-        asked = by_session.get(session) or (by_thread.get(app) if current.get(app) == thread else None)
+        # Several threads can share a provider session, so the thread must match too.
+        asked = waiting.get((app, session)) or (waiting.get((app, None)) if current.get(app) == thread else None)
         state, reason, since = _state(status, asked, latest.get(thread), complete, running.started_ms)
         found[agent, native] = Session(agent, native, state, NAME, reason, since, running.pid, as_text(cwd), orchestrator=NAME)
     return [found[key] for key in sorted(found)]

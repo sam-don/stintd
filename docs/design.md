@@ -176,9 +176,15 @@ Both run agents for the user. stintd only reads their files, and shows each sess
 | It replaces the agent's own state | Whenever it is a known one | When the agent's is `unknown`, when T3 Code waits for an answer, or when the run failed |
 
 - herdr does not say which session a terminal shows. It is found from the agent's own
-  session list, or from the files the process has open. Two possible answers count as none.
+  session list, or from the files the process has open. Two possible answers count as none,
+  and a program that only reads a conversation, such as `tail`, is not a session.
+- A saved terminal without a start time counts only while herdr-core runs, because its
+  process id may belong to another program after a restart.
 - Terminals on other computers are skipped, because their process ids mean nothing here.
-- When T3 Code itself runs in herdr, the nearest one is the orchestrator.
+- When T3 Code itself runs in herdr, the nearest one is the orchestrator. An agent that
+  outlived T3 Code is known by `T3CODE_THREAD_ID` in its environment.
+- When something cannot be read, a session has no orchestrator in that look, but what was
+  saved about it is kept.
 - An app or a server that runs many sessions in one process has no orchestrator from its process.
 - What an earlier T3 Code server left running is `unknown`, and nothing is shown for a server
   that has stopped.

@@ -14,6 +14,7 @@ from datetime import time as clock
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, history
 from stintd.claude_transcript import Claude, encode_folder, parse, resolve_project
 from stintd.events import ModelCall, Tokens, ToolCall, Turn, clean_project
