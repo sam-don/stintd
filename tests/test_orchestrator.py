@@ -1,0 +1,618 @@
+"""T3 Code and herdr. Every id, path, process and database here is made up."""
+
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from stintd import cli, orchestrator, herdr, history, live, otlp, t3code, watch
+from stintd.claude_transcript import Claude
+from stintd.events import ModelCall, Tokens, Turn
+from stintd.orchestrator import Look, Origin, label, remember
+from stintd.session import Session
+from stintd.store import SCHEMA_VERSION, SECOND, Store, counts
+from stintd.sync import Collector
+
+BOOT = "00000000-1111-2222-3333-444444444444"
+BOOTED = 1_700_000_000
+TICK = os.sysconf("SC_CLK_TCK")
+T = "orchestration_v2_projection_"
+SCHEMA = f"""
+CREATE TABLE {T}provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider_session_id TEXT,
+    updated_at TEXT, payload_json TEXT);
+CREATE TABLE {T}threads (thread_id TEXT PRIMARY KEY, active_provider_thread_id TEXT, deleted_at TEXT, payload_json TEXT);
+CREATE TABLE {T}provider_sessions (provider_session_id TEXT PRIMARY KEY, status TEXT, payload_json TEXT);
+CREATE TABLE {T}runs (run_id TEXT PRIMARY KEY, ordinal INTEGER, provider_thread_id TEXT, status TEXT,
+    requested_at TEXT, completed_at TEXT, payload_json TEXT);
+CREATE TABLE {T}runtime_requests (runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, kind TEXT, status TEXT,
+    created_at TEXT, payload_json TEXT);
+CREATE TABLE {T}subagents (subagent_id TEXT PRIMARY KEY, provider_thread_id TEXT, origin TEXT);
+"""
+
+
+def iso(second):
+    """A time some seconds after the made-up computer started, as T3 Code writes it."""
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(BOOTED + second, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def ms(second):
+    return (BOOTED + second) * 1000
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name).resolve()
+        self.proc = self.temp / "proc"
+        (self.proc / "sys/kernel/random").mkdir(parents=True)
+        (self.proc / "sys/kernel/random/boot_id").write_text(BOOT + "\n")
+        (self.proc / "stat").write_text(f"cpu 0\nbtime {BOOTED}\n")
+        (self.proc / "locks").write_text("")
+        self.t3 = self.temp / "t3" / "userdata"
+        self.herdr = self.temp / "state" / "herdr-core" / "default"
+        self.claude = self.temp / ".claude"
+        for folder in (self.t3 / "provider-processes", self.herdr, self.claude / "sessions", self.claude / "projects"):
+            folder.mkdir(parents=True)
+        nowhere = dict.fromkeys(("GROK_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), str(self.temp / "nowhere"))
+        patch = mock.patch.dict(os.environ, nowhere | {
+            "HOME": str(self.temp), "CLAUDE_CONFIG_DIR": str(self.claude), "T3CODE_HOME": str(self.temp / "t3"),
+            "XDG_STATE_HOME": str(self.temp / "state")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.terminals = {}
+
+    # Processes
+
+    def process(self, pid, parent=1, start=100, state="S", environ=None, files=()):
+        folder = self.proc / str(pid)
+        (folder / "fd").mkdir(parents=True, exist_ok=True)
+        rest = " ".join(["0"] * 17)
+        (folder / "stat").write_text(f"{pid} (an agent) {state} {parent} {rest} {start * TICK} 0\n")
+        (folder / "environ").write_bytes(b"".join(f"{k}={v}\0".encode() for k, v in (environ or {}).items()))
+        for number, path in enumerate(files):
+            (folder / "fd" / str(number)).symlink_to(path)
+
+    def end(self, pid):
+        (self.proc / str(pid) / "stat").unlink()
+
+    def claude_session(self, pid, session, status="busy", folder=None, **process):
+        self.process(pid, **process)
+        folder = (folder or self.claude) / "sessions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{pid}.json").write_text(json.dumps({"sessionId": session, "status": status, "cwd": "/work/demo"}))
+
+    # T3 Code
+
+    def t3_server(self, pid=50, start=100, children=()):
+        self.process(pid, start=start)
+        about = lambda pid, start: {"pid": pid, "startTime": f"{BOOT}:{start * TICK}"}
+        (self.t3 / "provider-processes" / f"{pid}.json").write_text(json.dumps(
+            {"version": 1, "owner": about(pid, start), "processes": [about(*child) for child in children]}))
+
+    def t3_run(self, sql, *values):
+        path = self.t3 / t3code.DATABASE
+        new = not path.exists()
+        with closing(sqlite3.connect(path)) as db, db:
+            if new:
+                db.executescript(SCHEMA)
+            db.execute(sql, values)
+
+    def t3_thread(self, name, driver="claudeAgent", session="ready", strength="strong", native=None):
+        payload = {"driver": driver, "nativeThreadRef": {"nativeId": native or f"native-{name}", "strength": strength}}
+        self.t3_run(f"INSERT OR REPLACE INTO {T}provider_threads VALUES (?, ?, ?, ?, ?)",
+                    f"pt-{name}", f"t-{name}", f"ps-{name}", iso(0), json.dumps(payload))
+        self.t3_run(f"INSERT OR REPLACE INTO {T}threads VALUES (?, ?, NULL, '{{}}')", f"t-{name}", f"pt-{name}")
+        self.t3_run(f"INSERT OR REPLACE INTO {T}provider_sessions VALUES (?, ?, ?)", f"ps-{name}", session,
+                    json.dumps({"cwd": f"/work/{name}"}))
+
+    def t3_turn(self, name, status, ordinal=1, at=200, ended=None):
+        self.t3_run(f"INSERT OR REPLACE INTO {T}runs VALUES (?, ?, ?, ?, ?, ?, ?)", f"r-{name}-{ordinal}", ordinal,
+                    f"pt-{name}", status, iso(at), None if ended is None else iso(ended), json.dumps({"startedAt": iso(at)}))
+
+    def t3_request(self, name, kind, status="pending", at=210, about=None):
+        about = {"type": "live", "providerSessionId": f"ps-{name}"} if about is None else about
+        self.t3_run(f"INSERT OR REPLACE INTO {T}runtime_requests VALUES (?, ?, ?, ?, ?, ?)", f"q-{name}", f"t-{name}", kind,
+                    status, iso(at), json.dumps({"responseCapability": about}))
+
+    def in_t3(self):
+        return [(s.agent, s.session_id, s.state, s.reason, s.since_ms) for s in t3code.sessions(self.t3, self.proc)]
+
+    # herdr
+
+    def terminal(self, pid, front=None, status=None, address=None, state="live", at=300, start=None):
+        """`status` is a word or the whole record."""
+        self.terminals[str(pid)] = {
+            "address": address or f"t{pid}", "pid": pid, "state": state,
+            "status": {"state": status} if isinstance(status, str) else status, "status_ms": ms(at),
+            "foreground": {"pid": front} if front else None,
+            "resume": {"root": {"pid": pid, "start": start * TICK}} if start else {},
+        }
+        (self.herdr / "terminals.json").write_text(json.dumps({"terminals": self.terminals}))
+        lock = self.herdr / "core.lock"
+        lock.touch()
+        (self.proc / "locks").write_text(f"1: FLOCK  ADVISORY  WRITE 9 00:21:{lock.stat().st_ino} 0 EOF\n")
+
+    def look(self):
+        return Look(self.proc)
+
+    def shown(self, sessions=None, agents=None):
+        sessions = live.claude_state.read_sessions(self.claude, self.proc) if sessions is None else sessions
+        return [(s.session_id, s.state, s.reason, s.state_source, s.orchestrator) for s in self.look().add_to(sessions, agents)]
+
+
+class T3Code(Case):
+    def test_paths(self):
+        self.assertEqual(t3code.state_dir({"T3CODE_HOME": "/data/t3"}), Path("/data/t3/userdata"))
+        self.assertEqual(t3code.state_dir({"T3CODE_HOME": " ", "HOME": "/h"}), Path("/h/.t3/userdata"))
+
+    def test_not_installed(self):
+        self.assertEqual(t3code.session_ids(self.t3), set())
+        self.assertIsNone(t3code.server(self.temp / "none", self.proc))
+        self.t3_server()
+        self.assertEqual(t3code.sessions(self.t3, self.proc), [])
+
+    def test_which_sessions_it_ran(self):
+        self.t3_thread("a", session="stopped")
+        self.t3_thread("b", driver="cursor")
+        self.t3_thread("c", driver="someone-else")
+        self.t3_thread("d", strength="weak")
+        self.t3_run(f"INSERT INTO {T}provider_threads VALUES ('bad', 't', 'ps', '', '{{broken')")
+        self.assertEqual(t3code.session_ids(self.t3), {("claude", "native-a"), ("grok", "native-b")})
+
+    def test_states(self):
+        self.t3_server()
+        for name, status in (("done", "completed"), ("fail", "failed"), ("new", "waiting"), ("odd", "levitating"), ("run", "running")):
+            self.t3_thread(name)
+            self.t3_turn(name, status, ended=220 if status in ("completed", "failed") else None)
+        self.t3_thread("closed", session="stopped")
+        self.t3_turn("closed", "running")
+        self.t3_thread("empty")
+        self.t3_thread("lost", session="error")
+        self.t3_thread("start", session="starting")
+        self.assertEqual(self.in_t3(), [
+            ("claude", "native-done", "idle", None, ms(220)),
+            ("claude", "native-empty", "idle", None, None),
+            ("claude", "native-fail", "error", None, ms(220)),
+            ("claude", "native-lost", "error", None, None),
+            ("claude", "native-new", "unknown", None, None),
+            ("claude", "native-odd", "unknown", None, None),
+            ("claude", "native-run", "working", None, ms(200)),
+            ("claude", "native-start", "unknown", None, None),
+        ])
+        session = t3code.sessions(self.t3, self.proc)[0]
+        self.assertEqual((session.orchestrator, session.state_source, session.cwd, session.pid), ("t3code", "t3code", "/work/done", 50))
+
+    def test_the_latest_run_that_started_counts(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "failed", 1, ended=201)
+        self.t3_turn("a", "running", 2, at=230)
+        self.t3_turn("a", "queued", 3, at=240)
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "working", None, ms(230))])
+
+    def test_requests(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        for kind, reason in (("command", "permission"), ("user_input", "question"), ("auth_refresh", "other")):
+            self.t3_request("a", kind)
+            self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", reason, ms(210))])
+        self.t3_request("a", "command", about={"type": "message"})
+        self.assertEqual(self.in_t3()[0][2], "blocked")
+        working = [("claude", "native-a", "working", None, ms(200))]
+        self.t3_request("a", "command", about={"type": "not_resumable"})
+        self.assertEqual(self.in_t3(), working)
+        self.t3_request("a", "command", status="resolved")
+        self.assertEqual(self.in_t3(), working)
+
+    def test_a_dead_server_leaves_nothing_working(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        self.assertEqual(len(self.in_t3()), 1)
+        self.process(50, start=999)
+        self.assertEqual(self.in_t3(), [], "the pid belongs to another program")
+        self.process(50, state="Z")
+        self.assertEqual(self.in_t3(), [], "a zombie")
+        self.process(50)
+        (self.proc / "sys/kernel/random/boot_id").write_text("another boot\n")
+        self.assertEqual(self.in_t3(), [], "the computer restarted")
+        (self.proc / "sys/kernel/random/boot_id").write_text(BOOT + "\n")
+        self.end(50)
+        self.assertEqual(self.in_t3(), [])
+
+    def test_what_an_earlier_server_left_is_not_known(self):
+        self.t3_server(start=500)
+        self.t3_thread("a")
+        self.t3_turn("a", "running", at=200)
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "unknown", None, None)])
+        self.t3_request("a", "command", at=210)
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "unknown", None, None)])
+
+    def test_missing_tables(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        self.t3_run(f"DROP TABLE {T}subagents")
+        self.assertEqual(self.in_t3()[0][2], "working")
+        # A run that waits for an answer would look the same.
+        self.t3_run(f"DROP TABLE {T}runtime_requests")
+        self.assertEqual(self.in_t3()[0][2], "unknown")
+        self.t3_run(f"DROP TABLE {T}runs")
+        self.assertEqual(self.in_t3()[0][2], "unknown")
+        self.t3_run(f"DROP TABLE {T}provider_threads")
+        self.assertEqual((self.in_t3(), t3code.session_ids(self.t3)), ([], set()))
+
+    def test_deleted_threads_and_native_subagents_are_not_sessions(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_thread("b")
+        self.t3_run(f"UPDATE {T}threads SET deleted_at = 'x' WHERE thread_id = 't-a'")
+        self.t3_run(f"INSERT INTO {T}subagents VALUES ('s', 'pt-b', 'provider_native')")
+        self.assertEqual(self.in_t3(), [])
+
+    def test_a_broken_or_locked_database_is_a_problem_and_hides_nothing(self):
+        self.claude_session(10, "s1")
+        self.t3_thread("a")
+        with closing(sqlite3.connect(self.t3 / t3code.DATABASE, isolation_level=None)) as db:
+            # A write-ahead log means that T3 Code has it open.
+            db.execute("PRAGMA locking_mode = EXCLUSIVE")
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("CREATE TABLE more (x)")
+            look = self.look()
+        self.assertEqual(look.problems, ["cannot read T3 Code sessions: database is locked"])
+        (self.t3 / t3code.DATABASE).write_bytes(b"not a database" * 100)
+        look = self.look()
+        self.assertEqual(len(look.problems), 1)
+        self.assertEqual([s.session_id for s in look.add_to(live.claude_state.read_sessions(self.claude, self.proc))], ["s1"])
+
+    def test_nothing_is_written_beside_the_database(self):
+        self.t3_thread("a")
+        t3code.session_ids(self.t3)
+        self.assertEqual(sorted(p.name for p in self.t3.iterdir()), ["provider-processes", t3code.DATABASE])
+
+
+class Herdr(Case):
+    def test_terminals_that_do_not_count(self):
+        self.assertEqual(herdr.terminals(self.herdr, self.proc), [])
+        for pid in (10, 11, 12, 13):
+            self.process(pid, start=100)
+        self.terminal(10, address="laptop/t1")
+        self.terminal(11, state="finished")
+        self.terminal(12, start=99)
+        self.terminal(14)
+        self.assertEqual(herdr.terminals(self.herdr, self.proc), [])
+        self.terminal(13, start=100)
+        self.assertEqual([t.pid for t in herdr.terminals(self.herdr, self.proc)], [13])
+
+    def test_states(self):
+        self.claude_session(10, "s1", status="idle")
+        for state in ("working", "blocked", "done", "idle", "error"):
+            self.terminal(10, 10, state)
+            self.assertEqual(self.shown(), [("s1", state, None, "herdr", "herdr")])
+        session, = self.look().add_to(live.claude_state.read_sessions(self.claude, self.proc))
+        self.assertEqual((session.since_ms, session.pid, session.cwd), (ms(300), 10, "/work/demo"))
+
+    def test_an_unknown_status_leaves_what_the_agent_says(self):
+        self.claude_session(10, "s1")
+        for status in ("pondering", None, {"state": 7}, {"state": "done", "app": "vim"}):
+            self.terminal(10, 10, status)
+            self.assertEqual(self.shown(), [("s1", "working", None, "native", "herdr")])
+
+    def test_an_unknown_status_is_not_guessed_without_the_agent(self):
+        self.process(10, files=["/home/x/.gemini/antigravity-cli/presence/c1.lock"])
+        self.terminal(10, 10, "pondering")
+        self.assertEqual(self.shown([]), [("c1", "unknown", None, "inferred", "herdr")])
+
+    def test_reasons(self):
+        self.claude_session(10, "s1")
+        for kind, reason in (("permission", "permission"), ("question", "question"), ("auth", "other")):
+            self.terminal(10, 10, {"state": "blocked", "kind": kind})
+            self.assertEqual(self.shown()[0][1:3], ("blocked", reason))
+
+    def test_a_status_is_old_when_herdr_core_stopped(self):
+        self.claude_session(10, "s1", status="idle")
+        self.terminal(10, 10, "working")
+        (self.proc / "locks").write_text("")
+        self.assertEqual(self.shown(), [("s1", "idle", None, "native", "herdr")])
+
+    def test_only_the_agent_in_front_has_the_status(self):
+        self.process(10)
+        self.process(11, parent=10)
+        self.claude_session(12, "front", status="idle", parent=11)
+        self.claude_session(13, "nested", status="busy", parent=12)
+        self.claude_session(14, "behind", status="idle", parent=10)
+        self.claude_session(15, "elsewhere", status="idle")
+        self.terminal(10, 11, "blocked")
+        self.assertEqual(self.shown(), [
+            ("front", "blocked", None, "herdr", "herdr"),
+            ("nested", "working", None, "native", "herdr"),
+            ("behind", "idle", None, "native", "herdr"),
+            ("elsewhere", "idle", None, "native", None),
+        ])
+
+    def test_the_environment(self):
+        for pid, name in ((10, "HC_TERMINAL_SOCKET"), (11, "HERDR_PANE_ID"), (12, "OTHER")):
+            self.claude_session(pid, f"s{pid}", environ={name: "x"})
+        self.claude_session(13, "s13")
+        (self.proc / "13" / "environ").unlink()
+        self.assertEqual([row[4] for row in self.shown()], ["herdr", "herdr", None, None])
+        origins = self.look().origins(live.claude_state.read_sessions(self.claude, self.proc))
+        # Seen outside of herdr, or not known at all.
+        self.assertEqual(origins["claude", "s12"], Origin(None))
+        self.assertNotIn(("claude", "s13"), origins)
+
+    def test_sessions_from_open_files(self):
+        files = {
+            ("grok", "g1", "cli"): "/home/x/.grok/agent-host/session-leases/g1.lock",
+            ("antigravity", "a1", "cli"): "/home/x/.gemini/antigravity-cli/presence/a1.lock",
+            ("antigravity", "a2", "cli"): "/home/x/.gemini/antigravity-cli/conversations/a2.db",
+            ("claude", "c1", None): "/home/x/.claude/projects/-work/c1.jsonl",
+        }
+        for pid, (wanted, path) in enumerate(files.items(), 20):
+            self.process(pid, files=["/dev/null", path])
+            session = herdr.identify(pid, self.proc)
+            self.assertEqual((session.agent, session.session_id, session.client), wanted)
+        for pid, paths in enumerate((
+            ["/home/x/.claude/projects/-work/c1.jsonl", "/home/x/.claude/projects/-work/c2.jsonl"],
+            ["/home/x/.claude/projects/-work/c1/subagents/agent-1.jsonl"],
+            ["/home/x/notes/c1.jsonl"], ["/home/x/.gemini/antigravity-cli/conversations/a2.db-wal"],
+        ), 30):
+            self.process(pid, files=paths)
+            self.assertIsNone(herdr.identify(pid, self.proc))
+
+    def test_an_account_with_its_own_folder(self):
+        other = self.temp / "accounts" / "two"
+        self.claude_session(10, "s1", folder=other, environ={"CLAUDE_CONFIG_DIR": str(other)})
+        self.terminal(10, 10, "done")
+        self.assertEqual(self.shown(), [("s1", "done", None, "herdr", "herdr")])
+        self.assertEqual(self.shown(agents={"grok"}), [])
+
+    def test_broken_file(self):
+        self.claude_session(10, "s1")
+        (self.herdr / "terminals.json").write_text("{")
+        look = self.look()
+        self.assertTrue(look.problems[0].startswith("cannot read herdr sessions:"))
+        for text in ("[]", '{"terminals": [1]}', '{"terminals": {"1": 3, "2": {"address": "t2", "pid": "x", "state": "live"}}}'):
+            (self.herdr / "terminals.json").write_text(text)
+            self.assertEqual(self.look().problems, [])
+
+
+class Together(Case):
+    def test_t3_sessions_appear_once(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_thread("b")
+        self.t3_turn("a", "running")
+        self.claude_session(60, "native-a", status="busy", parent=50)
+        self.claude_session(61, "other")
+        self.assertEqual(self.shown(), [
+            ("native-a", "working", None, "native", "t3code"), ("other", "working", None, "native", None),
+            ("native-b", "idle", None, "t3code", "t3code")])
+        self.assertEqual([row[0] for row in self.shown(agents=set())], ["native-a", "other"])
+
+    def test_t3_knows_its_questions(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        self.t3_request("a", "command")
+        self.claude_session(60, "native-a", status="busy", parent=50)
+        self.assertEqual(self.shown(), [("native-a", "blocked", "permission", "t3code", "t3code")])
+        self.end(50)
+        # The agent outlived the server. T3 Code still ran it, but no longer says what it does.
+        self.assertEqual(self.shown(), [("native-a", "working", None, "native", "t3code")])
+
+    def test_t3_inside_herdr_and_the_other_way_round(self):
+        inherited = {"HC_TERMINAL_SOCKET": "x"}
+        self.t3_server(children=[(70, 100)])
+        self.t3_thread("a")
+        self.claude_session(60, "native-a", parent=50, environ=inherited)
+        # T3 Code started it but has not named it yet.
+        self.claude_session(61, "early", parent=50, environ=inherited)
+        # One that it started as a separate process.
+        self.claude_session(70, "apart", environ=inherited)
+        self.process(50, parent=40)
+        self.process(40)
+        self.terminal(40, 50, "working")
+        self.assertEqual([(row[0], row[4]) for row in self.shown()], [("native-a", "t3code"), ("early", None), ("apart", None)])
+        self.assertNotIn(("claude", "early"), self.look().origins(live.claude_state.read_sessions(self.claude, self.proc)))
+        # The user goes on with a T3 Code session in a terminal.
+        self.claude_session(60, "native-a", parent=1, environ=inherited)
+        self.assertEqual(self.shown()[0][4], "herdr")
+
+    def test_a_shared_process_says_nothing_about_one_session(self):
+        self.process(10, environ={"HC_TERMINAL_SOCKET": "x"})
+        self.terminal(10, 10, "working")
+        for session in (Session("opencode", "o", "working", "native", pid=10),
+                        Session("grok", "g", "working", "native", pid=10, client="app")):
+            self.assertEqual(self.look().add_to([session]), [session])
+            self.assertEqual(self.look().origins([session]), {})
+
+    def test_read_all_and_folders(self):
+        self.t3_server()
+        self.t3_thread("a")
+        with mock.patch("stintd.live.orchestrator.Look", lambda: Look(self.proc)):
+            usual = Claude(self.claude)
+            self.assertEqual(live.read_all(sources=[usual]), ([], []))
+            usual.configured = "default"
+            self.assertEqual([s.session_id for s in live.read_all(sources=[usual])[0]], ["native-a"])
+            self.assertEqual(live.read_all({}), ([], []))
+        self.assertEqual(set(orchestrator.folders()), {self.t3, self.t3 / "provider-processes", self.herdr})
+        self.assertLessEqual(set(orchestrator.folders()), set(live.folders([])))
+
+    def test_session_checks_its_orchestrator(self):
+        with self.assertRaises(ValueError):
+            Session("claude", "s", "idle", "native", orchestrator="tmux")
+        self.assertEqual(Session("claude", "s", "idle", "native").to_dict()["orchestrator"], None)
+
+    def test_status_and_watch(self):
+        plain = Session("claude", "a", "idle", "native", cwd="/work/one")
+        inside = replace(plain, session_id="b", state="done", state_source="herdr", orchestrator="herdr")
+        self.assertNotIn("ORCHESTRATOR", cli.format_status([plain], 0))
+        rows = [line.split() for line in cli.format_status([plain, inside], 0).splitlines()]
+        self.assertEqual(rows, [["AGENT", "STATE", "FOR", "ORCHESTRATOR", "PROJECT"], ["claude", "done", "-", "herdr", "one"],
+                                ["claude", "idle", "-", "-", "one"]])
+        for compact in (False, True):
+            text = watch.render({"sessions": [plain.to_dict()]}, compact=compact, now_ms=0)
+            self.assertNotIn("orchestrator", text.lower())
+            text = watch.render(
+                {"sessions": [plain.to_dict(), inside.to_dict()]}, width=100, compact=compact, now_ms=0)
+            self.assertEqual(text.count("herdr"), 1)
+
+
+def turn(name="t1", at=1000, **more):
+    return Turn("claude", "s1", name, "human", (at - 1) * SECOND, at * SECOND, "completed", client="cli", **more)
+
+
+def call(name="m1", at=1000, **more):
+    return ModelCall("claude", "s1", "t1", name, "made-up", (at - 1) * SECOND, at * SECOND, True, False, None, Tokens(input=5),
+                     cost_nano_usd=7, client="cli", **more)
+
+
+class Saved(Case):
+    def store(self, name="state.db"):
+        store = Store(self.temp / name, "host", 0)
+        self.addCleanup(store.close)
+        return store
+
+    def test_labels(self):
+        for event in (turn(), call()):
+            for _, labels, _ in counts(event):
+                self.assertNotIn("orchestrator", labels)
+            found = counts(replace(event, orchestrator="t3code"))
+            self.assertTrue(found)
+            for _, labels, _ in found:
+                self.assertEqual((labels["orchestrator"], labels["client"]), ("t3code", "cli"))
+
+    def test_spans(self):
+        for event in (turn(), call()):
+            sent = lambda e: {a["key"]: a["value"] for a in otlp.span(e)["attributes"]}
+            self.assertNotIn("stintd.orchestrator", sent(event))
+            self.assertEqual(sent(replace(event, orchestrator="herdr"))["stintd.orchestrator"], {"stringValue": "herdr"})
+            self.assertEqual(otlp.span(event)["spanId"], otlp.span(replace(event, orchestrator="herdr"))["spanId"])
+
+    def test_remember(self):
+        key = "claude", "s"
+        here, there = Origin("herdr", 5), Origin("t3code")
+        self.assertEqual(remember({}, {key: here}), {key: here})
+        self.assertEqual(remember({key: here}, {}), {key: here})
+        self.assertEqual(remember({key: here}, {key: Origin("herdr", 9)}), {key: here})
+        self.assertEqual(remember({key: here}, {key: Origin("herdr", 3)}), {key: Origin("herdr", 3)})
+        self.assertEqual(remember({key: here}, {key: there}), {key: there})
+        # A record of the past does not replace where it ran since.
+        self.assertEqual(remember({key: here}, {key: replace(there, running=False)}), {key: here})
+        self.assertEqual(remember({}, {key: replace(there, running=False)}), {key: there})
+        self.assertEqual(remember({key: here}, {key: Origin(None)}), {})
+
+    def test_only_events_since_then(self):
+        origins = {("claude", "s1"): Origin("herdr", 1000 * SECOND)}
+        self.assertIsNone(label(turn(at=999), origins).orchestrator)
+        self.assertEqual(label(turn(at=1000), origins).orchestrator, "herdr")
+        self.assertEqual(label(turn(orchestrator="t3code"), origins).orchestrator, "t3code")
+        self.assertIsNone(label(replace(turn(), session_id="s2"), origins).orchestrator)
+
+    def test_totals_continue_and_a_orchestrator_starts_from_zero(self):
+        store = self.store()
+        store.record([("f", (1, 1), [turn(), call()])], 2000 * SECOND)
+        before = store.counters()
+        store.counters_sent(before, 2000 * SECOND)
+        store.save_origins({("claude", "s1"): Origin("herdr")})
+        store.record([("f", (2, 2), [turn(), call(), turn("t2"), call("m2")])], 2100 * SECOND)
+        after = store.counters()
+        self.assertEqual([c for c in after if "orchestrator" not in c.labels], [replace(c, sent=c.value) for c in before])
+        new = [c for c in after if c.labels.get("orchestrator") == "herdr"]
+        self.assertEqual(sorted((c.name, c.value, c.sent) for c in new),
+                         [("stintd.cost.usd", 7, 0), ("stintd.tokens", 5, 0), ("stintd.turns", 1, 0)])
+        body = json.loads(otlp.metrics(new, "host", 2200 * SECOND, 2000 * SECOND))
+        for metric in body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]:
+            first, last = metric["sum"]["dataPoints"]
+            self.assertEqual(first.get("asInt", first.get("asDouble")), "0" if "asInt" in first else 0)
+            self.assertIn({"key": "orchestrator", "value": {"stringValue": "herdr"}}, last["attributes"])
+        # The first saved version of an event is kept.
+        self.assertEqual(list(store.db.execute("SELECT id, orchestrator FROM turns ORDER BY id")), [("t1", None), ("t2", "herdr")])
+        self.assertEqual(list(store.db.execute("SELECT id, orchestrator FROM model_calls ORDER BY id")), [("m1", None), ("m2", "herdr")])
+
+    def version_3(self):
+        store = self.store()
+        store.record([("f", (1, 1), [turn(), call()])], 2000 * SECOND)
+        store.mark_history_complete(1)
+        counters = store.counters()
+        store.close()
+        with closing(sqlite3.connect(self.temp / "state.db")) as db, db:
+            for table in ("turns", "model_calls"):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN orchestrator")
+            db.execute("DROP TABLE orchestrators")
+            db.execute("PRAGMA user_version = 3")
+        return counters
+
+    def test_upgrade_from_version_3(self):
+        counters = self.version_3()
+        store = self.store()
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        self.assertEqual(store.counters(), counters)
+        self.assertEqual(store.db.execute("SELECT count(*) FROM files").fetchone()[0], 1, "no need to read again")
+        self.assertEqual(store.db.execute("SELECT id, orchestrator FROM turns").fetchall(), [("t1", None)])
+        store.save_origins({("claude", "s1"): Origin("t3code")})
+        store.record([("f", (2, 2), [turn("t2"), call("m2")])], 2100 * SECOND)
+        self.assertEqual(store.db.execute("SELECT orchestrator FROM model_calls WHERE id = 'm2'").fetchone()[0], "t3code")
+
+    def test_reports(self):
+        self.version_3()
+        span = history.parse_range()
+        with history.open_history([], directory=self.temp) as report:
+            row, = history.session_rows(report, span)
+            self.assertEqual((row["session_id"], row["orchestrator"]), ("s1", None))
+        self.assertEqual(sqlite3.connect(self.temp / "state.db").execute("PRAGMA user_version").fetchone()[0], 3)
+        store = self.store()
+        store.save_origins({("claude", "s1"): Origin("t3code")})
+        store.record([("f", (2, 2), [turn("t2", at=1001)])], 2100 * SECOND)
+        with history.open_history([], directory=self.temp) as report:
+            self.assertEqual(history.session_rows(report, span)[0]["orchestrator"], "t3code")
+            self.assertEqual(history.show_session(report, "claude", "s1")[0]["orchestrator"], "t3code")
+
+    def test_a_session_keeps_its_orchestrator_after_it_ends(self):
+        path = self.claude / "projects" / "-work-demo" / "s1.jsonl"
+        path.parent.mkdir()
+        usage = {"input_tokens": 5, "output_tokens": 2}
+        rows = [
+            {"type": "user", "uuid": "u1", "promptId": "p1", "sessionId": "s1", "timestamp": iso(200), "cwd": "/work/demo",
+             "origin": {"kind": "human"}, "message": {"role": "user", "content": "Hello"}},
+            {"type": "assistant", "uuid": "a1", "sessionId": "s1", "timestamp": iso(201), "cwd": "/work/demo",
+             "message": {"id": "m1", "role": "assistant", "model": "made-up", "stop_reason": "end_turn", "usage": usage,
+                         "content": [{"type": "text", "text": "Hi"}]}},
+        ]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.claude_session(10, "s1", environ={"HC_TERMINAL_SOCKET": "x"})
+        self.addCleanup(mock.patch.stopall)
+        mock.patch("stintd.live.claude_state.read_sessions", lambda folder, _: [
+            s for s in [live.claude_state.read_session(folder / "sessions" / "10.json", self.proc)] if s]).start()
+        store = self.store()
+        collector = Collector(store, [Claude(self.claude)], origins=lambda sources: live.origins(sources, self.look()))
+        now = (BOOTED + 202) * SECOND
+        self.assertEqual(collector.collect(now)[1], [])
+        self.assertEqual(store.origins(), {("claude", "s1"): Origin("herdr", (BOOTED + 100) * SECOND)})
+        # The turn is saved half a minute later, when the program is gone.
+        self.end(10)
+        collector.collect(now + 60 * SECOND)
+        self.assertEqual(store.db.execute("SELECT orchestrator FROM turns").fetchall(), [("herdr",)])
+        self.assertEqual(store.db.execute("SELECT orchestrator FROM model_calls").fetchall(), [("herdr",)])
+        self.assertEqual({c.labels.get("orchestrator") for c in store.counters()}, {"herdr"})
+
+    def test_origins_of_sources(self):
+        self.t3_thread("a")
+        sources = [SimpleNamespace(id="opencode"), SimpleNamespace(id="claude", directory=None)]
+        with mock.patch("stintd.live._live_one", side_effect=OSError("odd")):
+            self.assertEqual(live.origins(sources, self.look()), {("claude", "native-a"): Origin("t3code", running=False)})
+
+
+if __name__ == "__main__":
+    unittest.main()

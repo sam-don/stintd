@@ -15,9 +15,10 @@ from urllib.parse import quote
 
 from stintd import otlp
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
+from stintd.orchestrator import Origin, label, remember
 from stintd.otlp import DEFAULT_PROJECT
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DAYS = """
 CREATE TABLE days (
     day TEXT, agent TEXT, turns INTEGER DEFAULT 0, tokens INTEGER DEFAULT 0, cost_nano_usd INTEGER DEFAULT 0,
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS turns (
     agent TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
     client TEXT, project TEXT,
     origin TEXT NOT NULL, outcome TEXT NOT NULL,
-    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL,
+    start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL, orchestrator TEXT,
     PRIMARY KEY (agent, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS turns_session ON turns (session_id, agent, end_ns);
@@ -64,7 +65,7 @@ CREATE TABLE IF NOT EXISTS model_calls (
     calls INTEGER NOT NULL, error INTEGER NOT NULL,
     input INTEGER, cache_read INTEGER, cache_write_5m INTEGER,
     cache_write_1h INTEGER, output INTEGER, reasoning INTEGER,
-    cost_nano_usd INTEGER,
+    cost_nano_usd INTEGER, orchestrator TEXT,
     PRIMARY KEY (agent, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS model_calls_session ON model_calls (session_id, agent, end_ns);
@@ -76,6 +77,10 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     PRIMARY KEY (agent, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS tool_calls_session ON tool_calls (session_id, agent);
+CREATE TABLE IF NOT EXISTS orchestrators (
+    agent TEXT NOT NULL, session_id TEXT NOT NULL, orchestrator TEXT NOT NULL, since_ns INTEGER NOT NULL,
+    PRIMARY KEY (agent, session_id)
+) WITHOUT ROWID;
 """
 SPANS_PER_REQUEST = 200
 # Many web servers refuse more than 1 MB unless told otherwise.
@@ -132,12 +137,15 @@ def ready_at(event):
 
 def counts(event):
     """The counter increases an event causes, as (name, labels, amount)."""
-    client = {"client": event.client} if event.type != "tool_call" and event.client else {}
+    if event.type == "tool_call":
+        return []
+    # A label is left out when its value is not known.
+    where = {name: value for name in ("client", "orchestrator") if (value := getattr(event, name))}
     if event.type == "turn":
-        return [("stintd.turns", {"agent": event.agent, **client, "origin": event.origin, "outcome": event.outcome}, 1)]
+        return [("stintd.turns", {"agent": event.agent, **where, "origin": event.origin, "outcome": event.outcome}, 1)]
     if event.type != "model_call" or event.tokens is None:
         return []
-    labels = {"agent": event.agent, **client, "model": event.model or "unknown"}
+    labels = {"agent": event.agent, **where, "model": event.model or "unknown"}
     tokens = event.tokens
     increases = [
         ("stintd.tokens", {**labels, "type": bucket}, getattr(tokens, bucket))
@@ -147,6 +155,11 @@ def counts(event):
     if event.cost_nano_usd is not None:
         increases.append(("stintd.cost.usd", labels, event.cost_nano_usd))
     return [i for i in increases if i[2] or i[0] == "stintd.cost.usd"]
+
+
+def saved_origins(db):
+    return {(agent, session_id): Origin(orchestrator, since_ns) for agent, session_id, orchestrator, since_ns in db.execute(
+        "SELECT agent, session_id, orchestrator, since_ns FROM orchestrators")}
 
 
 def local_day(at_ns):
@@ -220,13 +233,15 @@ class Store:
                     # Usage from before this is missing from its days.
                     self.db.execute(DAYS)
                 self._upgrade_to_v3()
-            elif version == SCHEMA_VERSION and not all(
+            elif version in (3, SCHEMA_VERSION) and not all(
                 self._has_table(name) for name in ("turns", "model_calls", "tool_calls")
             ):
                 # A version 3 database from before local history: keep roots, rebuild files.
                 self._ensure_history()
                 self.db.execute("DELETE FROM files")
-        if version not in (0, 1, 2, SCHEMA_VERSION):
+            if version in (1, 2, 3):
+                self._upgrade_to_v4()
+        if version not in (0, 1, 2, 3, SCHEMA_VERSION):
             self.close()
             raise ValueError(f"{path} was written by a different version of stintd")
         self.installed_ns = self._meta("installed_ns")
@@ -264,6 +279,13 @@ class Store:
         self._ensure_history()
         self.db.execute("DELETE FROM files")
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
+
+    def _upgrade_to_v4(self):
+        """Add the orchestrator. Saved rows and totals stay as they are, with an unknown orchestrator."""
+        self._ensure_history()
+        for table in ("turns", "model_calls"):
+            if "orchestrator" not in {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN orchestrator TEXT")
         self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _fill_roots_from_files(self):
@@ -374,6 +396,24 @@ class Store:
             if not ready:
                 self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
 
+    def origins(self):
+        """What ran each session, as {(agent, session id): Origin}."""
+        return saved_origins(self.db)
+
+    def save_origins(self, found):
+        """Remember what runs each session, because its last events are saved after it ends."""
+        known = self.origins()
+        joined = remember(known, {tuple(map(clean_text, key)): origin for key, origin in found.items()})
+        if joined == known:
+            return
+        with self._transaction():
+            self.db.executemany(
+                "DELETE FROM orchestrators WHERE agent = ? AND session_id = ?", known.keys() - joined.keys())
+            self.db.executemany(
+                "INSERT OR REPLACE INTO orchestrators VALUES (?, ?, ?, ?)",
+                [(*key, origin.orchestrator, origin.since_ns) for key, origin in joined.items() if known.get(key) != origin],
+            )
+
     def _root_times(self):
         return list(self.db.execute("SELECT path, since_ns FROM roots"))
 
@@ -439,6 +479,7 @@ class Store:
         """
         fresh = []
         chosen = {}
+        origins = self.origins()
         paths_for = {key: list(paths) for key, paths in (copies or {}).items()}
         with self._transaction():
             for path, stat, events in files:
@@ -463,6 +504,7 @@ class Store:
                     (str(path), *stat, due),
                 )
             for key, event in chosen.items():
+                event = label(event, origins)
                 self._save_history(event)
                 added = self.db.execute(
                     "INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (event.agent, event.type, event.id)
@@ -480,12 +522,12 @@ class Store:
         project = clean_project(getattr(event, "project", None))
         if event.type == "turn":
             self.db.execute(
-                "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (agent, id) DO UPDATE SET project = excluded.project "
                 "WHERE project IS NULL AND excluded.project IS NOT NULL",
                 (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
                  clean_text(event.client), project, clean_text(event.origin), clean_text(event.outcome),
-                 event.start_ns, event.end_ns),
+                 event.start_ns, event.end_ns, clean_text(event.orchestrator)),
             )
         elif event.type == "model_call":
             tokens = event.tokens
@@ -494,13 +536,14 @@ class Store:
                 tokens.cache_write_1h, tokens.output, tokens.reasoning,
             )
             self.db.execute(
-                "INSERT INTO model_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO model_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (agent, id) DO UPDATE SET project = excluded.project "
                 "WHERE project IS NULL AND excluded.project IS NOT NULL",
                 (clean_text(event.agent), clean_text(event.id), clean_text(event.session_id),
                  clean_text(event.turn_id), clean_text(event.client), project,
                  clean_text(event.model), clean_text(event.provider), clean_text(event.subagent_id),
-                 event.start_ns, event.end_ns, event.calls, int(event.error), *buckets, event.cost_nano_usd),
+                 event.start_ns, event.end_ns, event.calls, int(event.error), *buckets, event.cost_nano_usd,
+                 clean_text(event.orchestrator)),
             )
         elif event.type == "tool_call":
             self.db.execute(

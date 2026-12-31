@@ -78,14 +78,16 @@ def elapsed(since_ms, now_ms):
 def format_status(sessions, now_ms):
     if not sessions:
         return "No running agent sessions."
-    rows = [("AGENT", "STATE", "FOR", "PROJECT")]
+    rows = [("AGENT", "STATE", "FOR", "ORCHESTRATOR", "PROJECT")]
     for session in sorted(sessions, key=lambda s: (STATES.index(s.state), s.since_ms or 0)):
         state = f"{session.state} ({session.reason})" if session.reason else session.state
         project = printable(PurePath(session.cwd).name)[:40] if session.cwd else "-"
-        rows.append((session.agent, state, elapsed(session.since_ms, now_ms), project or "-"))
-    widths = [max(len(row[i]) for row in rows) for i in range(3)]
+        rows.append((session.agent, state, elapsed(session.since_ms, now_ms), session.orchestrator or "-", project or "-"))
+    if not any(session.orchestrator for session in sessions):
+        rows = [(*row[:3], row[4]) for row in rows]
+    widths = [max(map(len, column)) for column in zip(*rows)][:-1]
     return "\n".join(
-        "  ".join([*(cell.ljust(w) for cell, w in zip(row, widths)), row[3]]) for row in rows
+        "  ".join([*(cell.ljust(w) for cell, w in zip(row, widths)), row[-1]]) for row in rows
     )
 
 
@@ -346,7 +348,7 @@ def show_sessions(args):
             writer = csv.writer(sys.stdout)
             writer.writerow(["agent", "session_id", "client", "project", "start_ms", "end_ms", "active_ms", "turns",
                              "calls", "input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning",
-                             "cost_usd", "known_cost_usd", "unpriced_calls", "calls_without_tokens"])
+                             "cost_usd", "known_cost_usd", "unpriced_calls", "calls_without_tokens", "orchestrator"])
             for row in rows:
                 tokens = row["tokens"]
                 writer.writerow([
@@ -359,7 +361,7 @@ def show_sessions(args):
                     *["" if tokens[name] is None else tokens[name] for name in
                       ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output", "reasoning")],
                     _csv_cost(row["cost_nano_usd"]), _csv_cost(row["known_cost_nano_usd"]),
-                    row["unpriced_calls"], row["calls_without_tokens"],
+                    row["unpriced_calls"], row["calls_without_tokens"], printable(row["orchestrator"] or ""),
                 ])
         elif not rows:
             print("No sessions found.")

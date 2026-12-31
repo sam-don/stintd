@@ -114,12 +114,14 @@ and live in one module.
 ## Metrics
 
 ```text
-stintd_tokens_total{agent, client, host, model, type}
-stintd_cost_usd_total{agent, client, host, model}
-stintd_turns_total{agent, client, host, origin, outcome}
+stintd_tokens_total{agent, client, host, model, orchestrator, type}
+stintd_cost_usd_total{agent, client, host, model, orchestrator}
+stintd_turns_total{agent, client, host, orchestrator, origin, outcome}
 ```
 
-`client` is left out when the agent does not say.
+`client` is left out when the agent does not say. `orchestrator` is `herdr` or `t3code`, and is
+left out when neither is known to have run the agent
+([decision 11](decisions/0011-orchestrator-field-and-label.md)).
 A model with no known price has no cost series. A known zero creates a cost series
 of zero. The session id is not a label, because it would grow without limit. Cost is
 worked out once, when the call is saved, from the user's `prices.json` when it
@@ -133,7 +135,12 @@ from transcripts use the current prices, until the service saves them.
 |---|---|
 | `state` | `blocked`, `working`, `done`, `idle`, `error`, `unknown` |
 | `reason` | `permission`, `question`, `approval`, `dialog`, `background`, `other` |
-| `state_source` | `native`, `log`, `herdr`, `hook`, `inferred` |
+| `state_source` | `native`, `log`, `herdr`, `t3code`, `hook`, `inferred` |
+| `orchestrator` | `herdr`, `t3code`, or `null` when not known |
+
+`state_source` says who told the `state`, and `orchestrator` what runs the agent. They can differ:
+a session in herdr whose agent reports nothing to herdr has `orchestrator` `herdr` and
+`state_source` `native`.
 
 Every agent's own files say what it is doing, so no hooks are installed. None of this is
 documented and it may change, so an unrecognised status is `unknown`.
@@ -156,6 +163,26 @@ documented and it may change, so an unrecognised status is `unknown`.
   `working`.
 - To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
   own command. It only sends them to this computer, and only reads.
+
+### herdr and T3 Code
+
+Both run agents for the user. stintd only reads their files, and shows each session once.
+
+| | herdr | T3 Code |
+|---|---|---|
+| Read from | `$XDG_STATE_HOME/herdr-core/default/terminals.json` | `~/.t3/userdata/statev2.sqlite`, or below `$T3CODE_HOME` |
+| Which sessions | Those whose process runs in one of its terminals, or has `HC_TERMINAL_SOCKET` or `HERDR_PANE_ID` in its environment | Those whose native session id it keeps |
+| Its state counts when | `core.lock` is locked, and the agent is the first one in front | The server in `provider-processes/*.json` runs, with the same start time and boot |
+| It replaces the agent's own state | Whenever it is a known one | When the agent's is `unknown`, when T3 Code waits for an answer, or when the run failed |
+
+- herdr does not say which session a terminal shows. It is found from the agent's own
+  session list, or from the files the process has open. Two possible answers count as none.
+- Terminals on other computers are skipped, because their process ids mean nothing here.
+- When T3 Code itself runs in herdr, the nearest one is the orchestrator.
+- An app or a server that runs many sessions in one process has no orchestrator from its process.
+- What an earlier T3 Code server left running is `unknown`, and nothing is shown for a server
+  that has stopped.
+- A session that only an orchestrator knows is shown when the agent's `default` directory is read.
 
 ### The socket
 

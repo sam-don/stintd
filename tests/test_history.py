@@ -216,7 +216,7 @@ class Migration(unittest.TestCase):
         db.commit()
         db.close()
 
-    def test_versions_0_1_2_and_3_without_history_reach_3(self):
+    def test_versions_0_1_2_and_3_without_history_are_upgraded(self):
         empty = Path(self.path.parent) / "empty.db"
         Store(empty, "host", BEFORE).close()
         db = sqlite3.connect(empty)
@@ -227,7 +227,7 @@ class Migration(unittest.TestCase):
         db.close()
         store = Store(empty, "host", BEFORE)
         self.addCleanup(store.close)
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         self.assertTrue(store._has_table("turns"))
 
         for version in (1, 2):
@@ -235,7 +235,7 @@ class Migration(unittest.TestCase):
             self._legacy(version)
             store = Store(self.path, "host", AFTER)
             self.addCleanup(store.close)
-            self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertTrue(store._has_table("turns"))
             self.assertEqual(store.db.execute("SELECT count(*) FROM files").fetchone()[0], 0)
             self.assertTrue(store.db.execute("SELECT count(*) FROM roots").fetchone()[0])

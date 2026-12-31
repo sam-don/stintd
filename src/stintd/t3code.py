@@ -1,0 +1,187 @@
+"""Which agent sessions T3 Code runs, and what they are doing.
+
+T3 Code keeps its threads in an SQLite database and names the native session of each
+one, so nothing has to be guessed from folders. The format is undocumented. It was read
+from version 0.1.18, and a word this module does not know becomes "unknown".
+
+This only reads. It knows nothing about stintd's store or the other orchestrators, so it
+can become a plugin later.
+"""
+
+import json
+import os
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from stintd.processes import PROC, process_start, started_ms
+from stintd.session import Session
+from stintd.transcript import as_dict, as_text, parse_time, read_only
+
+NAME = "t3code"
+DATABASE = "statev2.sqlite"
+PROCESSES = "provider-processes"
+# What T3 Code calls each agent that stintd can read. It still calls Grok Build "cursor".
+AGENTS = {"claudeAgent": "claude", "antigravity": "antigravity", "cursor": "grok", "opencode": "opencode"}
+TABLE = "orchestration_v2_projection_"
+OPEN = ("starting", "ready", "running", "waiting", "error")
+WORKING = ("preparing", "starting", "running")
+ENDED = ("completed", "interrupted", "cancelled", "rolled_back")
+REASONS = {"user_input": "question", "mcp-elicitation": "question", "command": "permission", "file-read": "permission",
+           "file-change": "permission", "permission": "permission"}
+MILLISECOND = 1_000_000
+
+
+def state_dir(environ=os.environ):
+    home = (environ.get("T3CODE_HOME") or "").strip()
+    return Path(home or Path(environ.get("HOME") or Path.home()) / ".t3") / "userdata"
+
+
+@dataclass(frozen=True)
+class Server:
+    """The running T3 Code servers that own this folder."""
+
+    # Every process known to belong to them, the servers included.
+    pids: frozenset = frozenset()
+    pid: int | None = None
+    started_ms: int = 0
+
+
+def server(directory=None, proc=PROC):
+    """The server that is running now, or None. A record left by a crash does not count."""
+    directory = directory or state_dir()
+    try:
+        boot = (proc / "sys/kernel/random/boot_id").read_text().strip()
+        paths = sorted((directory / PROCESSES).glob("*.json"))
+    except OSError:
+        return None
+
+    def runs(about):
+        about = as_dict(about)
+        pid = about.get("pid")
+        start = process_start(pid, proc) if type(pid) is int else None
+        # A pid is used again, so the start time and the boot must match too.
+        return pid if start and about.get("startTime") == f"{boot}:{start}" else None
+
+    owners, pids = set(), set()
+    for path in paths:
+        try:
+            record = as_dict(json.loads(path.read_bytes()))
+        except (OSError, ValueError, RecursionError):
+            continue
+        owner = runs(record.get("owner"))
+        if owner:
+            owners.add(owner)
+            children = record.get("processes")
+            pids |= {runs(child) for child in children} if isinstance(children, list) else set()
+    if not owners:
+        return None
+    first = min(owners, key=lambda pid: started_ms(pid, proc))
+    return Server(frozenset(pids | owners) - {None}, first, started_ms(first, proc))
+
+
+def _rows(db, sql):
+    """The rows, or None when this version of T3 Code has no such table or column."""
+    try:
+        return db.execute(sql).fetchall()
+    except sqlite3.OperationalError as error:
+        if "no such" in str(error):
+            return None
+        raise
+
+
+def _field(name):
+    """One value of the JSON that every table keeps beside its columns."""
+    return f"CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.{name}') END"
+
+
+def _threads(db):
+    """[(provider thread, T3 thread, provider session, agent, native session)]"""
+    rows = _rows(db, f"""
+        SELECT provider_thread_id, thread_id, provider_session_id, {_field('driver')},
+               {_field('nativeThreadRef.nativeId')}, {_field('nativeThreadRef.strength')}
+        FROM {TABLE}provider_threads ORDER BY updated_at, provider_thread_id
+    """)
+    # A weak reference may not be the agent's own id.
+    return [(thread, app, session, AGENTS[driver], native) for thread, app, session, driver, native, strength in rows or []
+            if driver in AGENTS and as_text(native) and strength in ("strong", None)]
+
+
+def session_ids(directory=None):
+    """{(agent, session id)} for every session T3 Code has run, open or not."""
+    path = (directory or state_dir()) / DATABASE
+    if not path.is_file():
+        return set()
+    with read_only(path) as db:
+        return {(agent, native) for _, _, _, agent, native in _threads(db)}
+
+
+def _milliseconds(value):
+    return parse_time(value) // MILLISECOND or None
+
+
+def _state(session, asked, run, complete, began_ms):
+    """Return (state, reason, since)."""
+    if asked:
+        kind, since = asked
+        since = _milliseconds(since)
+        if since is not None and since < began_ms:
+            # Asked by a server that is gone, so nobody waits for the answer.
+            return "unknown", None, None
+        return "blocked", REASONS.get(kind, "other"), since
+    if session == "error":
+        return "error", None, None
+    if run is None:
+        return ("idle" if complete and session == "ready" else "unknown"), None, None
+    status, requested, started, ended = run
+    if status in WORKING:
+        since = _milliseconds(started) or _milliseconds(requested)
+        # Without the requests, a run that waits looks like one that works.
+        known = complete and (since is None or since >= began_ms)
+        return ("working", None, since) if known else ("unknown", None, None)
+    if status == "failed":
+        return "error", None, _milliseconds(ended)
+    if status in ENDED:
+        return "idle", None, _milliseconds(ended)
+    return "unknown", None, None
+
+
+def sessions(directory=None, proc=PROC, running=None):
+    """The sessions that a running T3 Code server has open."""
+    directory = directory or state_dir()
+    path = directory / DATABASE
+    running = running or server(directory, proc)
+    if running is None or not path.is_file():
+        return []
+    with read_only(path) as db:
+        threads = _threads(db)
+        opened = {row[0]: row[1:] for row in _rows(
+            db, f"SELECT provider_session_id, status, {_field('cwd')} FROM {TABLE}provider_sessions") or []}
+        gone = {row[0] for row in _rows(db, f"SELECT thread_id FROM {TABLE}threads WHERE deleted_at IS NOT NULL") or []}
+        # An agent's own subagents belong to the session that started them.
+        helpers = {row[0] for row in _rows(
+            db, f"SELECT provider_thread_id FROM {TABLE}subagents WHERE origin = 'provider_native'") or []}
+        current = dict(_rows(db, f"SELECT thread_id, active_provider_thread_id FROM {TABLE}threads") or [])
+        runs = _rows(db, f"""
+            SELECT provider_thread_id, status, requested_at, {_field('startedAt')}, completed_at
+            FROM {TABLE}runs WHERE status != 'queued' ORDER BY ordinal
+        """)
+        requests = _rows(db, f"""
+            SELECT thread_id, kind, created_at, {_field('responseCapability.providerSessionId')}
+            FROM {TABLE}runtime_requests WHERE status = 'pending'
+              AND coalesce({_field('responseCapability.type')}, '') != 'not_resumable'
+            ORDER BY created_at DESC
+        """)
+    latest = {row[0]: row[1:] for row in runs or []}
+    by_session = {row[3]: row[1:3] for row in requests or [] if row[3]}
+    by_thread = {row[0]: row[1:3] for row in requests or [] if not row[3]}
+    complete = runs is not None and requests is not None
+    found = {}
+    for thread, app, session, agent, native in threads:
+        status, cwd = opened.get(session, (None, None))
+        if status not in OPEN or app in gone or thread in helpers:
+            continue
+        asked = by_session.get(session) or (by_thread.get(app) if current.get(app) == thread else None)
+        state, reason, since = _state(status, asked, latest.get(thread), complete, running.started_ms)
+        found[agent, native] = Session(agent, native, state, NAME, reason, since, running.pid, as_text(cwd), orchestrator=NAME)
+    return [found[key] for key in sorted(found)]

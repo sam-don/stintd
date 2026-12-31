@@ -14,17 +14,17 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from stintd import claude_state, grok_app
+from stintd import claude_state, grok_app, orchestrator
 from stintd.sources import is_dir
 from stintd.antigravity import Antigravity, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
+from stintd.processes import PROC, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text, read_only
 from stintd.wire import fields, message, whole
 
-PROC = Path("/proc")
 MILLISECOND = 1_000_000
 
 
@@ -210,20 +210,13 @@ def grok(home=None, proc=PROC):
 
 # The Grok Build app. Its database says how far the last turn of each session is.
 
-def _started_ms(pid, proc):
-    """When a process started, in milliseconds since 1970, or 0."""
-    ticks = claude_state.process_start(pid, proc)
-    booted = next((line.split()[1] for line in (proc / "stat").read_text().splitlines() if line.startswith("btime ")), 0)
-    return int(booted) * 1000 + int(ticks) * 1000 // os.sysconf("SC_CLK_TCK") if ticks else 0
-
-
 def grok_build(home=None, proc=PROC):
     path = grok_app.GrokApp(home).root / grok_app.NAME
     running = _programs(path, proc, ("cursor", "grok"))
     if not running:
         return []
     # A turn from before the app started was cut off by a crash.
-    began = min(_started_ms(pid, proc) for pid in running)
+    began = min(started_ms(pid, proc) for pid in running)
     turns, parents, folders = {}, {}, {}
     with read_only(path) as db:
         for session_id, about, headers, _ in grok_app.descriptions(db):
@@ -374,15 +367,32 @@ def folders(sources=None):
             pass
         for source in (Antigravity(), AntigravityApp()):
             found += [source.root.parent / "conversations", source.root.parent / "presence"]
-        return [folder for folder in found if is_dir(folder)]
+        return [folder for folder in found if is_dir(folder)] + orchestrator.folders()
     found = []
     for source in sources:
         found += _live_folders(source)
-    return [folder for folder in found if is_dir(folder)]
+    return [folder for folder in found if is_dir(folder)] + orchestrator.folders()
 
 
-def read_all(readers=None, sources=None):
-    """Return (sessions, problems). An agent that cannot be read does not hide the others."""
+def origins(sources, look=None):
+    """What runs each session, as {(agent, session id): orchestrator.Origin}."""
+    sessions = []
+    for source in sources:
+        # In the others, one process runs every session, so it says nothing about each.
+        if getattr(source, "id", None) in ("claude", "antigravity", "grok"):
+            try:
+                sessions += _live_one(source)
+            except orchestrator.ERRORS:
+                # The live view reports this.
+                pass
+    return (look or orchestrator.Look()).origins(sessions)
+
+
+def read_all(readers=None, sources=None, look=None):
+    """Return (sessions, problems). An agent that cannot be read does not hide the others.
+
+    `readers` replaces every reader, so then only `look` adds what an orchestrator knows.
+    """
     sessions, problems = [], []
     if readers is None and sources is not None:
         for source in sources:
@@ -405,4 +415,10 @@ def read_all(readers=None, sources=None):
         if key not in seen:
             seen.add(key)
             unique.append(session)
+    if readers is None or look:
+        look = look or orchestrator.Look()
+        # Someone who left out an agent's usual folder does not want the sessions in it.
+        agents = None if sources is None else {s.agent for s in sources if getattr(s, "configured", None) == "default"}
+        unique = look.add_to(unique, agents)
+        problems += look.problems
     return unique, problems

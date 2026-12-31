@@ -21,6 +21,10 @@ claude  working               14s  api
 `blocked` means the agent waits for you. Grok does not write down that it waits for a
 permission, so in its CLI that shows as `working`.
 
+An agent that runs in herdr or T3 Code is still listed as itself. An
+`ORCHESTRATOR` column then says which of the two runs it, and `stintd status --json` always
+does.
+
 `stintd watch` keeps the same sessions on screen and updates as they start, wait, and
 finish. It uses the service when that is running, and reads the agents itself when it
 is not. `--compact` fits a narrow pane, and a narrow terminal uses that layout anyway.
