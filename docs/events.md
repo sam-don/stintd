@@ -42,7 +42,7 @@ One request and everything done in response.
 | `origin` | `human`, `agent`, `system`, or `unknown` |
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
-| `client` | The program it ran in, such as `cli`, `claude-desktop`, or `cowork`, or `null` |
+| `client` | The program it ran in, such as `cli`, `claude-desktop`, `cowork`, or `sdk`, or `null` |
 | `orchestrator` | The program that ran the agent, `herdr` or `t3code`, or `null` when that is not known |
 | `project` | The full local folder the turn ran in, or `null` when the agent does not record one |
 | `title` | Session title when the agent records one, *content* |
@@ -113,6 +113,9 @@ agent does not say.
 - Claude Desktop's Code tab shares Claude Code's folder. `client` tells them apart.
   Cowork sessions have folders of their own. Newer ones run in Anthropic's cloud and
   leave nothing to read.
+- When an orchestrator drives Claude through the Agent SDK and writes its own name in
+  `entrypoint` (such as `t3-code`), `client` is `sdk`, so it does not repeat
+  `orchestrator`.
 - OpenCode makes titles with extra model calls. It adds them to the session's total only,
   so they are missing here.
 - When a model has no known price, OpenCode's own figure is used if it has one.

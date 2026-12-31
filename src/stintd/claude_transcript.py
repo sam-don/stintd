@@ -23,6 +23,8 @@ NOT_A_PROMPT = ("<task-notification>", "<local-command-", "<bash-stdout>", "<bas
 ORIGINS = {"human": "human", "peer": "agent"}
 # Checked because it becomes a metric label.
 CLIENT = re.compile(r"[a-z][a-z0-9-]{0,39}")
+# Orchestrators that drive Claude through the Agent SDK write their own name in entrypoint.
+CLIENTS = {"t3-code": "sdk"}
 COWORK = "local-agent-mode-sessions"
 FINAL_STOPS = {"end_turn", "stop_sequence", "max_tokens", "refusal"}
 
@@ -213,6 +215,7 @@ class _Parser:
             self.cwd = row.get("cwd")
         client = _text(row.get("entrypoint"))
         if client and not self.fixed_client:
+            client = CLIENTS.get(client, client)
             self.client = client if CLIENT.fullmatch(client) else None
         if kind == "user":
             self.user(row, number)

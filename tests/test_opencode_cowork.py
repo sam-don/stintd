@@ -326,6 +326,37 @@ class ClaudeDesktop(Case):
         self.assertEqual(store.counts(out.model_calls[1])[0][1]["client"], "claude-desktop")
         self.assertNotIn("client", store.counts(out.model_calls[2])[0][1])
 
+    def test_orchestrator_entrypoint_becomes_sdk(self):
+        config = self.temp / "claude"
+        path = config / "projects" / "demo" / "sdk.jsonl"
+        path.parent.mkdir(parents=True)
+        entrypoints = ("t3-code", "cli", "sdk-ts", "other-tool", "Bad Name!", None)
+        rows = []
+        for i, entrypoint in enumerate(entrypoints):
+            extra = {"entrypoint": entrypoint} if entrypoint else {}
+            when = f"2026-12-20T11:00:{i * 10:02}Z"
+            rows += [
+                {"type": "user", "timestamp": when, "promptId": f"p{i}", "turnOrigin": "human",
+                 "message": {"content": "hi"}, **extra},
+                {"type": "assistant", "timestamp": when, **extra, "message": {
+                    "id": f"m{i}", "model": "claude-opus-5-6", "stop_reason": "end_turn",
+                    "usage": {"output_tokens": 1}}},
+            ]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        out = Claude(config).read(path)
+        expected = ["sdk", "cli", "sdk-ts", "other-tool", None, None]
+        self.assertEqual([c.client for c in out.model_calls], expected)
+        self.assertEqual([t.client for t in out.turns], expected)
+        self.assertEqual(store.counts(out.model_calls[0])[0][1]["client"], "sdk")
+        # Cowork's path-fixed client is never overridden by entrypoint.
+        cowork = Cowork(self.temp / "Claude" / "local-agent-mode-sessions")
+        cowork_path = cowork.root / "account" / "org" / "local_1" / ".claude" / "projects" / "demo" / "sdk.jsonl"
+        cowork_path.parent.mkdir(parents=True)
+        shutil.copy(path, cowork_path)
+        cowork_out = cowork.read(cowork_path)
+        self.assertEqual({c.client for c in cowork_out.model_calls}, {"cowork"})
+        self.assertEqual({t.client for t in cowork_out.turns}, {"cowork"})
+
 
 if __name__ == "__main__":
     unittest.main()
