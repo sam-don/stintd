@@ -29,11 +29,11 @@ READY = AFTER + HOUR
 # Default traces from the base branch, when project_path is unset.
 # Paths are sorted so the digest does not depend on directory order.
 DEFAULT_TRACE_HASHES = {
-    "metadata_only": "75ca47ece7f91ef02ba1b7ed77355e2866e1cc09cc5c1566b190ed343ff55c67",
-    "no_tool_content": "ecb86396b2e3e1ae66af45b9a9d486ac337eaed7715f153710a59af39594d3f7",
-    "full": "b01bb62ab2161465776a8460e6469ca85dd7417e781660640b9e91f989210639",
+    "metadata_only": "fd5da271ffa277087ae0c7f295b5d80b48af3fcb20b5cb3ba5a33c86ec1680eb",
+    "no_tool_content": "9e526740279d2b0631b7ff150468d31f86a5ea5c1fc235e23d5191d29d8f825a",
+    "full": "a7e4aab85d1e6bed86891c0846d4ef6aa4742389cad7be3d9792f30d37c544cd",
 }
-SYNTHETIC_DEFAULT = "1e6698dda34847016873f73f371a0d3ed4ec2365fb77b61aade1abbbe56f38e6"
+SYNTHETIC_DEFAULT = "3b27d161b14ae42855c9e3d135509ab0371819b944e89594f7f15597f7e4c7bb"
 
 
 def turn(project=PROJECT, **more):
