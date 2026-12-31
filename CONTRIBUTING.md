@@ -1,5 +1,8 @@
 # Contributing
 
+Goals, how they are checked, and the principles that settle trade-offs are in
+[AGENTS.md](AGENTS.md).
+
 Open an issue before a large change, so nobody does work that cannot be merged.
 
 Run the tests with:
