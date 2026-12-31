@@ -1,7 +1,7 @@
 # Events
 
-This is the contract between a source and everything after it, and between the
-Python and [Blood](blood-experiment.md) versions of a parser. `stintd events FILE...`
+This is the contract between a source and everything after it, and a stable
+events format for comparing parser output. `stintd events FILE...`
 prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
 An implementation is correct when it turns `tests/fixtures/claude` and

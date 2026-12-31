@@ -1,13 +1,10 @@
-# 2. Python first, Blood as an experiment
+# 2. Python, standard library only
 
 2026-12-24. Accepted.
 
 Working Python parsers for these agents already exist and are the hardest part to
-get right. Trying a new language is also a goal of the project.
+get right.
 
-**Decision:** the service is Python, using only the standard library. Blood is
-tested beside it under [written rules](../blood-experiment.md), and replaces it only
-by meeting them.
+**Decision:** the service is Python, using only the standard library.
 
-**Cost:** two versions of one parser must be kept in step while the experiment runs,
-and users need Python installed.
+**Cost:** users need Python installed.

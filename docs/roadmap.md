@@ -15,8 +15,6 @@ Each step is useful by itself.
   - [x] `stintd doctor`, to show whether sending works
   - [x] Claude Desktop and Cowork folders
   - [x] OpenCode 2
-- [ ] **1b. Blood, slice 1.** Runs beside step 2 and never holds it up. *Done when*
-  results are published, whichever language wins.
 - [ ] **2. More agents.** Marked experimental, because their formats are undocumented.
   - [x] Antigravity CLI
   - [x] Grok Build CLI 2
