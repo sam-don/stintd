@@ -201,7 +201,8 @@ class Delivery(SyncCase):
         self.assertEqual(self.sync(), (0, 0, []))
         ids = [s["spanId"] for s in self.backend.spans()]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(self.backend.totals()[("stintd.tokens", "claude", "claude-opus-5-6", "output")], 159)
+        self.assertEqual(self.backend.totals()[("stintd.tokens", "claude", "claude-opus-5-6", "output")], 155)
+        self.assertEqual(self.backend.totals()[("stintd.tokens", "claude", "sdk", "claude-opus-5-6", "t3code", "output")], 4)
 
     def _queue(self, spans=1):
         saved = store.Store(self.state / "state.db", "host", self.now)
@@ -263,7 +264,7 @@ class Delivery(SyncCase):
         self.backend.close = lambda: None
 
     def test_a_full_queue_drops_the_oldest(self):
-        with mock.patch.object(store, "SPANS_PER_REQUEST", 5), mock.patch.object(store, "MAX_OUTBOX_BYTES", 6000):
+        with mock.patch.object(store, "SPANS_PER_REQUEST", 5), mock.patch.object(store, "MAX_OUTBOX_BYTES", 8000):
             new, waiting, _ = self.sync(traces=False)
         saved = store.Store(self.state / "state.db", "host", self.now)
         self.addCleanup(saved.close)
@@ -294,11 +295,15 @@ class Metrics(SyncCase):
         self.install()
         self.sync()
         totals = self.backend.totals()
-        self.assertEqual(totals[("stintd.tokens", "claude", "claude-opus-5-6", "input")], 138)
+        self.assertEqual(totals[("stintd.tokens", "claude", "claude-opus-5-6", "input")], 130)
         self.assertEqual(totals[("stintd.tokens", "claude", "claude-opus-5-6", "cache_read")], 7300)
+        self.assertEqual(totals[("stintd.tokens", "claude", "sdk", "claude-opus-5-6", "t3code", "input")], 8)
+        self.assertEqual(totals[("stintd.tokens", "claude", "cli", "claude-sonnet-5-6", "input")], 4)
         self.assertEqual(totals[("stintd.tokens", "claude", "made-up-model", "output")], 3)
         self.assertNotIn(("stintd.cost.usd", "claude", "made-up-model"), totals)
-        self.assertEqual(totals[("stintd.turns", "claude", "human", "completed")], 5)
+        self.assertEqual(totals[("stintd.turns", "claude", "human", "completed")], 3)
+        self.assertEqual(totals[("stintd.turns", "claude", "sdk", "t3code", "human", "completed")], 2)
+        self.assertEqual(totals[("stintd.turns", "claude", "cli", "human", "completed")], 1)
         self.assertEqual(totals[("stintd.turns", "claude", "agent", "error")], 1)
 
     def test_a_new_series_starts_at_zero_until_accepted(self):

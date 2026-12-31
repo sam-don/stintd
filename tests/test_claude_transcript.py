@@ -103,6 +103,17 @@ class Fixtures(unittest.TestCase):
     def test_bad_lines_are_reported(self):
         self.assertEqual(sum(t.bad_lines for t in self.transcripts), 2)
 
+    def test_fixture_clients_and_orchestrator_hints(self):
+        by_session = {t.session_id: t for t in self.transcripts if t.subagent is None}
+        self.assertEqual(
+            by_session["session-moved"].hints,
+            {("turn", "c1"): "t3code", ("model_call", "c-m1"): "t3code",
+             ("turn", "c2"): "t3code", ("model_call", "c-m2"): "t3code"},
+        )
+        self.assertEqual({e.client for e in (*by_session["session-moved"].turns, *by_session["session-moved"].model_calls)}, {"sdk"})
+        self.assertEqual(by_session["session-cli"].hints, {})
+        self.assertEqual({e.client for e in (*by_session["session-cli"].turns, *by_session["session-cli"].model_calls)}, {"cli"})
+
 
 class Parse(unittest.TestCase):
     def test_wrong_types_never_raise(self):

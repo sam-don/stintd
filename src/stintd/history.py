@@ -146,7 +146,7 @@ def _collect_transcripts(sources, now_ns, wanted=None):
         if getattr(source, "duplicate", False):
             continue
         grouped.setdefault(getattr(source, "id", source.agent), []).append(source)
-    events, sessions = [], 0
+    events, hints, sessions = [], {}, 0
     for group in grouped.values():
         transcripts = []
         owners = []
@@ -178,6 +178,11 @@ def _collect_transcripts(sources, now_ns, wanted=None):
                 key = (event.agent, event.type, event.id)
                 if key not in best or better(event, best[key]):
                     best[key] = event
+                    hint = transcript.hints.get((event.type, event.id))
+                    if hint:
+                        hints[key] = hint
+                    else:
+                        hints.pop(key, None)
         kept = [item for _, item in group[0].originals(transcripts)]
         seen = set()
         for transcript in kept:
@@ -191,7 +196,7 @@ def _collect_transcripts(sources, now_ns, wanted=None):
                     chosen = replace(chosen, session_id=event.session_id)
                 if _ready(chosen, now_ns):
                     events.append(chosen)
-    return events, sessions, problems, complete
+    return events, hints, sessions, problems, complete
 
 
 def _changed_sessions(sources, files, now_ns):
@@ -378,13 +383,13 @@ def open_history(sources, now_ns=None, directory=None):
         problems.extend(scan_problems)
         complete = complete and scan_complete
 
-    extra, sessions = [], 0
+    extra, hints, sessions = [], {}, 0
     if parse_all:
-        extra, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
         problems.extend(problems_found)
         complete = complete and collected
     elif wanted:
-        extra, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
         problems.extend(problems_found)
         complete = complete and collected
         if sessions:
@@ -405,11 +410,15 @@ def open_history(sources, now_ns=None, directory=None):
     origins = {}
     if extra:
         saved = saved_origins(db) if from_disk and version == SCHEMA_VERSION else {}
-        origins = remember(saved, live.origins(sources))
+        live_found = live.origins(sources)
+        origins = remember(saved, live_found)
+        for key, origin in live_found.items():
+            if origin.orchestrator is None:
+                origins.setdefault(key, origin)
     # Parsing is finished, so a slow read cannot hold up WAL cleanup.
     db.execute("BEGIN")
     _prepare_views(db, from_disk)
-    _insert_events(db, [label(event, origins) for event in extra])
+    _insert_events(db, [label(event, origins, hints) for event in extra])
     notes.extend(problems)
     return History(db, notes, complete)
 

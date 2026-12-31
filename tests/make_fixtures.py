@@ -136,19 +136,27 @@ old = [
 ]
 
 
-def with_cwd(rows, cwd):
+def with_cwd(rows, cwd, entrypoint=None):
     placed = []
     for row in rows:
-        if row.get("type") in ("user", "assistant") and "cwd" not in row:
-            placed.append({**row, "cwd": cwd})
+        if row.get("type") in ("user", "assistant"):
+            extra = {}
+            if "cwd" not in row:
+                extra["cwd"] = cwd
+            if entrypoint and "entrypoint" not in row:
+                extra["entrypoint"] = entrypoint
+            placed.append({**row, **extra} if extra else row)
         else:
             placed.append(row)
     return placed
 
 
-def write(path, rows, tail="", cwd="/work/demo"):
+def write(path, rows, tail="", cwd="/work/demo", entrypoint=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in with_cwd(rows, cwd)) + tail, encoding="utf-8")
+    path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in with_cwd(rows, cwd, entrypoint)) + tail,
+        encoding="utf-8",
+    )
 
 
 # Folder name is Claude's encoding of /work/api. A later turn cds into src.
@@ -160,6 +168,13 @@ moved = [
     prompt(at(10), "c2", "Now in src", cwd="/work/api/src"),
     reply(at(12), "c-m2", text("Still the same project."), "end_turn", usage=use(4, out=2), cwd="/work/api/src"),
     {**DONE, "timestamp": at(13)},
+]
+
+CLI_FOLDER = "-work-cli"
+cli_session = [
+    prompt(at(0), "cli-p1", "Check status", cwd="/work/cli"),
+    reply(at(2), "cli-m1", text("All clear."), "end_turn", model="claude-sonnet-5-6", usage=use(4, out=2), cwd="/work/cli"),
+    {**DONE, "timestamp": at(3)},
 ]
 
 
@@ -176,7 +191,8 @@ def main_():
         path = project / MAIN / "subagents" / f"agent-{name}.jsonl"
         write(path, rows)
         path.with_suffix(".meta.json").write_text(json.dumps({"agentType": "explorer", "toolUseId": tool_id}) + "\n")
-    write(ROOT / "projects" / MOVED / "session-moved.jsonl", moved, cwd="/work/api")
+    write(ROOT / "projects" / MOVED / "session-moved.jsonl", moved, cwd="/work/api", entrypoint="t3-code")
+    write(ROOT / "projects" / CLI_FOLDER / "session-cli.jsonl", cli_session, cwd="/work/cli", entrypoint="cli")
     events = [e for _, t in remove_copies([read(p) for p in find(ROOT)]) for e in t.events()]
     (ROOT / "expected.jsonl").write_text("".join(to_json(e) + "\n" for e in events), encoding="utf-8")
 

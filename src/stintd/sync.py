@@ -133,7 +133,7 @@ class Collector:
             self.looked = True
             self.store.save_origins(self.origins(self.sources))
         transcripts = [transcript for _, _, transcript, _ in read]
-        best, copies = {}, {}
+        best, copies, hints = {}, {}, {}
         # Originals first, so an equal fork copy cannot replace the original.
         ordered = sorted(
             read,
@@ -150,6 +150,11 @@ class Collector:
                     copies[key].append(path)
                 if key not in best or better(event, best[key]):
                     best[key] = event
+                    hint = transcript.hints.get((event.type, event.id))
+                    if hint:
+                        hints[key] = hint
+                    else:
+                        hints.pop(key, None)
         by_transcript = {id(transcript): (path, stat) for path, stat, transcript, _ in read}
         files = []
         for original, kept in source.originals(transcripts):
@@ -167,7 +172,7 @@ class Collector:
             size += len(file[2])
             if size >= GROUP_EVENTS or number == len(files):
                 new += self.store.record(
-                    group, now_ns, content=self.content, copies=copies, project_path=self.project_path,
+                    group, now_ns, content=self.content, copies=copies, project_path=self.project_path, hints=hints,
                 )
                 group, size = [], 0
                 if number < len(files):
