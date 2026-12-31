@@ -23,6 +23,8 @@ class Origin:
     orchestrator: str | None
     # 0 when it is not known since when.
     since_ns: int = 0
+    # When it was seen to run in neither, which says nothing about what started later. None is now.
+    seen_ns: int | None = None
 
 
 def folders():
@@ -194,20 +196,20 @@ def label(event, origins, hints=None):
     """The event with its orchestrator, if that is known for the time it happened.
 
     `hints` maps (agent, type, id) to a fallback orchestrator from the transcript itself.
-    It is used only when the session has no entry in `origins` (so saved/live origins and
-    an explicit Origin(None) "seen running in neither" all win over hints).
+    A saved or live orchestrator wins over it, and so does an Origin(None), "seen running in
+    neither", for every event that had started by then.
     """
     if event.type == "tool_call" or event.orchestrator:
         return event
     key = event.agent, event.session_id
-    if key in origins:
-        origin = origins[key]
-        if origin is None or origin.orchestrator is None:
-            return event
+    origin = origins.get(key)
+    if origin and origin.orchestrator:
         # Something that still goes on has no end.
         at = event.start_ns if event.end_ns is None else event.end_ns
         if origin.since_ns and (at is None or at < origin.since_ns):
             return event
         return replace(event, orchestrator=origin.orchestrator)
+    if origin and (origin.seen_ns is None or event.start_ns is None or event.start_ns <= origin.seen_ns):
+        return event
     hint = (hints or {}).get((event.agent, event.type, event.id))
     return replace(event, orchestrator=hint) if hint else event
