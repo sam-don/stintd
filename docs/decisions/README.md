@@ -13,3 +13,4 @@ old one. Add a new one that replaces it.
 8. [Keep history locally, and keep projects private](0008-local-history-and-project-privacy.md)
 9. [Keep OTLP JSON, and convert when sending](0009-otlp-json-convert-when-sending.md)
 10. [A cost is fixed when it is saved](0010-cost-fixed-when-saved.md)
+11. [Record the orchestrator separately from agent and client](0011-orchestrator-field-and-label.md)

@@ -31,7 +31,8 @@ KNOWN_TOP = {
 }
 ATTRIBUTE_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
 PROTECTED_KEYS = {
-    "host.name", "agent", "client", "host", "model", "type", "origin", "outcome", "job", "instance", "le",
+    "host.name", "agent", "client", "host", "model", "orchestrator", "type", "origin", "outcome", "job", "instance",
+    "le",
 }
 PROTECTED_PREFIXES = ("service.", "stintd.", "gen_ai.", "telemetry.")
 MAX_ATTRIBUTES = 16

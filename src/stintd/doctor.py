@@ -14,7 +14,7 @@ from stintd.settings import SIGNALS, SOURCE_IDS
 from stintd.sources import folder_problem, open_sources
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
-from stintd.systemd import PASSED_ON, unit_path, unquote
+from stintd.systemd import PASSED_ON, passed_on, unit_path, unquote
 
 # How many of an agent's newest sessions to try.
 SAMPLE = 5
@@ -118,7 +118,8 @@ def read_state(directory):
         return None
     with read_only(path) as db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version != SCHEMA_VERSION:
+        # Version 3 has all of this too, until the service or a sync upgrades it.
+        if version not in (3, SCHEMA_VERSION):
             raise ValueError("written by a different version of stintd")
         spans, attempts = db.execute("SELECT coalesce(sum(spans), 0), coalesce(max(attempts), 0) FROM outbox").fetchone()
         tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -340,7 +341,7 @@ def check_environment(config):
     for name in PASSED_ON:
         if name in uses_default and not uses_default[name][1]:
             continue
-        shell, saved = os.environ.get(name), unit.get(name)
+        shell, saved = passed_on().get(name), unit.get(name)
         if shell != saved and (shell or saved):
             checks.append(Check("settings", name, "warn", "the service and this shell disagree",
                                 "Reinstall the service after changing this variable."))

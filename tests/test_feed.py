@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
+import isolated  # noqa: F401
 from stintd import feed, live
 from stintd.events import ModelCall, Tokens, Turn
 from stintd.session import Session

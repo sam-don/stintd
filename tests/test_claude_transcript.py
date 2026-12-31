@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli
 from stintd.claude_transcript import find, parse, parse_time, read, remove_copies
 from stintd.events import Tokens, to_json

@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
+import isolated  # noqa: F401
 from stintd import cli, live, store
 from stintd.antigravity import AntigravityApp
 from stintd.grok_app import GrokApp

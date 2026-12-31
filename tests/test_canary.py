@@ -3,9 +3,13 @@
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import isolated  # noqa: F401
+from stintd import t3code
 
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "canary"))
@@ -46,6 +50,21 @@ class Docs(unittest.TestCase):
         self.assertEqual(table, labels)
         self.assertEqual({title for title, label in table.items() if label == "tested in canary"},
                          {"Tempo and Prometheus", *TITLES.values()})
+
+
+class MadeUp(unittest.TestCase):
+    def test_t3_code_ran_the_session(self):
+        with tempfile.TemporaryDirectory() as home:
+            backends.in_t3_code(Path(home))
+            self.assertEqual(t3code.read(t3code.state_dir({"HOME": home})), ({("claude", backends.SESSION): 0}, []))
+
+    def test_every_variable_is_filled_in(self):
+        for path in (ROOT / "grafana" / "dashboards").glob("*.json"):
+            for panel in json.loads(path.read_text(encoding="utf-8"))["panels"]:
+                for target in panel["targets"]:
+                    query = backends.fill_in(target.get("expr") or target["query"], "0")
+                    # Grafana's own, such as $__range, are filled in by its server.
+                    self.assertNotRegex(query, r"\$\{?[a-z]", f"{path.name}, {panel['title']}")
 
 
 class ReadBack(unittest.TestCase):

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_sync
+import isolated  # noqa: F401
 from stintd import claude_transcript, cli, service, store, systemd
 from stintd.claude_transcript import Claude, Follower, find, parse, read
 from stintd.events import without_content
@@ -329,6 +330,11 @@ class Systemd(unittest.TestCase):
         self.assertEqual(systemd.unquote(systemd.quote('/c "d"\\e%')), '/c "d"\\e%')
         with self.assertRaises(ValueError):
             systemd.unit_text("/a\nExecStart=/evil", {})
+
+    def test_where_t3_code_is(self):
+        for value, kept in (("/data/t3", True), ("/home/me/.t3", False), ("/home/me/.t3/", False), (" ", False)):
+            environ = {"HOME": "/home/me", "T3CODE_HOME": value}
+            self.assertEqual("T3CODE_HOME" in systemd.unit_text("/bin/stintd", environ), kept, value)
 
     def test_refuses_ephemeral_runner_paths(self):
         for path in (

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from stintd import sender
+from stintd import live, sender
 from stintd.events import DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT
 from stintd.sources import owner_of
@@ -47,8 +47,11 @@ def open_store(directory, now_ns, sources=None):
 class Collector:
     """Saves new events from every agent, reading each session only as it changes."""
 
-    def __init__(self, store, sources, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT):
+    def __init__(self, store, sources, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT,
+                 origins=live.origins):
         self.store = store
+        # Finds what runs each session, given the sources.
+        self.origins = origins
         self.sources = sources
         self.content = content
         self.project_path = project_path
@@ -70,6 +73,7 @@ class Collector:
         `send` is called between groups when there is a lot to save.
         """
         self.store.ensure_roots(self.sources, now_ns)
+        self.looked = False
         new, problems = 0, []
         grouped = {}
         for source in self.sources:
@@ -124,6 +128,10 @@ class Collector:
                 self.store.postpone_file(path, now_ns + RETRY_READ_NS)
         if not read:
             return 0
+        if not self.looked:
+            # Now, because a turn is saved a while after it ends, when its program may be gone.
+            self.looked = True
+            self.store.save_origins(self.origins(self.sources))
         transcripts = [transcript for _, _, transcript, _ in read]
         best, copies = {}, {}
         # Originals first, so an equal fork copy cannot replace the original.
