@@ -237,12 +237,6 @@ Deleting the file returns to the bundled prices within five minutes.
 See the [design](https://github.com/sam-don/stintd/blob/main/docs/design.md), the [event format](https://github.com/sam-don/stintd/blob/main/docs/events.md), the [roadmap](https://github.com/sam-don/stintd/blob/main/docs/roadmap.md), and the
 [decisions](https://github.com/sam-don/stintd/tree/main/docs/decisions) behind them.
 
-## The Blood experiment
-
-stintd is written in Python. One part will also be written in
-[Blood](https://blood-lang.org/), a very new language, and measured against it in
-public. The [rules](https://github.com/sam-don/stintd/blob/main/docs/blood-experiment.md) are written before the results.
-
 ## Licence
 
 [MIT](https://github.com/sam-don/stintd/blob/main/LICENSE). Borrowed code is listed in [THIRD_PARTY.md](https://github.com/sam-don/stintd/blob/main/THIRD_PARTY.md).
