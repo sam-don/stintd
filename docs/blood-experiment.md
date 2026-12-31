@@ -3,8 +3,9 @@
 **Question:** does writing part of stintd in [Blood](https://blood-lang.org/) make
 it meaningfully lighter than Python, once better design is accounted for?
 
-**Status:** not started. The thresholds below are fixed before anything is
-measured. A later change to them must say why.
+**Status:** the start gate [failed](../blood/LOG.md) on 2027-01-01 with Blood 0.0.28, so no slice
+has started. The thresholds below are fixed before anything is measured. A later change to them must
+say why.
 
 ## Why Python comes first
 
