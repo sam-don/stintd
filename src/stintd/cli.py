@@ -21,11 +21,15 @@ from stintd import doctor, live, service, systemd
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import STATES
-from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
+from stintd.registry import is_external, source_ids
+from stintd.source import SourceError
+from stintd.sources import (
+    _realpath, described, exists, folder_problem, inner_folder_hint, open_source, open_sources, resolved_directories, source_for,
+)
 from stintd.store import better
 from stintd.settings import (
-    SIGNALS, SOURCE_IDS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
-    settings_dir, settings_stamp,
+    SIGNALS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
+    check_source, settings_dir, settings_stamp,
 )
 from stintd.sync import state_dir, sync
 
@@ -104,9 +108,16 @@ def load_prices():
     return table, warnings
 
 
-def configured_sources(config=None):
+def configured_sources(config=None, problems=None):
+    """The sources in the settings. Those from other packages that fail are added to `problems`."""
     config = config or load_config()
-    return open_sources(config)
+    return open_sources(config, problems=problems)
+
+
+def tell(problems):
+    """Say which sources from other packages are not used, and why."""
+    for problem in described(problems):
+        print(f"stintd: {printable(problem)}", file=sys.stderr)
 
 
 def show_watch(args):
@@ -126,14 +137,16 @@ def refresh_seconds(text):
 
 
 def show_status(args):
-    sessions, problems = live.read_all(sources=configured_sources())
+    broken = []
+    sessions, problems = live.read_all(sources=configured_sources(problems=broken))
+    tell(broken)
     for problem in problems:
         print(f"stintd: {printable(problem)}", file=sys.stderr)
     if args.json:
         print(json.dumps({"sessions": [s.to_dict() for s in sessions]}, indent=2))
     else:
         print(format_status(sessions, time.time_ns() // 1_000_000))
-    return 1 if problems else 0
+    return 1 if problems or broken else 0
 
 
 def read_transcripts(source, paths, content="full"):
@@ -146,20 +159,33 @@ def read_transcripts(source, paths, content="full"):
             reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
             print(f"stintd: {printable(reason)}", file=sys.stderr)
             all_read = False
-    return [kept for _, kept in source.originals(transcripts)], all_read
+    try:
+        return [kept for _, kept in source.originals(transcripts)], all_read
+    except SourceError as error:
+        print(f"stintd: cannot read {printable(source.name)} sessions: {printable(str(error))}", file=sys.stderr)
+        return [], False
 
 
 def show_events(args):
     load_prices()
-    groups = {}
+    groups, broken = {}, []
     try:
-        sources = configured_sources()
+        sources = configured_sources(problems=broken)
     except (OSError, ValueError):
         sources = None
-    for name in args.files:
-        source, path = source_for(name, sources)
+    tell(broken)
+    named, complete = [(name, *source_for(name, sources)) for name in args.files], True
+    # A source from another package can also fail when it is asked whose file it is.
+    failed = [problem for source in sources or () for problem in getattr(source, "problems", ())]
+    for problem in failed:
+        print(f"stintd: {printable(problem)}", file=sys.stderr)
+    for name, source, path in named:
+        if (broken or failed) and not any(source is opened for opened in sources or ()):
+            # It can be of the source that failed. Another one would find nothing in it, without an error.
+            print(f"stintd: cannot read {printable(name)}: no source that works has this file", file=sys.stderr)
+            complete = False
+            continue
         groups.setdefault(getattr(source, "id", source.agent), (source, []))[1].append(path)
-    complete = True
     mode = "full" if args.content else DEFAULT_CONTENT
     for source, paths in groups.values():
         transcripts, all_read = read_transcripts(source, paths, content=mode)
@@ -195,7 +221,10 @@ def _open_report(args):
     if getattr(args, "limit", 0) is not None and getattr(args, "limit", 0) < 0:
         raise history.ReportError("--limit must be 0 or more", 2)
     config = load_config()
-    report = history.open_history(configured_sources(config))
+    broken = []
+    report = history.open_history(configured_sources(config, broken))
+    tell(broken)
+    report.complete = report.complete and not broken
     for note in report.notes:
         print(f"stintd: {printable(note)}", file=sys.stderr)
     return report, span
@@ -467,8 +496,11 @@ def run_sync(args):
         print("stintd: no address to send to, see `stintd config`", file=sys.stderr)
         return 2
     changed = lambda: settings_stamp(settings.directory) != stamp
+    broken = []
+    sources = open_sources(config, problems=broken)
+    tell(broken)
     new, waiting, problems = sync(
-        open_sources(config), traces, metrics, content=config.content, host=config.host,
+        sources, traces, metrics, content=config.content, host=config.host,
         attributes=config.attributes, project_path=config.project_path,
         stop=changed,
     )
@@ -478,7 +510,7 @@ def run_sync(args):
     if changed():
         print("stintd: settings changed, so some data was not sent. Run `stintd sync` again.", file=sys.stderr)
         return 1
-    return 1 if problems else 0
+    return 1 if problems or broken else 0
 
 
 def run_service(args):
@@ -532,18 +564,28 @@ def directory_argument(text):
 def list_sources(args):
     config = load_config()
     rows = [("SOURCE", "STATE", "DIRECTORY")]
-    payload = []
+    payload, problems = [], []
     try:
         open_sources(config, include_disabled=True)
     except ValueError as error:
         print(f"stintd: {error}", file=sys.stderr)
-    for source_id in SOURCE_IDS:
+    open_sources(config, check_conflicts=False, problems=problems)
+    for source_id in source_ids():
         source = config.sources[source_id]
         state = "on" if source.enabled else "disabled"
+        if is_external(source_id) and not source.enabled:
+            # Where it is would take running its code.
+            rows.append((source_id, state, ""))
+            payload.append({"source": source_id, "enabled": False, "directory": None})
+            continue
         seen_dirs, seen_roots = set(), set()
         for entry, path in resolved_directories(source_id, config):
             real_dir = _realpath(path)
-            real_root = _realpath(TYPES[source_id](path).root)
+            try:
+                real_root = _realpath(open_source(source_id, path).root)
+            except SourceError:
+                # Listed below.
+                continue
             marks = []
             if entry == "default":
                 marks.append("default")
@@ -561,6 +603,9 @@ def list_sources(args):
             rows.append((source_id, state, f"{path}{extra}"))
             payload.append({"source": source_id, "enabled": source.enabled, "directory": str(path),
                             "default": entry == "default", "found": exists(path), "duplicate": duplicate})
+    for source_id, problem in problems:
+        rows.append((source_id, "problem", printable(problem)))
+        payload.append({"source": source_id, "enabled": None, "directory": None, "problem": problem})
     for source_id in config.unknown_sources:
         rows.append((source_id, "unknown", ""))
         payload.append({"source": source_id, "enabled": None, "directory": None})
@@ -577,7 +622,7 @@ def source_command(args):
     settings = Settings()
     if args.verb == "list":
         return list_sources(args)
-    if args.source not in SOURCE_IDS and args.verb not in ("reset", "remove-dir"):
+    if args.source not in source_ids() and args.verb not in ("reset", "remove-dir"):
         raise ValueError(f"unknown source {args.source}")
     if args.verb == "enable":
         settings.set_source_enabled(args.source, True)
@@ -588,9 +633,11 @@ def source_command(args):
         settings.reset_source(args.source)
     elif args.verb in ("add-dir", "remove-dir", "set-dirs"):
         directories = [directory_argument(item) for item in args.directories]
+        # The hint takes the code of the source, which does not run while it is off.
+        off = is_external(args.source) and not check_source(args.source, settings.source_entry(args.source) or {}).enabled
         for directory in directories:
             if directory != "default":
-                hint = inner_folder_hint(args.source, directory)
+                hint = None if off else inner_folder_hint(args.source, directory)
                 if hint:
                     print(f"stintd: {directory} looks like an inner folder; use {hint} instead?", file=sys.stderr)
                 if not exists(directory):
