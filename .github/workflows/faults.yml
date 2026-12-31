@@ -1,0 +1,36 @@
+# Reports planted faults that the tests miss. See tools/plant_faults.py and CONTRIBUTING.md.
+# It only informs: it must never fail a pull request, and it is not a required check.
+name: faults
+on:
+  pull_request:
+    paths: [".github/workflows/faults.yml", "src/stintd/**", "tools/harmless_faults.json", "tools/plant_faults.py"]
+# A newer push replaces the report.
+concurrency:
+  group: faults-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  report:
+    name: planted faults (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The whole history, to find where the branch left its base.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Plant faults
+        # On the step too, so the job is not shown as failed.
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: >-
+          python tools/plant_faults.py --base "$BASE" --max-faults 20 --jobs 2
+          --timeout 120 --budget 600 --summary "$GITHUB_STEP_SUMMARY"

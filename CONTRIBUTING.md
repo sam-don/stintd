@@ -37,6 +37,42 @@ These checks must pass:
 
 The canary is not required, because it runs only on pull requests that change certain paths.
 
+The planted faults report is not required either, and never fails a pull request.
+
+## Planted faults
+
+Passing tests do not show that the tests would notice a mistake. `tools/plant_faults.py`
+changes one line at a time in a copy of the code, such as `<` to `<=`, and lists the changes
+that no test noticed. It never changes your working tree. Run it on a commit or on uncommitted
+work:
+
+```bash
+python3 tools/plant_faults.py --base origin/main              # the lines your branch changed
+python3 tools/plant_faults.py src/stintd/pricing.py           # anywhere in one file
+python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again, by its id
+```
+
+- Every fault runs the whole test suite, stopping at the first failure. By default it tries 10
+  faults, one at a time, for at most 10 minutes. See `--max-faults`, `--jobs`, and `--budget`.
+- The same code and `--seed` always give the same faults. A slow computer may not reach all of
+  them, and the report says how many it did not try.
+- Without file names it covers delivery (`otlp`, `otlp_proto`, `sender`, `store`, `sync`),
+  masking (`mask`), pricing (`pricing`), and the parsers. Add a new parser to `TARGETS` in the
+  script.
+- For each missed fault, add a test that fails with the changed line. If the change makes no
+  difference that matters, add its id to `tools/harmless_faults.json` with a reason:
+
+  ```json
+  {"1a2b3c4d5e": {"file": "src/stintd/pricing.py", "reason": "Only changes a log message."}}
+  ```
+
+  An id stays the same until that line changes, or the name of its function, class, or file.
+  If the function has several identical lines, adding or removing one can change it too.
+
+On a pull request that touches `src/stintd`, GitHub runs this on the changed lines and puts the
+report in the summary of the `faults` workflow. To repeat it, run
+`python3 tools/plant_faults.py --base origin/main --max-faults 20`.
+
 ## Updating bundled prices
 
 Bundled prices come from the makers' own pages. Other datasets only check them.
