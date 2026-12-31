@@ -316,7 +316,8 @@ class Shop(unittest.TestCase):
     def test_a_linked_file_is_not_written_through(self):
         real = self.root / "real.py"
         self.write("real.py", "LIMIT = 5\n")
-        (self.root / "src/stintd").mkdir()
+        # Without this file, Python would prefer an installed stintd, as on GitHub.
+        self.write("src/stintd/__init__.py", "")
         (self.root / "src/stintd/mask.py").symlink_to(real)
         self.write("tests/test_shop.py", """\
 import unittest
