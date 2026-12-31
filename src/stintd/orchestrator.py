@@ -21,6 +21,7 @@ class Origin:
 
     # None when the session was seen to run in neither.
     orchestrator: str | None
+    # 0 when it is not known since when.
     since_ns: int = 0
     # False when this comes from a record of the past, not from a running session.
     running: bool = True
@@ -43,7 +44,7 @@ class Look:
     def __init__(self, proc=PROC, t3_dir=None, herdr_dir=None):
         self.proc = proc
         self.problems = []
-        self.ran = self._try("T3 Code", lambda: t3code.session_ids(t3_dir), set())
+        self.ran = self._try("T3 Code", lambda: t3code.session_ids(t3_dir), None)
         self.server = self._try("T3 Code", lambda: t3code.server(t3_dir, proc), None)
         self.open = self._try("T3 Code", lambda: t3code.sessions(t3_dir, proc, self.server) if self.server else [], [])
         self.parent_of = self._try("processes", lambda: parents(proc), {})
@@ -82,6 +83,8 @@ class Look:
         # The same session can be opened in a terminal after T3 Code ran it.
         if started == herdr.NAME:
             return started
+        if self.ran is None:
+            return None
         if (session.agent, session.session_id) in self.ran:
             return t3code.NAME
         # T3 Code names every session it runs, so one that it does not name is not known.
@@ -121,20 +124,28 @@ class Look:
     def origins(self, sessions):
         """{(agent, session id): Origin} for running sessions and those T3 Code remembers."""
         now_open = {(s.agent, s.session_id) for s in self.open}
-        found = {key: Origin(t3code.NAME, running=key in now_open) for key in self.ran}
+        found = {key: Origin(t3code.NAME, running=key in now_open) for key in self.ran or ()}
         in_terminals = [session for session, _ in self._in_terminals(sessions)]
         for session in [*sessions, *in_terminals]:
             if not _own_process(session):
                 continue
             key, name = (session.agent, session.session_id), self._orchestrator(session)
-            if name == herdr.NAME:
-                # What the session did before this process started may have been elsewhere.
-                since = started_ms(session.pid, self.proc) * MILLISECOND
-                old = found.get(key)
-                # A command that the agent runs can hold the same files open, and starts later.
-                found[key] = Origin(name, min(since, old.since_ns) if old and old.orchestrator == name else since)
-            elif name == "" and key not in found:
+            old = found.get(key)
+            if name == "" and old is None:
                 found[key] = Origin(None)
+            if not name or (name == t3code.NAME and (
+                    # Open in both, or a process that may be in herdr.
+                    (old and old.orchestrator == herdr.NAME) or self._started_by(session.pid) is None)):
+                continue
+            # What the session did before this process started may have been elsewhere.
+            since = started_ms(session.pid, self.proc) * MILLISECOND
+            if not since:
+                # It ended just now.
+                continue
+            if old and old.orchestrator == name and old.since_ns:
+                # A command that the agent runs can hold the same files open, and starts later.
+                since = min(since, old.since_ns)
+            found[key] = Origin(name, since)
         return found
 
 
@@ -165,9 +176,12 @@ def remember(known, found):
         old = joined.get(key)
         if new.orchestrator is None:
             joined.pop(key, None)
-        elif old is None or (new.running and new.orchestrator != old.orchestrator):
-            joined[key] = replace(new, running=True)
-        elif new.orchestrator == old.orchestrator and new.since_ns < old.since_ns:
+        elif old is None:
+            # T3 Code keeps the ids of its sessions, so what they did before this process was there too.
+            joined[key] = replace(new, running=True, since_ns=0 if new.orchestrator == t3code.NAME else new.since_ns)
+        elif new.running and new.orchestrator != old.orchestrator:
+            joined[key] = new
+        elif new.orchestrator == old.orchestrator and 0 < new.since_ns < old.since_ns:
             joined[key] = replace(old, since_ns=new.since_ns)
     return joined
 
@@ -177,6 +191,10 @@ def label(event, origins):
     if event.type == "tool_call" or event.orchestrator:
         return event
     origin = origins.get((event.agent, event.session_id))
-    if origin is None or origin.orchestrator is None or event.end_ns < origin.since_ns:
+    if origin is None or origin.orchestrator is None:
+        return event
+    # Something that still goes on has no end.
+    at = event.start_ns if event.end_ns is None else event.end_ns
+    if origin.since_ns and (at is None or at < origin.since_ns):
         return event
     return replace(event, orchestrator=origin.orchestrator)

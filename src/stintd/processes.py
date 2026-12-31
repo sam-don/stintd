@@ -12,6 +12,8 @@ def _stat(pid, proc):
         text = (proc / str(pid) / "stat").read_text(errors="replace")
     except OSError:
         return None
+    if ")" not in text:
+        return None
     # The command name is in parentheses and may contain spaces, so split after it.
     found = text.rpartition(")")[2].split()
     return found if len(found) > 19 else None

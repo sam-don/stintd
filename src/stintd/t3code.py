@@ -76,10 +76,12 @@ def server(directory=None, proc=PROC):
             owners.add(owner)
             children = record.get("processes")
             pids |= {runs(child) for child in children} if isinstance(children, list) else set()
-    if not owners:
+    # One that ended just now has no start time.
+    began = {pid: start for pid in owners if (start := started_ms(pid, proc))}
+    if not began:
         return None
-    first = min(owners, key=lambda pid: started_ms(pid, proc))
-    return Server(frozenset(pids | owners) - {None}, first, started_ms(first, proc))
+    first = min(began, key=began.get)
+    return Server(frozenset(pids | began.keys()) - {None}, first, began[first])
 
 
 def _rows(db, sql):
@@ -123,7 +125,7 @@ def _milliseconds(value):
 
 
 def _waiting(requests, helpers, began_ms):
-    """{(T3 thread, provider session or None): (kind, since)} for the oldest request of each."""
+    """{(T3 thread, provider session or None): (kind, since)} for the newest request of each."""
     found = {}
     for app, kind, created, session in requests:
         since = _milliseconds(created)
@@ -134,7 +136,7 @@ def _waiting(requests, helpers, began_ms):
         while app in helpers and app not in seen:
             seen.add(app)
             app = helpers[app]
-        found.setdefault((app, session), (kind, since))
+        found[app, session] = kind, since
     return found
 
 
@@ -196,7 +198,8 @@ def sessions(directory=None, proc=PROC, running=None):
         if status not in OPEN or app in gone or thread in hidden:
             continue
         # Several threads can share a provider session, so the thread must match too.
-        asked = waiting.get((app, session)) or (waiting.get((app, None)) if current.get(app) == thread else None)
+        asked = [waiting.get((app, session)), waiting.get((app, None)) if current.get(app) == thread else None]
+        asked = max(filter(None, asked), key=lambda request: request[1] or 0, default=None)
         state, reason, since = _state(status, asked, latest.get(thread), complete, running.started_ms)
         found[agent, native] = Session(agent, native, state, NAME, reason, since, running.pid, as_text(cwd), orchestrator=NAME)
     return [found[key] for key in sorted(found)]

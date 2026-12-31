@@ -16,6 +16,7 @@ from stintd import cli, orchestrator, herdr, history, live, otlp, t3code, watch
 from stintd.claude_transcript import Claude
 from stintd.events import ModelCall, Tokens, Turn
 from stintd.orchestrator import Look, Origin, label, remember
+from stintd.processes import parents, process_start, started_ms
 from stintd.session import Session
 from stintd.store import SCHEMA_VERSION, SECOND, Store, counts
 from stintd.sync import Collector
@@ -249,9 +250,31 @@ class T3Code(Case):
         self.t3_turn("a", "running", at=600)
         self.t3_request("a", "command", at=210, request="old")
         self.assertEqual(self.in_t3(), [("claude", "native-a", "working", None, ms(600))])
-        self.t3_request("a", "user_input", at=610)
-        self.t3_request("a", "command", at=620, request="later")
-        self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", "question", ms(610))])
+        self.t3_request("a", "command", at=610)
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", "permission", ms(610))])
+
+    def test_the_newest_request_counts(self):
+        self.t3_server()
+        self.t3_thread("a")
+        self.t3_turn("a", "running")
+        self.t3_request("a", "command", at=220, request="z")
+        self.t3_request("a", "user_input", at=230, request="y")
+        self.assertEqual(self.in_t3(), [("claude", "native-a", "blocked", "question", ms(230))])
+        # One that does not name its provider session.
+        self.t3_request("a", "command", at=225, about={"type": "message"}, request="x")
+        self.assertEqual(self.in_t3()[0][3:], ("question", ms(230)))
+        self.t3_request("a", "command", at=240, about={"type": "message"}, request="x")
+        self.assertEqual(self.in_t3()[0][3:], ("permission", ms(240)))
+
+    def test_a_server_that_ends_while_it_is_read(self):
+        self.t3_server(50, start=100)
+        self.t3_server(51, start=500)
+        gone = {50}
+        with mock.patch("stintd.t3code.started_ms", lambda pid, proc: 0 if pid in gone else started_ms(pid, proc)):
+            server = t3code.server(self.t3, self.proc)
+            self.assertEqual((server.pid, server.started_ms, server.pids), (51, ms(500), {51}))
+            gone.add(51)
+            self.assertIsNone(t3code.server(self.t3, self.proc))
 
     def test_threads_that_share_a_provider_session(self):
         self.t3_server()
@@ -423,6 +446,33 @@ class Herdr(Case):
             self.process(pid, files=[path], comm=comm)
             self.assertIsNone(herdr.identify(pid, self.proc))
 
+    def test_a_reader_in_a_terminal_is_not_a_session(self):
+        self.process(9, comm="bash")
+        self.terminal(9, 10, "working")
+        for comm in ("less", "tail", "sqlite3", "python3"):
+            for path in ("/home/x/.claude/projects/-work/c1.jsonl", "/home/x/.gemini/antigravity-cli/conversations/a2.db"):
+                with self.subTest(comm=comm, path=path):
+                    link = self.proc / "10" / "fd" / "0"
+                    link.unlink(missing_ok=True)
+                    self.process(10, parent=9, comm=comm, files=[path])
+                    self.assertEqual((self.shown([]), self.look().origins([])), ([], {}))
+
+    def test_a_process_without_a_start_time_changes_nothing(self):
+        self.claude_session(10, "s1")
+        self.terminal(10, 10, "working")
+        sessions = live.claude_state.read_sessions(self.claude, self.proc)
+        look = self.look()
+        self.end(10)
+        self.assertEqual(look.origins(sessions), {})
+
+    def test_a_broken_stat_file(self):
+        self.process(10)
+        self.assertEqual(process_start(10, self.proc), str(100 * TICK))
+        # Long enough to look right when nothing marks the end of the name.
+        (self.proc / "10" / "stat").write_text(" ".join(str(n) for n in range(30)))
+        self.assertIsNone(process_start(10, self.proc))
+        self.assertNotIn(10, parents(self.proc))
+
     def test_an_agent_and_the_program_it_started(self):
         lock = "/home/x/.gemini/antigravity-cli/presence/c1.lock"
         self.process(10, start=100, files=[lock], comm="agy")
@@ -512,6 +562,51 @@ class Together(Case):
         look = self.look()
         self.assertEqual((look.origins(sessions), len(look.problems)), ({}, 1))
 
+    def test_a_t3_session_in_herdr_and_then_in_a_plain_terminal(self):
+        key, inherited = ("claude", "native-a"), {"HC_TERMINAL_SOCKET": "x"}
+        read = lambda: live.claude_state.read_sessions(self.claude, self.proc)
+        since = lambda second: (BOOTED + second) * SECOND
+        self.t3_thread("a", session="stopped")
+        saved = remember({}, self.look().origins([]))
+        self.assertEqual(saved, {key: Origin("t3code")})
+        self.claude_session(60, "native-a", start=200, environ=inherited)
+        saved = remember(saved, self.look().origins(read()))
+        self.assertEqual(saved, {key: Origin("herdr", since(200))})
+        # While it ends, its environment is empty. That does not show that it left herdr.
+        (self.proc / "60" / "environ").write_bytes(b"")
+        self.assertEqual(remember(saved, self.look().origins(read())), saved)
+        self.claude_session(60, "native-a", start=300)
+        look, sessions = self.look(), read()
+        moved = remember(saved, look.origins(sessions))
+        self.assertEqual(moved, {key: Origin("t3code", since(300))})
+        self.end(60)
+        self.assertEqual(remember(saved, look.origins(sessions)), saved, "it ended just now")
+        # What it did in herdr stays apart after it ended.
+        self.assertEqual(remember(moved, self.look().origins([])), moved)
+
+    def test_a_t3_session_open_in_herdr_too(self):
+        self.t3_thread("a")
+        self.claude_session(60, "native-a", start=200, environ={"HC_TERMINAL_SOCKET": "x"})
+        self.claude_session(61, "native-a", start=300)
+        sessions = live.claude_state.read_sessions(self.claude, self.proc)
+        for order in (sessions, sessions[::-1]):
+            self.assertEqual(self.look().origins(order), {("claude", "native-a"): Origin("herdr", (BOOTED + 200) * SECOND)})
+
+    def test_a_locked_t3_database_erases_nothing(self):
+        self.t3_thread("a")
+        self.claude_session(60, "native-a")
+        self.claude_session(61, "native-b", environ={"T3CODE_THREAD_ID": "t-b"})
+        self.claude_session(62, "s1", environ={"HC_TERMINAL_SOCKET": "x"})
+        sessions = live.claude_state.read_sessions(self.claude, self.proc)
+        saved = {("claude", "native-a"): Origin("t3code"), ("claude", "native-b"): Origin("t3code")}
+        with mock.patch("stintd.t3code.session_ids", side_effect=sqlite3.OperationalError("database is locked")):
+            look = self.look()
+        self.assertIsNone(look.ran)
+        herdr_only = {("claude", "s1"): Origin("herdr", (BOOTED + 100) * SECOND)}
+        self.assertEqual(look.origins(sessions), herdr_only)
+        self.assertEqual(remember(saved, look.origins(sessions)), saved | herdr_only)
+        self.assertEqual([s.orchestrator for s in look.add_to(sessions)], [None, None, "herdr"])
+
     def test_a_shared_process_says_nothing_about_one_session(self):
         self.process(10, environ={"HC_TERMINAL_SOCKET": "x"})
         self.terminal(10, 10, "working")
@@ -589,12 +684,17 @@ class Saved(Case):
         self.assertEqual(remember({}, {key: here}), {key: here})
         self.assertEqual(remember({key: here}, {}), {key: here})
         self.assertEqual(remember({key: here}, {key: Origin("herdr", 9)}), {key: here})
-        self.assertEqual(remember({key: here}, {key: Origin("herdr", 3)}), {key: Origin("herdr", 3)})
+        self.assertEqual(remember({key: here}, {key: Origin("herdr", 1)}), {key: Origin("herdr", 1)})
         self.assertEqual(remember({key: here}, {key: there}), {key: there})
         # A record of the past does not replace where it ran since.
         self.assertEqual(remember({key: here}, {key: replace(there, running=False)}), {key: here})
         self.assertEqual(remember({}, {key: replace(there, running=False)}), {key: there})
         self.assertEqual(remember({key: here}, {key: Origin(None)}), {})
+        # Only a known start can move an earlier one. T3 Code alone counts from the beginning.
+        later = Origin("t3code", 9)
+        self.assertEqual(remember({key: here}, {key: later}), {key: later})
+        self.assertEqual(remember({key: later}, {key: there}), {key: later})
+        self.assertEqual(remember({}, {key: later}), {key: there})
 
     def test_only_events_since_then(self):
         origins = {("claude", "s1"): Origin("herdr", 1000 * SECOND)}
@@ -603,7 +703,17 @@ class Saved(Case):
         self.assertEqual(label(turn(orchestrator="t3code"), origins).orchestrator, "t3code")
         self.assertIsNone(label(replace(turn(), session_id="s2"), origins).orchestrator)
 
-    def test_totals_continue_and_a_orchestrator_starts_from_zero(self):
+    def test_an_event_that_has_not_ended(self):
+        key = "claude", "s1"
+        for event in (turn(at=1001), call(at=1001)):
+            event = replace(event, end_ns=None)
+            for since, name in ((0, "herdr"), (1000 * SECOND, "herdr"), (1001 * SECOND, None)):
+                self.assertEqual(label(event, {key: Origin("herdr", since)}).orchestrator, name)
+            event = replace(event, start_ns=None)
+            for since, name in ((0, "herdr"), (1, None)):
+                self.assertEqual(label(event, {key: Origin("herdr", since)}).orchestrator, name)
+
+    def test_totals_continue_and_an_orchestrator_starts_from_zero(self):
         store = self.store()
         store.record([("f", (1, 1), [turn(), call()])], 2000 * SECOND)
         before = store.counters()
@@ -654,7 +764,8 @@ class Saved(Case):
         with history.open_history([], directory=self.temp) as report:
             row, = history.session_rows(report, span)
             self.assertEqual((row["session_id"], row["orchestrator"]), ("s1", None))
-        self.assertEqual(sqlite3.connect(self.temp / "state.db").execute("PRAGMA user_version").fetchone()[0], 3)
+        with closing(sqlite3.connect(self.temp / "state.db")) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         store = self.store()
         store.save_origins({("claude", "s1"): Origin("t3code")})
         store.record([("f", (2, 2), [turn("t2", at=1001)])], 2100 * SECOND)
