@@ -173,12 +173,19 @@ def show_events(args):
         sources = configured_sources(problems=broken)
     except (OSError, ValueError):
         sources = None
-    # The files can be of another agent, so this does not make the answer incomplete.
     tell(broken)
-    for name in args.files:
-        source, path = source_for(name, sources)
+    named, complete = [(name, *source_for(name, sources)) for name in args.files], True
+    # A source from another package can also fail when it is asked whose file it is.
+    failed = [problem for source in sources or () for problem in getattr(source, "problems", ())]
+    for problem in failed:
+        print(f"stintd: {printable(problem)}", file=sys.stderr)
+    for name, source, path in named:
+        if (broken or failed) and not any(source is opened for opened in sources or ()):
+            # It can be of the source that failed. Another one would find nothing in it, without an error.
+            print(f"stintd: cannot read {printable(name)}: no source that works has this file", file=sys.stderr)
+            complete = False
+            continue
         groups.setdefault(getattr(source, "id", source.agent), (source, []))[1].append(path)
-    complete = True
     mode = "full" if args.content else DEFAULT_CONTENT
     for source, paths in groups.values():
         transcripts, all_read = read_transcripts(source, paths, content=mode)

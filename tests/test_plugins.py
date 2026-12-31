@@ -463,7 +463,7 @@ class CannotLoad(PluginCase):
         self.settings.set_url("traces", "http://127.0.0.1:9/v1/traces")
         for command, code in ((("status",), 1), (("status", "--json"), 1), (("usage",), 1), (("sessions",), 1),
                               (("show", "session-cli"), 1), (("show", "real"), 1), (("sync",), 1),
-                              # It is not about the file that was asked for.
+                              # A source that works has this file.
                               (("events", str(self.claude)), 0)):
             with self.subTest(command=command):
                 found, _, err = self.run_cli(*command)
@@ -477,6 +477,32 @@ class CannotLoad(PluginCase):
         self.assertIn("fake: cannot load stintd-fake 1.0", out)
         self.assertEqual(found, 1)
         self.assertIn("fake: cannot load stintd-fake 1.0", watch.poll_snapshot()["problems"][0])
+
+    def test_a_file_that_no_working_source_reads(self):
+        """Another reader would find nothing in it, which looks like a session without events."""
+        self.sessions()
+        mine, claude = str(self.home / ".fake" / "one.log"), str(self.claude)
+        loose = self.temp / "loose.jsonl"
+        loose.write_text(self.claude.read_text())
+        _, good, _ = self.run_cli("events", claude)
+        self.assertTrue(good)
+        # While every source works, a file outside all folders is read as before.
+        self.assertEqual(self.run_cli("events", str(loose))[:2], (0, good.replace('"real"', '"loose"')))
+        outside = ((str(loose),), "")
+        for code, more in (("raise ValueError('SECRET')\n", [outside]),
+                           (FAKE + f"    def __init__(self, directory): {RAISE}\n", [outside]),
+                           # This one is only asked about files in its own folder.
+                           (FAKE + f"    def source_of(self, path): {RAISE}\n", [])):
+            with self.subTest(code=code[-60:]):
+                self.uninstall()
+                self.install(code)
+                for files, shown in (((mine,), ""), ((mine, claude), good), ((claude, mine), good), *more):
+                    found, out, err = self.run_cli("events", *files)
+                    self.assertEqual((found, out), (1, shown))
+                    self.assertIn(f"cannot read {loose if str(loose) in files else mine}: no source that works has this file", err)
+                    self.assertIn("ValueError in" if code.startswith("raise") else "KeyError in", err)
+                    self.assertNotIn("SECRET", err)
+                self.assertEqual(self.run_cli("events", claude)[:2], (0, good))
 
     def test_the_live_view_says_so(self):
         self.install("raise ValueError\n")

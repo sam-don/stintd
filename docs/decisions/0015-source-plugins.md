@@ -28,7 +28,8 @@ one without changing stintd.
   because a copied profile has the same session twice.
 - `doctor` reports packages that cannot be loaded or that fail, and the service logs them. A command
   that reads sessions names a package that cannot be used, and ends with an error if its answer can be
-  incomplete. For an error of a package only its type and line are shown, also while it is loaded,
+  incomplete. `stintd events` then only reads files that belong to a source that works, and does not try
+  another one. For an error of a package only its type and line are shown, also while it is loaded,
   because the message can quote a prompt. The exceptions are a `SourceError`, whose text is meant for
   the user, and the system's own text for an error number.
 - Everything that a package raises is caught, also what is not an `Exception`. Only
