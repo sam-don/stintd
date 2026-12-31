@@ -18,6 +18,8 @@ An implementation is correct when it turns `tests/fixtures/claude` and
   another profile.
 - If a stale unfinished copy is read in an earlier pass, its incomplete numbers
   stay. When both copies are read together, the finished event wins.
+- The [OTLP receiver](receiver.md) can save a call from metrics with only its input or only its
+  output. It is completed if the rest arrives.
 - Cowork and Antigravity's app and ACP server take `client` from the source, not from
   the folder name.
 - `orchestrator` is left `null` by parsers and by `stintd events`, and filled in when the

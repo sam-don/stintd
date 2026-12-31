@@ -405,6 +405,9 @@ class Batch:
         for key, (agent, attributes, start, end, kinds) in groups.items():
             row = _model_call(attributes.get, self.mode)
             (read, asked), (written, answered) = kinds.get("input", (None, 0)), kinds.get("output", (None, 0))
+            if written is None and attributes.get("gen_ai.operation.name") == "embeddings":
+                # There never is an output to wait for.
+                written = 0
             row.update(tokens=[read, 0, 0, 0, written, None], calls=max(asked, answered), unpriced=True, session=None,
                        error="error.type" in attributes)
             self.files.setdefault(("metrics", _hash(agent, end // DAY)), []).append(

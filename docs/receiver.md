@@ -169,8 +169,9 @@ the older names `gen_ai.system` and `gen_ai.usage.cache_creation.input_tokens`.
   `gen_ai.client.inference.operation.input_tokens` and `.output_tokens`. Set
   `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`, because running totals cannot be
   split into requests. They have no session, no turn, and no price, because they do not say
-  what the cache read. Input and output may come in separate requests. If only one of them
-  comes, it counts ten minutes after its period, and the other is not added after that.
+  what the cache read. Input and output may come in separate requests, which count as one. If
+  only one of them comes, it counts once the agent has sent no metrics for ten minutes. If the
+  other comes after that, it is added. Embeddings have no output and do not wait.
 - What the sender leaves out stays unknown. There is no project.
 
 ## Privacy and limits

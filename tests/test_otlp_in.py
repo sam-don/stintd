@@ -482,7 +482,12 @@ class Metrics(SpoolCase):
                 self.assertEqual(len(self.events()), 1)
                 self.send(metrics(histogram("gen_ai.client.token.usage", 1, start=60, end=120, gen_ai__request__model="made-up",
                                             gen_ai__token__type="input")), self.INPUT)
-                self.assertEqual(len(self.events()), 2)
+                # Half of the next period waits until nothing was sent for a while.
+                self.assertEqual(len(self.events()), 1)
+                before = [self.source.stat(path) for path in self.source.find()]
+                self.now += QUIET_NS
+                self.assertNotEqual([self.source.stat(path) for path in self.source.find()], before)
+                self.assertEqual([call.complete for call in self.events()], [True, False])
 
     def test_running_totals_are_refused_with_advice(self):
         batch = self.send(metrics(histogram("gen_ai.client.token.usage", 5, temporality=2, gen_ai__token__type="input")), self.INPUT)
@@ -495,7 +500,14 @@ class Metrics(SpoolCase):
         self.assertEqual((batch.rejected, self.source.find()), (0, []))
         self.send(metrics(other, histogram("gen_ai.client.token.usage", 5, count=0, gen_ai__token__type="input"),
                           histogram("gen_ai.client.token.usage", 7, gen_ai__token__type="output")), self.INPUT)
+        self.now += QUIET_NS
         self.assertEqual([c.tokens for c in self.events()], [Tokens(output=7, reasoning=None)])
+
+    def test_embeddings_do_not_wait_for_an_output(self):
+        self.send(metrics(histogram("gen_ai.client.token.usage", 70, gen_ai__token__type="input",
+                                    gen_ai__operation__name="embeddings")), self.INPUT)
+        call, = self.events()
+        self.assertEqual((call.tokens, call.complete), (Tokens(70, reasoning=None), True))
 
 
 class Content(SpoolCase):

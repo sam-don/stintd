@@ -26,7 +26,13 @@ span, a log event, and metrics, and Gemini CLI even as two log records.
   are the same code, and only the main thread uses the database.
 - The answer is sent after the rows are on the disk. Ids come from the trace and span, or from
   the content of a log record or data point, so a repeated request changes nothing. The input
-  and output of one metric period share an id, and wait up to ten minutes for each other.
+  and output of one metric period share an id, because they can come in separate requests. A
+  period with only one of them is held back until its file has been quiet for ten minutes,
+  counted from when something last arrived and not from the end of the period.
+- **A saved half can be completed later, once.** It is the only saved event that ever changes.
+  Its row in the history gets the missing tokens, and the counters and days get only the
+  difference. A backend gets the difference as a span of its own, because the first span may
+  already be there. So every sum is right, but that period has two spans.
 - One trace is one turn, as in [decision 4](0004-one-trace-per-turn.md). `invoke_agent` spans
   give the turn and never tokens. Of nested spans for one request, the innermost counts.
 - Attributes are read by their GenAI names. Agents that use others have a small table each.

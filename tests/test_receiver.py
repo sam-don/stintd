@@ -13,6 +13,7 @@ import threading
 import time
 import tracemalloc
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -21,7 +22,7 @@ import otlp_payloads as made
 from otlp_payloads import NOON, SECOND, agent, chat, histogram, log, logs, metrics, span, to_json, to_protobuf, traces
 from stintd import cli, doctor, history, init, inputs, receiver, service, settings, store, sync
 from stintd.claude_transcript import Claude
-from stintd.events import Turn
+from stintd.events import ModelCall, Tokens, Turn
 from stintd.otlp_source import KEEP_NS, OtlpSource, spool_dir
 from stintd.settings import Settings
 from stintd.watcher import Watcher
@@ -391,12 +392,29 @@ class ServiceCase(HomeCase):
         self.stop.callback(self.receiver.stop)
         self.addCleanup(self.stop.close)
         self.service = made_service
+        for source in made_service.sources:
+            if source.id == "otlp":
+                source.clock = lambda: self.now
         self.look()
         return made_service
 
     def look(self):
         self.service.look_at = 0
         self.service.work()
+
+    def tokens(self):
+        """What the counters, the days, and the local history each say."""
+        day = store.local_day(self.now)
+        counted = sum(c.value for c in self.service.store.counters() if c.name == "stintd.tokens")
+        days = sum(row["tokens"] for row in store.day_usage(self.directory / sync.STATE, day).values())
+        calls = self.service.store.db.execute("SELECT count(*) FROM model_calls").fetchone()[0]
+        self.assertEqual({counted, days, self.in_history()}, {counted})
+        return calls, counted
+
+    def in_history(self):
+        with history.open_history([Claude(self.home / "home" / ".claude"), OtlpSource(clock=lambda: self.now)], self.now, self.directory) as report:
+            rows = history.usage_rows(report, history.parse_range(), ["agent"])
+        return sum(row["tokens"][kind] for row in rows for kind in ("input", "output"))
 
 
 class Once(ServiceCase):
@@ -423,20 +441,6 @@ class Once(ServiceCase):
         self.in_file(number, at)
         self.exported(number, at, took)
         self.look()
-
-    def tokens(self):
-        """What the counters, the days, and the local history each say."""
-        day = store.local_day(self.now)
-        counted = sum(c.value for c in self.service.store.counters() if c.name == "stintd.tokens")
-        days = sum(row["tokens"] for row in store.day_usage(self.directory / sync.STATE, day).values())
-        calls = self.service.store.db.execute("SELECT count(*) FROM model_calls").fetchone()[0]
-        self.assertEqual({counted, days, self.in_history()}, {counted})
-        return calls, counted
-
-    def in_history(self):
-        with history.open_history([Claude(self.home / "home" / ".claude"), OtlpSource()], self.now, self.directory) as report:
-            rows = history.usage_rows(report, history.parse_range(), ["agent"])
-        return sum(row["tokens"][kind] for row in rows for kind in ("input", "output"))
 
     def test_files_count_by_default(self):
         self.configure()
@@ -487,17 +491,6 @@ class Once(ServiceCase):
         self.now += 700 * SECOND
         self.look()
         self.assertEqual(self.tokens(), (1, 360))
-
-    def test_metrics_with_only_one_half_count_after_a_while(self):
-        self.configure(inputs={"my-agent": "metrics"})
-        self.start()
-        self.now += 62 * SECOND
-        self.post(metrics(histogram("gen_ai.client.token.usage", 300, start=1, end=61, gen_ai__token__type="input")), "/v1/metrics")
-        self.look()
-        self.assertEqual(self.tokens(), (0, 0))
-        self.now += 600 * SECOND
-        self.look()
-        self.assertEqual(self.tokens(), (1, 300))
 
     def test_a_request_during_the_change_is_never_counted_twice(self):
         self.configure()
@@ -611,6 +604,122 @@ class Whole(ServiceCase):
         self.assertNotIn("otlp", [s.id for s in self.service.sources])
         self.assertNotIn("otlp receiver", self.cli("doctor")[1])
         self.assertNotIn("otlp", self.cli("config")[1])
+
+
+class Halves(ServiceCase):
+    """Input and output of one period, sent apart."""
+
+    ASKED, ANSWERED = (histogram("gen_ai.client.token.usage", total, count=calls, start=1, end=61, gen_ai__token__type=kind)
+                       for kind, total, calls in (("input", 111, 2), ("output", 60, 3)))
+
+    def setUp(self):
+        super().setUp()
+        self.configure(inputs={"my-agent": "metrics"})
+        self.start()
+
+    def send(self, *items, wait=0):
+        self.now += wait * SECOND
+        self.assertEqual(self.post(metrics(*items), "/v1/metrics")[0], 200)
+        for path in OtlpSource().find():
+            os.utime(path, ns=(self.now, self.now))
+
+    def later(self, seconds):
+        self.now += seconds * SECOND
+        self.look()
+
+    def saved(self):
+        return [tuple(row) for row in self.service.store.db.execute("SELECT input, output, calls FROM model_calls")]
+
+    def exported(self):
+        """The spans for a backend, as {id: (input, output, calls)}."""
+        found = {}
+        for body, in self.service.store.db.execute("SELECT body FROM outbox"):
+            for item in json.loads(body)["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+                self.assertNotIn(item["spanId"], found)
+                values = {a["key"]: a["value"].get("intValue") for a in item["attributes"]}
+                found[item["spanId"]] = tuple(int(values[name]) for name in (
+                    "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "stintd.model_calls"))
+        return found
+
+    def check_complete(self, spans):
+        self.assertEqual(self.saved(), [(111, 60, 3)])
+        self.assertEqual(self.tokens(), (1, 171))
+        self.assertEqual(sorted(self.exported().values()), spans)
+        # Nothing that comes again changes it, nor does time or a new start.
+        for items in ((self.ASKED,), (self.ANSWERED,), (self.ANSWERED, self.ASKED)):
+            self.send(*items, wait=5)
+            self.look()
+            self.later(700)
+        self.stop.close()
+        self.start()
+        self.service.store.db.execute("DELETE FROM files")
+        self.look()
+        self.assertEqual((self.saved(), self.tokens()), ([(111, 60, 3)], (1, 171)))
+        self.assertEqual(sorted(self.exported().values()), spans)
+
+    def test_a_period_exported_long_after_it_ended(self):
+        for first, second in ((self.ASKED, self.ANSWERED), (self.ANSWERED, self.ASKED)):
+            with self.subTest(first=first is self.ASKED and "input" or "output"):
+                self.setUp()
+                self.send(first, wait=3600)
+                self.look()
+                self.assertEqual((self.saved(), self.in_history()), ([], 0))
+                self.send(second, wait=30)
+                self.look()
+                self.check_complete([(111, 60, 3)])
+
+    def test_a_half_that_was_saved_gets_the_rest(self):
+        # The same half again, and time, do not complete it.
+        for _ in range(2):
+            self.send(self.ASKED, wait=3600)
+            self.look()
+            self.later(601)
+            self.assertEqual((self.saved(), self.tokens()), ([(111, 0, 2)], (1, 111)))
+        # The backend already has the first half.
+        self.service.store.counters_sent(self.service.store.counters(), self.now)
+        self.send(self.ANSWERED, wait=30)
+        self.look()
+        self.check_complete([(0, 60, 1), (111, 0, 2)])
+
+    def test_a_new_start_completes_a_saved_half(self):
+        self.send(self.ASKED, wait=3600)
+        self.later(601)
+        self.send(self.ANSWERED, wait=30)
+        self.stop.close()
+        # Reports are right before the service is back, and do not have the half as well.
+        self.assertEqual(self.in_history(), 171)
+        self.start()
+        self.check_complete([(0, 60, 1), (111, 0, 2)])
+
+    def test_a_new_start_while_a_half_waits(self):
+        self.send(self.ASKED, wait=3600)
+        self.look()
+        self.stop.close()
+        self.start()
+        self.assertEqual(self.saved(), [])
+        self.send(self.ANSWERED, wait=30)
+        self.look()
+        self.check_complete([(111, 60, 3)])
+
+    def test_nothing_else_that_was_saved_changes(self):
+        opened = self.service.store
+        for number, (name, complete) in enumerate((("msg_1", False), ("otlp:1", True))):
+            first = ModelCall("my-agent", "s", None, name, "made-up", NOON, NOON + SECOND, complete, False, None, Tokens(5), 1)
+            self.now += 700 * SECOND
+            opened.record([(self.home / "a", (1, number), [first])], self.now)
+            before = opened.counters(), [tuple(row) for row in opened.db.execute("SELECT * FROM model_calls")], self.exported()
+            opened.record([(self.home / "a", (2, number), [replace(first, complete=True, tokens=Tokens(5, output=9), calls=2)])], self.now)
+            self.assertEqual((opened.counters(), [tuple(row) for row in opened.db.execute("SELECT * FROM model_calls")],
+                              self.exported()), before)
+
+    def test_a_database_from_before_halves(self):
+        self.service.store.db.execute("DROP TABLE halves")
+        self.assertEqual(self.in_history(), 0)
+        self.stop.close()
+        self.start()
+        self.send(self.ASKED, wait=3600)
+        self.later(601)
+        self.assertEqual(self.tokens(), (1, 111))
 
 
 class Periods(unittest.TestCase):

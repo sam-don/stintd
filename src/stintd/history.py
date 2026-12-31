@@ -235,8 +235,12 @@ def _saved_files(db):
 
 
 def _insert_events(db, events):
+    halves = {tuple(row) for row in db.execute("SELECT agent, id FROM main.halves")} if "halves" in _tables(db) else set()
     for event in events:
         event = clean_event(event)
+        if event.type == "model_call" and event.complete and (event.agent, event.id) in halves:
+            # The rest of it arrived, and the service has not saved that yet.
+            db.execute("INSERT OR IGNORE INTO completed VALUES (?, ?)", (event.agent, event.id))
         project = clean_project(getattr(event, "project", None))
         if event.type == "turn":
             db.execute(
@@ -293,6 +297,8 @@ def _prepare_views(db, from_disk):
             PRIMARY KEY (agent, id)
         )
     """)
+    # Calls that replace the half of them that was saved.
+    db.execute("CREATE TEMP TABLE completed (agent TEXT, id TEXT, PRIMARY KEY (agent, id))")
     if from_disk:
         # The database is not upgraded here, and version 3 has no orchestrator.
         old = db.execute("PRAGMA user_version").fetchone()[0] < 4
@@ -309,10 +315,12 @@ def _prepare_views(db, from_disk):
         """)
         db.execute(f"""
             CREATE TEMP VIEW model_calls AS
-            SELECT {orchestrator(CALL_COLUMNS)} FROM main.model_calls
+            SELECT {orchestrator(CALL_COLUMNS)} FROM main.model_calls t
+            WHERE NOT EXISTS (SELECT 1 FROM completed c WHERE c.agent = t.agent AND c.id = t.id)
             UNION ALL
             SELECT * FROM extra_calls e
             WHERE NOT EXISTS (SELECT 1 FROM main.model_calls t WHERE t.agent = e.agent AND t.id = e.id)
+            OR EXISTS (SELECT 1 FROM completed c WHERE c.agent = e.agent AND c.id = e.id)
         """)
         db.execute("""
             CREATE TEMP VIEW tool_calls AS

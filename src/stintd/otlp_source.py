@@ -24,7 +24,8 @@ from stintd.transcript import Tail, Transcript, as_dict
 FOLDER = "otlp"
 SUFFIX = ".jsonl"
 SECOND = 1_000_000_000
-# A trace without its first span is taken as it is after this long without news.
+# A trace without its first span, and metrics with only input or only output, are taken as they are after
+# this long without news.
 QUIET_NS = 600 * SECOND
 KEEP_NS = 86_400 * SECOND
 # For what has no session. otlp.py knows this name.
@@ -186,7 +187,7 @@ def _model_call(row, session, turn_id):
     if row.get("tokens"):
         tokens = Tokens(*(number or 0 for number in row["tokens"][:5]), row["tokens"][5])
         cost = _cost(row, tokens)
-        # The other half may still come. If it does not, there were no tokens of that kind.
+        # The other half may still come, and is then added to what was saved.
         complete = all(row["tokens"][place] is not None for place in HALVES)
     return ModelCall(
         agent=row["agent"], session_id=session, turn_id=turn_id, id=row["id"], model=row.get("model"),
@@ -248,6 +249,9 @@ class Follower:
             self._trace(out, quiet)
         else:
             for row in self.rows.values():
+                if self.signal == "metrics" and not quiet and None in (row["tokens"][place] for place in HALVES):
+                    # However long ago its period was, the other half may be on its way.
+                    continue
                 self._add(out, row, row.get("session") or UNKNOWN_SESSION, row.get("turn"))
         for events in (out.turns, out.model_calls, out.tool_calls):
             events[:] = [filter_content(event, self.content) for event in events]
@@ -336,10 +340,14 @@ class Follower:
         self._hint(out, "turn", turn_id, first)
 
     def forget(self, events):
-        """Saved log records and metrics are not needed again. The spans of a trace depend on each other."""
+        """Saved log records and metrics are not needed again, unless another half may be added to them.
+
+        The spans of a trace depend on each other.
+        """
         if self.signal != "traces":
             for event in events:
-                self.rows.pop(event.id, None)
+                if event.type != "model_call" or event.complete:
+                    self.rows.pop(event.id, None)
 
 
 class OtlpSource:
@@ -371,8 +379,8 @@ class OtlpSource:
 
     def stat(self, path):
         info = path.stat()
-        # Changes once more when the trace went quiet, so that it is read again.
-        return info.st_size, info.st_mtime_ns + (path.parent.name == "traces" and _is_quiet(path, self.clock()))
+        # Changes once more when the file went quiet, so that it is read again. Log records never wait.
+        return info.st_size, info.st_mtime_ns + (path.parent.name != "logs" and _is_quiet(path, self.clock()))
 
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, content, self.clock)
