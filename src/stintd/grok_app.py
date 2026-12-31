@@ -15,6 +15,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT, ModelCall, ToolCall, Turn, clean_project
+from stintd.processes import PROC
+from stintd.source import Source, config_home
 from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 
 AGENT, CLIENT = "grok", "app"
@@ -280,14 +282,18 @@ class Follower:
             session.turns = left
 
 
-class GrokApp:
+class GrokApp(Source):
     agent = AGENT
     id = "grok-app"
     name = "grok app"
+    inner = ("User",)
+
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return config_home(environ) / "Cursor"
 
     def __init__(self, home=None):
-        config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        self.directory = Path(home or Path(config) / "Cursor")
+        super().__init__(home)
         self.root = self.directory / "User" / "globalStorage"
 
     def watches(self, parts):
@@ -314,8 +320,10 @@ class GrokApp:
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, content=content)
 
-    def read(self, path, content="full"):
-        return Follower(path, content=content).update()
+    def live(self, proc=PROC):
+        from stintd import live
 
-    def originals(self, transcripts):
-        return [(t, t) for t in transcripts]
+        return live.grok_build(self.directory, proc)
+
+    def live_folders(self):
+        return [self.root]

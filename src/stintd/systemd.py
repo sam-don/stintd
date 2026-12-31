@@ -7,6 +7,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from stintd.settings import Settings
+from stintd.sources import variables
+
 NAME = "stintd.service"
 UNIT = """\
 [Unit]
@@ -27,9 +30,9 @@ WantedBy=default.target
 PASSED_ON = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "T3CODE_HOME")
 
 
-def passed_on(environ=os.environ):
-    """The variables of PASSED_ON that change something."""
-    found = {name: environ[name] for name in PASSED_ON if environ.get(name)}
+def passed_on(environ=os.environ, more=()):
+    """The variables of PASSED_ON, and `more` that sources use, that change something."""
+    found = {name: environ[name] for name in (*PASSED_ON, *more) if environ.get(name)}
     # T3 Code sets this for all it starts, even when it is the usual folder.
     usual = Path(environ.get("HOME") or Path.home()) / ".t3"
     if "T3CODE_HOME" in found and Path(found["T3CODE_HOME"].strip() or usual) == usual:
@@ -65,9 +68,9 @@ def unquote(text):
     return "".join(found)
 
 
-def unit_text(program, environ=os.environ):
+def unit_text(program, environ=os.environ, more=()):
     environment = "".join(
-        f"Environment={quote(f'{name}={value}')}\n" for name, value in passed_on(environ).items()
+        f"Environment={quote(f'{name}={value}')}\n" for name, value in passed_on(environ, more).items()
     )
     # In a command, unlike elsewhere, $ also has a meaning.
     return UNIT.format(command=quote(str(program)).replace("$", "$$") + " run", environment=environment)
@@ -113,11 +116,20 @@ def resolve_program(argv0=None, which=shutil.which):
     return program
 
 
+def _source_variables():
+    """The variables that the sources in the saved settings use."""
+    try:
+        return tuple(variables(Settings().load()))
+    except (OSError, ValueError):
+        # The service says what is wrong with them.
+        return ()
+
+
 def install():
     program = resolve_program()
     path = unit_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(unit_text(program), encoding="utf-8")
+    path.write_text(unit_text(program, more=_source_variables()), encoding="utf-8")
     _systemctl("daemon-reload")
     _systemctl("enable", NAME)
     # Also picks up a new version when it is already running.

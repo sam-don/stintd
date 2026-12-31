@@ -13,6 +13,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   example with the same shape.
 - A test module that uses stintd starts with `import isolated`, which points every folder
   at an empty one, so no test reads your own sessions or history.
+- To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
 - To change a parser, change `tests/make_fixtures.py` too, run it, and check how
   `expected.jsonl` changed.
 - The daemon uses only Python's standard library.

@@ -16,6 +16,7 @@ from urllib.parse import quote
 from stintd import live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import label, remember
+from stintd.source import SourceError
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
 from stintd.sync import STATE, state_dir
 
@@ -183,7 +184,12 @@ def _collect_transcripts(sources, now_ns, wanted=None):
                         hints[key] = hint
                     else:
                         hints.pop(key, None)
-        kept = [item for _, item in group[0].originals(transcripts)]
+        try:
+            kept = [item for _, item in group[0].originals(transcripts)]
+        except SourceError as error:
+            problems.append(f"cannot read {group[0].name} sessions: {error}")
+            complete = False
+            continue
         seen = set()
         for transcript in kept:
             for event in transcript.events():

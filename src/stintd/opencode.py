@@ -13,6 +13,8 @@ from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd, resolve
+from stintd.processes import PROC
+from stintd.source import Source, home_dir
 from stintd.transcript import Subagent, Transcript, as_count, as_dict, as_json_text, as_text, clip, read_only
 
 AGENT = "opencode"
@@ -369,15 +371,16 @@ class Follower:
             session.turns = []
 
 
-class OpenCode:
+class OpenCode(Source):
     agent = AGENT
     id = "opencode"
     name = "opencode"
+    inner = (NAME,)
 
-    def __init__(self, home=None):
-        data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
-        self.directory = Path(home or Path(data) / "opencode")
-        self.root = self.directory
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        data = Path(environ.get("XDG_DATA_HOME") or home_dir(environ) / ".local" / "share")
+        return data / "opencode"
 
     def watches(self, parts):
         return not parts
@@ -403,8 +406,10 @@ class OpenCode:
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, content=content)
 
-    def read(self, path, content="full"):
-        return Follower(path, content=content).update()
+    def live(self, proc=PROC):
+        from stintd import live
 
-    def originals(self, transcripts):
-        return [(t, t) for t in transcripts]
+        return live.opencode(self.directory, proc)
+
+    def live_folders(self):
+        return [self.root]

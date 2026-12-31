@@ -21,10 +21,14 @@ from stintd import doctor, live, service, systemd
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import STATES
-from stintd.sources import TYPES, _realpath, exists, folder_problem, inner_folder_hint, open_sources, resolved_directories, source_for
+from stintd.registry import is_external, source_ids
+from stintd.source import SourceError
+from stintd.sources import (
+    _realpath, exists, folder_problem, inner_folder_hint, open_source, open_sources, resolved_directories, source_for,
+)
 from stintd.store import better
 from stintd.settings import (
-    SIGNALS, SOURCE_IDS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
+    SIGNALS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
     settings_dir, settings_stamp,
 )
 from stintd.sync import state_dir, sync
@@ -146,7 +150,11 @@ def read_transcripts(source, paths, content="full"):
             reason = f"cannot read {path}: {error.strerror}" if isinstance(error, OSError) else str(error)
             print(f"stintd: {printable(reason)}", file=sys.stderr)
             all_read = False
-    return [kept for _, kept in source.originals(transcripts)], all_read
+    try:
+        return [kept for _, kept in source.originals(transcripts)], all_read
+    except SourceError as error:
+        print(f"stintd: cannot read {printable(source.name)} sessions: {printable(str(error))}", file=sys.stderr)
+        return [], False
 
 
 def show_events(args):
@@ -532,18 +540,28 @@ def directory_argument(text):
 def list_sources(args):
     config = load_config()
     rows = [("SOURCE", "STATE", "DIRECTORY")]
-    payload = []
+    payload, problems = [], []
     try:
         open_sources(config, include_disabled=True)
     except ValueError as error:
         print(f"stintd: {error}", file=sys.stderr)
-    for source_id in SOURCE_IDS:
+    open_sources(config, check_conflicts=False, problems=problems)
+    for source_id in source_ids():
         source = config.sources[source_id]
         state = "on" if source.enabled else "disabled"
+        if is_external(source_id) and not source.enabled:
+            # Where it is would take running its code.
+            rows.append((source_id, state, ""))
+            payload.append({"source": source_id, "enabled": False, "directory": None})
+            continue
         seen_dirs, seen_roots = set(), set()
         for entry, path in resolved_directories(source_id, config):
             real_dir = _realpath(path)
-            real_root = _realpath(TYPES[source_id](path).root)
+            try:
+                real_root = _realpath(open_source(source_id, path).root)
+            except SourceError:
+                # Listed below.
+                continue
             marks = []
             if entry == "default":
                 marks.append("default")
@@ -561,6 +579,9 @@ def list_sources(args):
             rows.append((source_id, state, f"{path}{extra}"))
             payload.append({"source": source_id, "enabled": source.enabled, "directory": str(path),
                             "default": entry == "default", "found": exists(path), "duplicate": duplicate})
+    for source_id, problem in problems:
+        rows.append((source_id, "problem", printable(problem)))
+        payload.append({"source": source_id, "enabled": None, "directory": None, "problem": problem})
     for source_id in config.unknown_sources:
         rows.append((source_id, "unknown", ""))
         payload.append({"source": source_id, "enabled": None, "directory": None})
@@ -577,7 +598,7 @@ def source_command(args):
     settings = Settings()
     if args.verb == "list":
         return list_sources(args)
-    if args.source not in SOURCE_IDS and args.verb not in ("reset", "remove-dir"):
+    if args.source not in source_ids() and args.verb not in ("reset", "remove-dir"):
         raise ValueError(f"unknown source {args.source}")
     if args.verb == "enable":
         settings.set_source_enabled(args.source, True)

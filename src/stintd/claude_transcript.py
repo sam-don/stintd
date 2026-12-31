@@ -13,6 +13,8 @@ from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
+from stintd.processes import PROC
+from stintd.source import Source, config_home, home_dir
 from stintd.transcript import Subagent, Tail, Transcript, clip, compact_json, parse_time
 from stintd.transcript import as_count as _count, as_dict as _dict, as_text as _text
 
@@ -540,29 +542,29 @@ def remove_copies(transcripts):
     return kept
 
 
-class Claude:
+class Claude(Source):
     agent = AGENT
     id = "claude"
     name = "claude"
     client = None
+    environment = ("CLAUDE_CONFIG_DIR",)
+    inner = ("projects", "sessions")
+    own_process = True
+
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return Path(environ.get("CLAUDE_CONFIG_DIR") or home_dir(environ) / ".claude")
 
     def __init__(self, config=None):
-        self.config = Path(config or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        self.directory = self.config
+        super().__init__(config)
+        self.config = self.directory
         self.root = self.config / "projects"
-
-    def watches(self, parts):
-        return True
 
     def source_of(self, path):
         return path if path.suffix == ".jsonl" and path.is_relative_to(self.root) else None
 
     def find(self):
         return find(self.config)
-
-    def stat(self, path):
-        stat = path.stat()
-        return stat.st_size, stat.st_mtime_ns
 
     def follow(self, path, content=DEFAULT_CONTENT):
         return Follower(path, content=content, client=self.client)
@@ -571,6 +573,14 @@ class Claude:
         return read(path, content=content, client=self.client)
 
     originals = staticmethod(remove_copies)
+
+    def live(self, proc=PROC):
+        from stintd import live
+
+        return live.claude(self.directory, proc)
+
+    def live_folders(self):
+        return [self.directory / "sessions"]
 
 
 class Cowork(Claude):
@@ -582,12 +592,17 @@ class Cowork(Claude):
     id = "claude-cowork"
     name = "claude cowork"
     client = "cowork"
+    environment = ()
+    inner = ()
+    own_process = False
+
+    @classmethod
+    def default_directory(cls, environ=os.environ):
+        return config_home(environ) / "Claude" / COWORK
 
     def __init__(self, root=None):
-        config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        self.directory = Path(root or Path(config) / "Claude" / COWORK)
+        super().__init__(root)
         self.root = self.directory
-        self.config = self.directory
 
     def watches(self, parts):
         # account / organisation / session / .claude / projects / ...
@@ -600,3 +615,10 @@ class Cowork(Claude):
 
     def find(self):
         return [path for config in sorted(self.root.glob("*/*/*/.claude")) for path in find(config)]
+
+    def live(self, proc=PROC):
+        # Nothing in these folders says which sessions are open.
+        return []
+
+    def live_folders(self):
+        return []

@@ -11,6 +11,7 @@ from pathlib import Path
 from stintd import live, sender
 from stintd.events import DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT
+from stintd.source import SourceError
 from stintd.sources import owner_of
 from stintd.store import SECOND, Store, better, ready_at
 
@@ -156,8 +157,16 @@ class Collector:
                     else:
                         hints.pop(key, None)
         by_transcript = {id(transcript): (path, stat) for path, stat, transcript, _ in read}
+        try:
+            pairs = source.originals(transcripts)
+        except SourceError as error:
+            problems.append(f"cannot read {source.name} sessions: {error}")
+            for path, _, _, _ in read:
+                # Or one that is due would be tried again at once, for ever.
+                self.store.postpone_file(path, now_ns + RETRY_READ_NS)
+            return 0
         files = []
-        for original, kept in source.originals(transcripts):
+        for original, kept in pairs:
             events = []
             for event in kept.events():
                 chosen = best.get((event.agent, event.type, event.id), event)

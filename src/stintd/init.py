@@ -19,9 +19,10 @@ from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
 from stintd.settings import (
-    COMPRESSIONS, CREDENTIALS, ENCODINGS, SETTINGS, SIGNALS, SOURCE_IDS, Settings, _load, _save, basic,
+    COMPRESSIONS, CREDENTIALS, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
     check_ca_file, check_header_name, check_signal, server,
 )
+from stintd.registry import source_ids
 from stintd.sources import folder_problem, open_sources, resolved_directories
 from stintd.sync import state_dir
 
@@ -235,7 +236,7 @@ class Wizard:
                 if problem:
                     continue
                 return
-            if name not in SOURCE_IDS:
+            if name not in source_ids():
                 say(f"  there is no source called {name}")
                 continue
             self.draft.set_source_enabled(name, not self.draft.load().sources[name].enabled)
@@ -250,11 +251,16 @@ class Wizard:
 
     def list_sources(self):
         config = self.draft.load()
-        width = max(map(len, (*SOURCE_IDS, *config.unknown_sources)))
-        for source_id in SOURCE_IDS:
+        width = max(map(len, (*source_ids(), *config.unknown_sources)))
+        for source_id in source_ids():
             state = "on" if config.sources[source_id].enabled else "disabled"
-            for _, path in resolved_directories(source_id, config):
+            problems = []
+            found = resolved_directories(source_id, config, problems=problems)
+            for _, path in found:
                 say(f"  {source_id:<{width}}  {state:<8}  {path} ({folder_problem(path) or 'found'})")
+            if not found:
+                # Only a source from another package can be without its usual folder.
+                say(f"  {source_id:<{width}}  {state:<8}  {'; '.join(reason for _, reason in problems)}".rstrip())
         for source_id in config.unknown_sources:
             say(f"  {source_id:<{width}}  unknown")
 
@@ -554,7 +560,7 @@ class Wizard:
             say(f"  {signal:<12}  {address(backend.url)} ({', '.join(extra)})")
         say(f"  {'content':<12}  {config.content}")
         say(f"  {'project-path':<12}  {config.project_path}")
-        off = [source_id for source_id in SOURCE_IDS if not config.sources[source_id].enabled]
+        off = [source_id for source_id in source_ids() if not config.sources[source_id].enabled]
         if off:
             say(f"  {'disabled':<12}  {', '.join(off)}")
         for signal in SIGNALS:

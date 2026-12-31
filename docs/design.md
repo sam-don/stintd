@@ -27,6 +27,9 @@ With no backend configured, the live view still works.
 
 - Each agent has one source that finds its data and reads from a saved position.
   One failing source does not stop the others.
+- Built-in sources and those from [other packages](adding-an-agent.md) follow the same contract, and
+  `registry.py` lists both ([decision 15](decisions/0015-source-plugins.md)). What a package raises
+  or returns is checked, so it can only break its own sessions. `doctor` says what is wrong.
 - Each source has an ordered list of directories. `default` means the built-in
   folder, which environment variables can move. Including `default` adds to that
   folder; leaving it out replaces it.
