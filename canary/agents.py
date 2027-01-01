@@ -23,6 +23,8 @@ import fake_model  # noqa: E402
 
 SOURCE = Path(__file__).parents[1] / "src"
 PROMPT = "Run the canary command, then say how it went."
+# Where Gemini CLI writes its telemetry, in its home folder.
+TELEMETRY = "telemetry.log"
 TIMEOUT_SECONDS = 60
 
 
@@ -91,10 +93,27 @@ enabled = false
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
 
 
+def gemini_problems(events, home):
+    """Whether Gemini CLI still marks the calls that are in its files as such, in the log records of its telemetry.
+
+    stintd adds other calls from there, so these would count twice. See docs/decisions/0020-gemini-cli-from-its-files.md.
+    """
+    text, decoder, place, found = (home / TELEMETRY).read_text(encoding="utf-8"), json.JSONDecoder(), 0, []
+    while place < len(text.rstrip()):
+        record, place = decoder.raw_decode(text, place + len(text[place:]) - len(text[place:].lstrip()))
+        about = record.get("attributes") or {}
+        if about.get("event.name") == "gemini_cli.api_response":
+            found.append((about.get("role"), about.get("session.id")))
+    expected = [("main", e["session_id"]) for e in events if e["type"] == "model_call"]
+    return [] if found == expected else [f"expected the telemetry to have the calls {expected}, found {found}"]
+
+
 def gemini(home, url):
     import hooks
     # Its files do not say what it does, so the hooks in the docs do.
-    write(home / ".gemini/settings.json", {**hooks.AGENTS["gemini-cli"].settings, **hooks.snippets()["gemini-cli"]})
+    write(home / ".gemini/settings.json", {
+        **hooks.AGENTS["gemini-cli"].settings, **hooks.snippets()["gemini-cli"],
+        "telemetry": {"enabled": True, "target": "local", "outfile": str(home / TELEMETRY), "logPrompts": False}})
     command = home / "bin" / "stintd"
     write(command, f'#!/bin/sh\nPYTHONPATH="{SOURCE}" exec "{sys.executable}" -m stintd "$@"\n')
     command.chmod(0o755)
@@ -107,6 +126,8 @@ def gemini(home, url):
 AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
           "antigravity": ("agy", antigravity), "codex": ("codex", codex),
           "gemini-cli": ("gemini", gemini)}
+# What to check of one agent only.
+MORE = {"gemini-cli": gemini_problems}
 
 
 def clean_environment(home, more=()):
@@ -220,7 +241,10 @@ def check(agent, home):
     problems = [f"doctor says: {c['message']}" for c in report if c["status"] != "ok"]
     events = read_events(agent, home)
     details += "\n--- events\n" + "\n".join(map(json.dumps, events))
-    return version, problems + problems_with(events, statuses) + project_problems(events, work), details
+    problems += problems_with(events, statuses) + project_problems(events, work)
+    if agent in MORE:
+        problems += MORE[agent](events, home)
+    return version, problems, details
 
 
 def project_problems(events, work):

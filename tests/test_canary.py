@@ -22,6 +22,7 @@ from stintd import t3code
 
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "canary"))
+import agents  # noqa: E402
 import backends  # noqa: E402
 import fake_model  # noqa: E402
 import hooks  # noqa: E402
@@ -276,6 +277,25 @@ class Hooks(unittest.TestCase):
             calls[0].update(ended=15)
             calls[1].update(live=calls[0]["live"])
         self.assertIn("the live state is", self.run_with(*hooks.ALLOWED, change=hidden)[0])
+
+
+class GeminiTelemetry(unittest.TestCase):
+    """The canary notices when a call that is in the files could count again from the telemetry."""
+
+    def problems(self, *records):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / agents.TELEMETRY).write_text("\n".join(json.dumps(r, indent=2) for r in records) + "\n", encoding="utf-8")
+            return agents.gemini_problems([{"type": "turn"}, *[{"type": "model_call", "session_id": "s1"}] * 2], Path(folder))
+
+    def test_each_call_of_the_file_is_a_main_one(self):
+        def response(role, session="s1"):
+            return {"attributes": {"event.name": "gemini_cli.api_response", "role": role, "session.id": session}}
+
+        other = {"resource": {}}
+        self.assertEqual(self.problems(other, response("main"), {"attributes": {"event.name": "x"}}, response("main"), other), [])
+        for changed in ((response("main"),), (response("main"), response("utility_tool")), (response("main"), response(None)),
+                        (response("main"), response("main", "s2")), ()):
+            self.assertEqual(len(self.problems(*changed)), 1)
 
 
 class FakeModel(unittest.TestCase):
