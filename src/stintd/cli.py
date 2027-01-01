@@ -18,7 +18,7 @@ from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
 from stintd import doctor, history, live, service, systemd
 from stintd import doctor, live, service, systemd
-from stintd.inputs import DEFAULTS, INPUTS, check_files, current_input, file_agents, readers
+from stintd.inputs import DEFAULTS, INPUTS, check_files, current_input, file_agents, had_files, load as load_periods, readers
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import STATES
@@ -32,7 +32,8 @@ from stintd.settings import (
     SIGNALS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
     check_source, settings_dir, settings_stamp,
 )
-from stintd.sync import state_dir, sync
+from stintd.sync import STATE, state_dir, sync
+from stintd.transcript import read_only
 
 
 _HEADER_PARSE_ERROR = (
@@ -681,6 +682,19 @@ def resource_command(args):
     return 0
 
 
+def saved_periods():
+    """Since when each agent is counted from which input, as the service saved it."""
+    path = state_dir() / STATE
+    if not path.exists():
+        return {}
+    try:
+        with read_only(path) as db:
+            return load_periods(db)
+    except (sqlite3.Error, ValueError) as error:
+        print(f"stintd: cannot read the saved state: {error}", file=sys.stderr)
+        return {}
+
+
 def input_command(args):
     settings = Settings()
     # Also of other packages, unless they are turned off.
@@ -695,6 +709,8 @@ def input_command(args):
     if args.verb == "unset":
         settings.set_input(args.agent, None)
         return 0
+    # The service goes on counting an agent from its files when the package is turned off or removed.
+    readable |= had_files(saved_periods())
     chosen, receiving = settings.inputs(), settings.receiver()[0]
     agents = {agent: (current_input(agent, chosen if receiving else {}, readable), chosen.get(agent))
               for agent in sorted({*file_agents(), *readable, *DEFAULTS, *chosen})}
@@ -703,7 +719,10 @@ def input_command(args):
         return 0
     width = max(map(len, agents))
     for agent, (used, wanted) in agents.items():
-        note = "" if wanted is None else "  (chosen)" if used == wanted else f"  ({wanted} when otlp-receiver is on)"
+        note = ""
+        if wanted is not None:
+            note = ("  (chosen)" if used == wanted else "  (files cannot be read)" if wanted == "files"
+                    else f"  ({wanted} when otlp-receiver is on)")
         print(f"{agent:<{width}}  {used}{note}")
     print(f"{'others':<{width}}  traces")
     return 0

@@ -5,11 +5,12 @@ import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
 from stintd.events import DEFAULT_CONTENT
-from stintd.otlp_source import OtlpSource
+from stintd.otlp_source import FOLDER, OtlpSource
 from stintd.sender import Refused, Unavailable, post, traces_key
 from stintd.registry import source_ids
 from stintd.settings import SIGNALS, Backend
@@ -158,8 +159,14 @@ def check_receiver(config, directory, now_ns):
     except (Refused, Unavailable, ValueError) as error:
         return result("fail", f"{address}: {error}",
                       "Another program may use this port. Choose one with `stintd config set otlp-receiver-port PORT`.")
-    source = OtlpSource()
-    newest = max((source.stat(path)[1] for path in source.find()), default=0)
+    source, newest = OtlpSource(directory / FOLDER), 0
+    try:
+        for path in source.find():
+            with suppress(FileNotFoundError):
+                # The service removes what it has saved.
+                newest = max(newest, source.stat(path)[1])
+    except OSError as error:
+        return result("fail", f"cannot read {source.directory}: {error.strerror}")
     return result("ok", f"{address} works, " + (f"last data {ago(newest, now_ns)}" if newest else "nothing received yet"))
 
 

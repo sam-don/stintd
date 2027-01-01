@@ -65,7 +65,7 @@ def name(value, limit=MAX_NAME):
     """A short name on one line, or None."""
     if not isinstance(value, str):
         return None
-    return "".join(c for c in value[: limit * 2] if c.isprintable()).strip()[:limit] or None
+    return "".join(c for c in value[: limit * 2] if c.isprintable()).strip()[:limit].rstrip() or None
 
 
 def agent_of(record, *names):

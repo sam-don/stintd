@@ -569,7 +569,7 @@ class Store:
         return len(fresh)
 
     def _add_half(self, event):
-        """Complete a saved half, once. Return a call with only what was missing, or None.
+        """Complete a saved half, once. Return a call with only what was missing, or None if that is nothing.
 
         Counting and sending just the difference keeps every sum right, whether or not the first half was sent.
         """
@@ -579,6 +579,8 @@ class Store:
         was = self.db.execute("SELECT input, output, calls FROM model_calls WHERE agent = ? AND id = ?", key).fetchone()
         now = event.tokens.input, event.tokens.output, event.calls
         read, written, calls = (max(0, new - old) for new, old in zip(now, was))
+        if not (read or written or calls):
+            return None
         self.db.execute("UPDATE model_calls SET input = input + ?, output = output + ?, calls = calls + ? "
                         "WHERE agent = ? AND id = ?", (read, written, calls, *key))
         # Its span needs an id of its own, or a backend would keep one of the two, or count one twice.

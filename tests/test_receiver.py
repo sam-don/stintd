@@ -559,10 +559,15 @@ class Whole(ServiceCase):
         self.now += 60 * SECOND
         self.service.work()
         self.service.work()
-        body = self.service.store.db.execute("SELECT group_concat(CAST(body AS TEXT)) FROM outbox").fetchone()[0]
-        self.assertIn('"stringValue":"my-agent"', body)
-        self.assertIn("talk-1", body)
-        self.assertNotIn("otlp:" + made.trace_id(1) + "-", body)
+        groups = [group for body, in self.service.store.db.execute("SELECT body FROM outbox")
+                  for group in json.loads(body)["resourceSpans"]]
+        plain = lambda items: {item["key"]: item["value"].get("stringValue") for item in items}
+        self.assertEqual({plain(group["resource"]["attributes"])["service.name"] for group in groups}, {"my-agent"})
+        sent = {item["name"].partition(" ")[0]: plain(item["attributes"])
+                for group in groups for scope in group["scopeSpans"] for item in scope["spans"]}
+        self.assertEqual({name: found["gen_ai.conversation.id"] for name, found in sent.items()},
+                         {"invoke_agent": "talk-1", "chat": "talk-1"})
+        self.assertNotIn("gen_ai.response.id", sent["chat"])
         names = {(c.name, c.labels["agent"]) for c in self.service.store.counters()}
         self.assertEqual(names, {("stintd.tokens", "my-agent"), ("stintd.turns", "my-agent")})
         code, out, _ = self.cli("usage", "--since", "2026-01-01", "--json")
@@ -690,6 +695,18 @@ class Halves(ServiceCase):
         self.look()
         self.check_complete([(0, 60, 1), (111, 0, 2)])
 
+    def test_a_rest_of_nothing_is_not_sent(self):
+        self.send(self.ASKED, wait=3600)
+        self.later(601)
+        self.send(histogram("gen_ai.client.token.usage", 0, count=2, start=1, end=61, gen_ai__token__type="output"), wait=30)
+        self.look()
+        self.assertEqual((self.saved(), self.tokens()), ([(111, 0, 2)], (1, 111)))
+        self.assertEqual(list(self.exported().values()), [(111, 0, 2)])
+        # It is complete now, so it stays like this.
+        self.send(self.ANSWERED, self.ASKED, wait=30)
+        self.look()
+        self.assertEqual(self.saved(), [(111, 0, 2)])
+
     def test_a_new_start_completes_a_saved_half(self):
         self.send(self.ASKED, wait=3600)
         self.later(601)
@@ -768,6 +785,15 @@ class Periods(unittest.TestCase):
         self.assertEqual(inputs.changed(first, {}, 300)["claude"][-1], [300, "files"])
         self.assertEqual(inputs.changed({}, {"claude": "files"}, 100), {})
 
+    def test_files_that_were_never_chosen_leave_no_gap(self):
+        # A package can read this agent from now on, but the user wants its logs, as before.
+        periods = inputs.changed({}, {"codex": "logs"}, 20, {"codex"}, lambda agent: 10)
+        self.assertEqual(periods, {"codex": [[0, "files"], [10, "logs"]]})
+        during = Turn("codex", "s", "t", "human", 15, 25)
+        self.assertEqual([name for name in inputs.INPUTS if inputs.counts_from(during, name, periods)], ["logs"])
+        # Files that were in use for some time keep it.
+        self.assertEqual(inputs.changed({"codex": [[0, "logs"], [20, "files"]]}, {"codex": "logs"}, 21)["codex"],
+                         [[0, "logs"], [20, "files"], [21, "logs"]])
 
     def test_an_event_belongs_to_one_period_at_most(self):
         periods = {"claude": [[0, "files"], [100, "traces"], [200, "files"]]}
@@ -848,6 +874,15 @@ class Configuring(HomeCase):
             self.assertEqual((check().status, "nothing received" in check().message), ("ok", True))
             self.assertEqual(self.post(TRACES)[0], 200)
             self.assertIn("last data", check().message)
+            # The service may remove a file while this looks.
+            path, = OtlpSource().find()
+            with mock.patch.object(OtlpSource, "find", return_value=[path, path.with_name("gone.jsonl")]):
+                self.assertIn("last data", check().message)
+            with mock.patch.object(OtlpSource, "find", side_effect=PermissionError(13, "Permission denied")):
+                self.assertEqual((check().status, "Permission denied" in check().message), ("fail", True))
+            # It looks where it is told, and not where the variables of this shell point.
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.home / "another")}):
+                self.assertIn("last data", check().message)
 
 
 if __name__ == "__main__":

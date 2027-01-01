@@ -227,12 +227,12 @@ class Traces(SpoolCase):
         self.assertIsNone(self.of("model_call")[-1].cost_nano_usd)
 
     def test_a_cache_write_of_unknown_duration_has_a_price_only_if_that_does_not_matter(self):
-        for number, model in enumerate(("claude-opus-5-6", "one-price"), 1):
-            with mock.patch.dict(pricing.active()["user"], {"one-price": {"input": 1000, "cache_write_5m": 2000, "output": 3000}}):
-                self.send(traces(chat(number, trace=number, model=model, gen_ai__usage__cache_write__input_tokens=10)))
-                call = next(c for c in self.of("model_call") if c.model == model)
-                self.assertEqual((call.tokens, call.cost_nano_usd is None),
-                                 (Tokens(90, cache_write_5m=10, output=20, reasoning=None), model != "one-price"))
+        self.addCleanup(pricing.use, None)
+        pricing.use({"models": {"one-price": {"input": 1, "cache_write_5m": 2, "output": 3}}})
+        for number, (model, cost) in enumerate({"claude-opus-5-6": None, "one-price": (90 * 1 + 10 * 2 + 20 * 3) * 1000}.items(), 1):
+            self.send(traces(chat(number, trace=number, model=model, gen_ai__usage__cache_write__input_tokens=10)))
+            call = next(c for c in self.of("model_call") if c.model == model)
+            self.assertEqual((call.tokens, call.cost_nano_usd), (Tokens(90, cache_write_5m=10, output=20, reasoning=None), cost))
 
     def test_known_models_have_a_price(self):
         self.send(traces(chat(1, model="claude-opus-5-6", tokens=(1_000_000, 0))))
@@ -317,6 +317,8 @@ class Traces(SpoolCase):
         for service, expected in {
             None: "unknown", "unknown_service:python": "unknown", "codex_cli_rs": "codex", "codex-notes": "codex-notes",
             " a\nb ": "ab", "x" * 500: "x" * 64,
+            # Cut at a space. `stintd config input set` refuses a name that ends in one.
+            "x" * 63 + " y": "x" * 63,
         }.items():
             with self.subTest(service=service):
                 self.setUp()
@@ -355,7 +357,8 @@ class Claude(SpoolCase):
             span(1, trace=2, name="claude_code.llm_request", speed="fast", app__entrypoint="Not A Client", **used),
         ), self.INPUT)
         normal, fast = self.of("model_call")
-        self.assertTrue(fast.cost_nano_usd is None or fast.cost_nano_usd > normal.cost_nano_usd)
+        self.assertIsNotNone(fast.cost_nano_usd)
+        self.assertGreater(fast.cost_nano_usd, normal.cost_nano_usd)
         self.assertEqual((normal.client, fast.client, normal.error), ("cli", None, False))
 
     def test_spans_do_not_say_how_long_the_cache_keeps_a_write(self):
@@ -571,6 +574,33 @@ class Content(SpoolCase):
 
 
 class Files(SpoolCase):
+    def test_the_folder_follows_the_home_it_is_given(self):
+        self.assertEqual(OtlpSource.default_directory({"HOME": "/other"}), Path("/other/.local/state/stintd/otlp"))
+        self.assertEqual(OtlpSource.default_directory({"HOME": "/other", "XDG_STATE_HOME": "/state"}), Path("/state/stintd/otlp"))
+
+    def test_what_arrives_during_a_look_is_not_silence(self):
+        half = lambda start: metrics(histogram("gen_ai.client.token.usage", 7, start=start, gen_ai__token__type="input"))
+        for name, chosen, first, second in (
+            ("metrics", {"my-agent": "metrics"}, half(0), half(1)),
+            ("traces", {}, traces(chat(2, 1)), traces(chat(3, 1))),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.send(first, chosen)
+                self.now += QUIET_NS
+                path, = self.source.find()
+                follower = self.source.follow(path)
+                read = follower.tail.read
+
+                def late(*arguments):
+                    self.send(second, chosen)
+                    read(*arguments)
+
+                with mock.patch.object(follower.tail, "read", late):
+                    self.assertEqual(follower.update().events(), [])
+                self.now += QUIET_NS
+                self.assertEqual(len(follower.update().events()), 2)
+
     def test_only_this_user_can_read_them(self):
         self.send(traces(chat(1)))
         path, = self.source.find()

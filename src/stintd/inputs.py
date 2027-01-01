@@ -29,6 +29,11 @@ def readers(sources):
     return {source.agent for source in sources if getattr(source, "id", None) != registry.RECEIVED}
 
 
+def had_files(periods):
+    """Agents that were counted from files at some time. Without another choice they still are."""
+    return {agent for agent, spans in periods.items() if any(name == "files" for _, name in spans)}
+
+
 def default_input(agent):
     """The input of an agent that nobody chose one for, and whose files no other package has read."""
     return "files" if agent in file_agents() else DEFAULTS.get(agent, "traces")
@@ -68,10 +73,15 @@ def changed(periods, chosen, now_ns, readable=(), received_since=lambda agent: N
     for agent in sorted({*updated, *chosen}):
         spans = updated.setdefault(agent, [[0, default_input(agent)]])
         # A package that is turned off or removed does not change the input of its agent.
-        has_files = agent in readable or any(name == "files" for _, name in spans)
-        wanted = current_input(agent, chosen, {agent} if has_files else ())
-        if spans[-1][1] != wanted:
-            spans.append([max(now_ns, spans[-1][0]), wanted])
+        wanted = current_input(agent, chosen, {*readable, *had_files({agent: spans})})
+        since = max(now_ns, spans[-1][0])
+        if spans[-1][1] == wanted:
+            continue
+        if len(spans) > 1 and spans[-1][0] == since and spans[-2][1] == wanted:
+            # The last one never was in use. Ending the one before it would leave out what is running now.
+            spans.pop()
+        else:
+            spans.append([since, wanted])
     # An agent that never left its default needs no entry.
     return {agent: spans for agent, spans in updated.items() if spans != [[0, default_input(agent)]]}
 

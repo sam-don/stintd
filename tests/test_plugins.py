@@ -184,7 +184,8 @@ class PluginCase(unittest.TestCase):
 class Contract(unittest.TestCase):
     def test_the_built_in_sources_follow_it(self):
         # The receiver has a setting of its own.
-        self.assertEqual((*registry.source_ids(), "otlp"), registry.BUILT_IN_IDS)
+        self.assertNotIn("otlp", registry.source_ids())
+        self.assertEqual({*registry.source_ids(), "otlp"}, set(registry.BUILT_IN_IDS))
         for source_id in registry.BUILT_IN_IDS:
             with self.subTest(source=source_id):
                 registry.check_type(registry.source_type(source_id), source_id)
@@ -1041,16 +1042,41 @@ class Received(PluginCase):
         # Its files are read when it is on again, so telemetry must not count in between.
         self.assertIn("counted from its files", self.request(20))
         self.assertEqual(self.times(), [10])
+        self.assertEqual(self.listed(), ("files", ""))
         self.settings.set_source_enabled("fake", True)
         self.service.load_settings()
         self.look()
         self.assertEqual(self.times(), [10, 20])
-        self.settings.set_input("fake", "files")
         self.stop.close()
         self.uninstall()
+        self.assertEqual(self.listed(), ("files", ""))
+        self.settings.set_input("fake", "files")
+        self.assertEqual(self.listed(), ("files", "(chosen)"))
         self.start()
         self.assertIn("counted from its files", self.request(30))
         self.assertIn("cannot read files of fake", self.run_cli("config", "input", "set", "fake", "files")[2])
+
+    def listed(self):
+        """The input of the agent and the note beside it, as `stintd config input list` shows them."""
+        code, out, _ = self.run_cli("config", "input", "list")
+        row = next((line.split(None, 2) for line in out.splitlines() if line.startswith("fake ")), None)
+        shown = json.loads(self.run_cli("config", "input", "list", "--json")[1])["inputs"].get("fake")
+        self.assertEqual((code, row and row[1]), (0, shown))
+        return row and (row[1], "".join(row[2:]))
+
+    def test_the_list_of_inputs_without_saved_periods(self):
+        self.assertIsNone(self.listed())
+        self.settings.set_input("fake", "files")
+        # The receiver is on, and still nothing can read these files.
+        self.assertEqual(self.listed(), ("traces", "(files cannot be read)"))
+        self.settings.set_input("fake", "logs")
+        self.assertEqual(self.listed(), ("logs", "(chosen)"))
+        self.settings.set_receiver(False)
+        self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
+        sync.state_dir().mkdir(parents=True)
+        (sync.state_dir() / sync.STATE).write_text("not a database")
+        self.assertIn("cannot read the saved state", self.run_cli("config", "input", "list")[2])
+        self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
 
     def test_a_package_cannot_pass_for_the_receiver(self):
         spool_dir().mkdir(parents=True)

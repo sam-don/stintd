@@ -19,7 +19,7 @@ from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, fi
 from stintd.inputs import SIGNALS
 from stintd.otlp_rows import MADE
 from stintd.pricing import cost_nano_usd
-from stintd.source import Source
+from stintd.source import Source, home_dir
 from stintd.transcript import Tail, Transcript, as_dict
 
 FOLDER = "otlp"
@@ -46,7 +46,7 @@ class Full(Exception):
 
 def spool_dir(environ=os.environ):
     # The same folder as sync.state_dir(), which cannot be imported from here.
-    return Path(environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "stintd" / FOLDER
+    return Path(environ.get("XDG_STATE_HOME") or home_dir(environ) / ".local" / "state") / "stintd" / FOLDER
 
 
 class Spool:
@@ -242,9 +242,9 @@ class Follower:
             self.bad_lines += 1
 
     def update(self):
-        # Before reading, so that a row that arrives meanwhile is not taken for silence.
-        quiet = _is_quiet(self.path, self.clock())
         self.tail.read(self._restart, self._line)
+        # After reading, so that a row that arrived just now is not taken for silence.
+        quiet = _is_quiet(self.path, self.clock())
         out = Transcript(self.path.stem, input=self.signal, bad_lines=self.bad_lines)
         if self.signal == "traces":
             self._trace(out, quiet)
