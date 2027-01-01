@@ -16,7 +16,7 @@ from make_fixtures import (
     APP, BRANCH, CODE, CODEX, CONTINUED, DEMO, DESKTOP, EARLIER, EPOCH_SECONDS, HELPER, IMPORTED, REVIEW, UNLISTED, Rollout, at, codex_events,
     codex_goes_on, codex_import, codex_imports, codex_thread, codex_usage, make_codex)
 from stintd import cli, codex, doctor, inputs, live, orchestrator
-from stintd.codex import Codex, last_turn
+from stintd.codex import Codex
 from stintd.events import Tokens
 from stintd.guard import Guarded
 from stintd.otlp import span
@@ -250,7 +250,7 @@ class Reading(Case):
                 follower.forget(ready)
             whole = [e for e in self.source.read(grown).events() if (e.outcome if e.type == "turn" else e.end_ns)]
             self.assertEqual(sorted(map(repr, saved.values())), sorted(map(repr, whole)))
-            self.assertLessEqual(len(follower.parser.calls), 0)
+            self.assertEqual(follower.update().model_calls, [])
 
     def test_the_service_counts_each_call_once(self):
         make_codex(self.source.directory)
@@ -384,6 +384,89 @@ class Reading(Case):
         rollout.used(5, "resp_2", codex_usage(10, 0, 0, 1))
         self.assertEqual([e.project for e in self.read(rollout)], ["/work/demo"] * 2 + ["/work/other"] * 2)
 
+    def test_only_the_text_of_a_result_is_kept(self):
+        image, sound = {"type": "input_image", "image_url": "data:SECRET"}, {"type": "input_audio", "audio_url": "data:SECRET"}
+        hidden, text = {"type": "encrypted_content", "encrypted_content": "SECRET"}, {"type": "input_text", "text": "one"}
+        results = ([image], [image, sound, hidden], [image, text], "two", {"a": 1}, [{"b": 2}], [])
+        rollout = self.rollout()
+        rollout.begin(1, "turn-1", "Go")
+        for number, result in enumerate(results):
+            rollout.calls(2, f"call_{number}")
+            rollout.gives(3, f"call_{number}", result)
+        rollout.end(4)
+        tools = self.of("tool_call", rollout)
+        self.assertEqual([tool.output for tool in tools], [None, None, "one", "two", '{"a":1}', '[{"b":2}]', "[]"])
+        self.assertTrue(all(tool.end_ns for tool in tools))
+
+    def test_each_kind_of_result_ends_its_tool(self):
+        kinds = {"function_call": "function_call_output", "custom_tool_call": "custom_tool_call_output",
+                 "tool_search_call": "tool_search_output", "local_shell_call": "local_shell_call_output"}
+        rollout = self.rollout()
+        rollout.begin(1, "turn-1", "Go")
+        for asks, answers in kinds.items():
+            rollout.calls(2, f"call_{asks}", kind=asks)
+            rollout.gives(3, f"call_{asks}", "ok", answers)
+        rollout.end(4)
+        self.assertEqual([tool.end_ns for tool in self.of("tool_call", rollout)], [START + 3 * SECOND] * 4)
+
+    def test_an_answer_without_an_id_exports_none(self):
+        rollout = self.rollout()
+        rollout.begin(1, "turn-1", "Go")
+        rollout.used(2, None, codex_usage(10, 0, 0, 1))
+        rollout.used(3, None, codex_usage(20, 0, 0, 2))
+        rollout.end(4)
+        review = self.rollout(51, source={"subagent": {"other": "guardian"}}, thread_source="guardian_review")
+        review.begin(2, "turn-2", trigger="guardian_review", root="turn-1")
+        review.used(3, None, codex_usage(10, 0, 0, 1))
+        calls = self.of("model_call", rollout, review)
+        self.assertEqual(sorted(call.tokens.total for call in calls), [11, 11, 22])
+        for call in calls:
+            sent = span(call)
+            self.assertNotIn("gen_ai.response.id", {a["key"] for a in sent["attributes"]})
+            self.assertNotIn("None", repr(call.id))
+
+    def test_what_a_review_costs_is_only_known_with_its_tier(self):
+        """Its own file, and that of the thread that asked for it, can each say something about it."""
+        price = 100 * 2000 + 10 * 10_000
+        # {(tier of the thread, tier in the file of the reviewer): cost}
+        cases = {("priority", "unknown"): None, ("priority", None): price, (None, "unknown"): price, (None, None): price,
+                 (None, "flex"): price, ("flex", "flex"): None}
+        for (tier, own), expected in cases.items():
+            shutil.rmtree(self.source.directory, ignore_errors=True)
+            usage = codex_usage(100, 0, 0, 10)
+            asks = self.rollout()
+            asks.settings(0, tier)
+            asks.begin(1, "turn-1", "Go")
+            asks.event(3, "raw_response_completed", response_id="resp_r", token_usage=usage,
+                       guardian={"parent_turn_id": "turn-1", "model": "gpt-6.2-sol"})
+            asks.end(4)
+            review = self.rollout(51, 2, session_id=asks.thread, source={"subagent": {"other": "guardian"}}, thread_source="guardian_review")
+            if own != "unknown":
+                review.settings(2, own)
+            review.begin(2, "turn-2", trigger="guardian_review", root="turn-1")
+            # A little later than in the other file.
+            review.used(3, "resp_r", usage)
+            review.end(4)
+            for rollout in (asks, review):
+                rollout.write()
+            with self.subTest(tier=tier, own=own), tempfile.TemporaryDirectory() as folder:
+                store = Store(Path(folder) / "state.db", "host", START - SECOND)
+                self.addCleanup(store.close)
+                Collector(store, [self.source], origins=lambda _: {}).collect(LATER)
+                cost = sum(c.value for c in store.counters() if c.name == "stintd.cost.usd")
+                self.assertEqual(cost or None, expected)
+
+    def test_a_file_outside_of_codex_does_not_use_the_folder_of_the_user(self):
+        """Its titles and imports say nothing about a file that is somewhere else."""
+        make_codex(self.source.directory)
+        lone = self.temp / "elsewhere" / f"rollout-2026-01-02T03-00-00-{DEMO}.jsonl"
+        lone.parent.mkdir()
+        shutil.copy(next(path for path in self.source.find() if DEMO in path.name), lone)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.source.directory)}):
+            source, path = source_for(lone)
+            self.assertEqual((source.directory, path), (lone.parent, lone))
+            self.assertEqual({turn.title for turn in source.read(path, content="full").turns}, {None})
+
     def test_strange_rows_are_skipped(self):
         rollout = self.rollout()
         rollout.begin(1, "turn-1", "Go")
@@ -405,14 +488,18 @@ class Reading(Case):
 
     def test_numbers_that_are_not_counts(self):
         good = codex_usage(100, 10, 5, 20, 3)
-        for change in ({"input_tokens": None}, {"cached_input_tokens": -1}, {"output_tokens": "20"}, {"input_tokens": True},
-                       {"cached_input_tokens": 96}, {"reasoning_output_tokens": 21}):
-            self.assertIsNone(codex._tokens(codex._counts({**good, **change})))
-        self.assertEqual(codex._tokens(codex._counts(good)), Tokens(85, 10, 5, 0, 20, 3))
-        del good["cache_write_input_tokens"]
-        self.assertEqual(codex._tokens(codex._counts(good)), Tokens(90, 10, 0, 0, 20, 3))
-        del good["cached_input_tokens"]
-        self.assertIsNone(codex._tokens(codex._counts(good)))
+        without = lambda *names: {name: count for name, count in good.items() if name not in names}
+        cases = [({**good, **change}, None) for change in (
+            {"input_tokens": None}, {"cached_input_tokens": -1}, {"output_tokens": "20"}, {"input_tokens": True},
+            {"cached_input_tokens": 96}, {"reasoning_output_tokens": 21})]
+        cases += [(good, Tokens(85, 10, 5, 0, 20, 3)), (without("cache_write_input_tokens"), Tokens(90, 10, 0, 0, 20, 3)),
+                  (without("cached_input_tokens"), None)]
+        rollout = self.rollout()
+        rollout.begin(1, "turn-1", "Go")
+        for number, (usage, _) in enumerate(cases):
+            rollout.used(2, f"resp_{number}", good)
+            rollout.rows[-2]["payload"]["usage"] = usage
+        self.assertEqual([call.tokens for call in self.of("model_call", rollout)], [expected for _, expected in cases])
 
     def test_the_folders(self):
         make_codex(self.source.directory)
@@ -543,8 +630,14 @@ class Imports(Case):
         for text in ("{", "{}"):
             self.index().write_text(text)
             self.assertEqual(self.ids(self.source.read(copy.path)), [])
+        # Codex never copies into a thread again with an earlier time, so this is an old record, and the other says nothing.
         codex_imports(self.source.root, copy.thread, when=5)
-        self.assertEqual(self.ids(self.source.read(copy.path)), mine)
+        self.assertEqual(self.ids(self.source.read(copy.path)), [])
+        for when in (None, 0, "soon"):
+            self.index().write_text(json.dumps({"records": [{"imported_thread_id": copy.thread, "imported_at": when}]}))
+            self.assertEqual(self.ids(self.source.read(copy.path)), [])
+            # Without any time, the signs in the file are enough.
+            self.assertEqual(self.ids(Codex(self.source.directory).read(copy.path)), mine)
 
     def test_codex_can_store_a_copy_in_its_newer_way(self):
         """Then only the list tells."""
@@ -575,6 +668,85 @@ class Imports(Case):
         self.assertEqual(self.ids(follower.update()), ["turn-own", f"{copy.thread}:resp_turn-own"])
         self.assertNotIn("SECRET", repr(follower.update()))
         self.assertEqual(repr(follower.update()), repr(self.source.read(copy.path, content="full")))
+
+    def turn(self, rollout, when, turn, *rows, **about):
+        """A turn of Codex as it is when nothing changed since the one before: without its settings."""
+        rollout.begin(when, turn, **about)
+        del rollout.rows[-1]
+        for row in rows:
+            row()
+        rollout.end(when + 3)
+
+    def test_each_turn_is_looked_at_by_itself(self):
+        """Another copied one can follow. Codex does not repeat its settings, and that turn is not a copy for it."""
+        copy = self.copy()
+        codex_goes_on(copy, 10)
+        copy.rows += codex_import(self.temp, copy.thread, 20, turns=3).rows[1:]
+        self.turn(copy, 30, "turn-2", lambda: copy.used(32, "resp_2", codex_usage(20, 0, 0, 2)), trigger=None)
+        self.turn(copy, 40, "turn-3")
+        self.turn(copy, 50, "turn-4", lambda: copy.event(51, "entered_review_mode"), trigger=None)
+        mine = {"turn-own", "turn-3", "turn-4", f"{copy.thread}:resp_turn-own", f"{copy.thread}:resp_2"}
+        for listed in (False, True):
+            if listed:
+                codex_imports(self.source.root, copy.thread)
+            events = self.read(copy)
+            # Nobody asked for turn-2, as far as the file says.
+            self.assertEqual({event.id for event in events}, mine)
+            self.assertNotIn("SECRET", repr(events))
+            self.assertEqual(self.source.copies(), {copy.path: (5, True)})
+
+    def test_an_older_version_that_says_little_still_counts(self):
+        """After its first turn, only the running total says that a model was used."""
+        rollout = self.rollout(records=False, history_mode="legacy")
+        rollout.begin(1, "turn-1", "Go")
+        rollout.used(2, None, codex_usage(10, 0, 0, 1))
+        rollout.end(3)
+        self.turn(rollout, 10, "turn-2", lambda: rollout.event(10, "user_message", message="Again"),
+                  lambda: rollout.used(11, None, codex_usage(20, 0, 0, 2)))
+        calls = self.of("model_call", rollout)
+        self.assertEqual([(call.turn_id, call.tokens.total) for call in calls], [("turn-1", 11), ("turn-2", 22)])
+        self.assertEqual(self.source.copies(), {})
+
+    def test_a_call_outside_of_a_turn(self):
+        """Rows of the copy can come before it, with the time of the import."""
+        copy = self.copy()
+        guess = codex_usage(7000, 0, 0, 700)
+        copy.event(0, "token_count", info={"total_token_usage": guess, "last_token_usage": guess})
+        copy.says(0, "SECRET")
+        copy.turn = copy.root = "summary"
+        copy.used(10, "resp_s", codex_usage(10, 0, 0, 1))
+        for listed in (False, True):
+            if listed:
+                codex_imports(self.source.root, copy.thread)
+            event, = self.read(copy)
+            self.assertEqual((event.id, event.tokens.total, event.output), (f"{copy.thread}:resp_s", 11, None))
+
+    def test_a_copied_turn_that_never_ended(self):
+        copy = self.copy()
+        del copy.rows[-1]
+        codex_goes_on(copy, 10)
+        events = self.read(copy)
+        self.assertEqual([event.id for event in events], ["turn-own", f"{copy.thread}:resp_turn-own"])
+        self.assertNotIn("SECRET", repr(events))
+        self.assertEqual(self.source.copies(), {copy.path: (2, True)})
+
+    def test_only_a_request_counts_as_a_copied_turn(self):
+        """Older versions begin a turn to summarise, without saying more about it."""
+        copy = self.copy()
+        self.turn(copy, 10, "turn-summary", trigger=None)
+        self.assertEqual(self.read(copy), [])
+        self.assertEqual(self.source.copies(), {copy.path: (2, False)})
+
+    def test_a_row_without_a_time(self):
+        copy = self.copy()
+        codex_goes_on(copy, 10)
+        began = next(row for row in copy.rows if row["payload"].get("turn_id") == "turn-own")
+        began["timestamp"] = "?"
+        mine = ["turn-own", f"{copy.thread}:resp_turn-own"]
+        self.assertEqual([event.id for event in self.read(copy)], mine)
+        # The next row has one.
+        codex_imports(self.source.root, copy.thread)
+        self.assertEqual([event.id for event in self.read(copy)], mine)
 
     def test_settings_from_before_the_first_turn_count(self):
         """Fast is twice the price."""
@@ -637,6 +809,10 @@ class Imports(Case):
         self.assertEqual(check().status, "ok")
         self.assertTrue(check().message.endswith(", not counting 12 turns copied from other agents in 6 sessions"), check().message)
         self.assertNotIn("SECRET", repr(check()))
+        # One that cannot be read says nothing about the others.
+        real, broken = codex.first_row, copies[3].path
+        with mock.patch.object(codex, "first_row", lambda path: real(path) if path != broken else open(self.temp)):
+            self.assertEqual((check().status, len(self.source.copies())), ("ok", 5))
         for copy in copies:
             copy.path.unlink()
         self.copy(turns=1)
@@ -768,7 +944,7 @@ class State(Live):
     def test_a_file_that_cannot_be_read(self):
         self.open(self.rollout)
         self.rollout.write()
-        with mock.patch.object(live, "first_row", side_effect=PermissionError):
+        with mock.patch.object(codex, "first_row", side_effect=PermissionError):
             self.assertEqual([s.state for s in live.codex(self.home, self.proc)], ["unknown"])
 
     def test_the_newest_file_of_a_thread(self):
@@ -787,30 +963,171 @@ class State(Live):
         self.rollout.write()
         self.assertEqual(source.live_folders(), [locks, self.rollout.path.parent])
 
-    def test_the_end_of_a_file_is_enough(self):
+    def test_a_file_is_read_from_its_end(self):
+        """However its lines lie in the blocks that are read, and when its last line is only half there."""
         rollout = self.rollout
+        self.open(rollout)
         rollout.begin(5, "turn-1")
-        for number in range(40):
-            rollout.gives(6, "call", "x" * 997 * number)
-        rollout.write(tail='{"type":"event_msg","payload":{"type":"task_complete"')
-        whole = [line for line in rollout.path.read_bytes().splitlines()[:-1]][::-1]
+        rollout.rows[-1]["payload"]["cwd"] = "/work/moved"
+        for number in range(12):
+            rollout.gives(6, "call", "x" * 97 * number)
+        half = '{"type":"event_msg","payload":{"type":"task_complete"'
         for block in (1, 7, 100, 1024, 1 << 20):
-            if block == 1:
-                shutil.copy(rollout.path, self.temp / "small")
-                rows = b"one\ntwo\n\nfour\nfi"
-                (self.temp / "small").write_bytes(rows)
-                with mock.patch.object(codex, "BLOCK", 1):
-                    self.assertEqual(list(codex._lines_from_end(self.temp / "small")), [b"four", b"", b"two", b"one"])
-                continue
-            with self.subTest(block=block), mock.patch.object(codex, "BLOCK", block):
-                self.assertEqual(list(codex._lines_from_end(rollout.path)), whole)
-                row, folder = last_turn(rollout.path)
-                self.assertEqual((row["payload"]["turn_id"], folder), ("turn-1", "/work/demo"))
+            for tail in ("", half):
+                rollout.write(tail=tail)
+                with self.subTest(block=block, tail=tail), mock.patch.object(codex, "BLOCK", block):
+                    session, = live.codex(self.home, self.proc)
+                    self.assertEqual((session.state, session.cwd), ("working", "/work/moved"))
+        for text, sessions in (("", 1), (half, 1), ("\n\n", 1)):
+            rollout.path.write_text(text)
+            self.assertEqual([s.state for s in live.codex(self.home, self.proc)], ["idle"] * sessions)
+
+    def test_a_very_long_file_is_not_read_to_its_start(self):
+        rollout = self.rollout
+        self.open(rollout)
+        rollout.begin(5, "turn-1")
+        rollout.gives(6, "call", "x" * 9000)
         with mock.patch.object(codex, "FAR_ENOUGH", 5000):
-            self.assertEqual(last_turn(rollout.path), (None, None))
-        for text, lines in ((b"", []), (b"half", []), (b"one\n", [b"one"])):
-            (self.temp / "small").write_bytes(text)
-            self.assertEqual(list(codex._lines_from_end(self.temp / "small")), lines)
+            self.assertEqual([s[1] for s in self.look()], ["idle"])
+        self.assertEqual([s[1] for s in self.look()], ["working"])
+
+    def test_the_folder_of_a_turn_that_ended(self):
+        """A later turn does not repeat it."""
+        source = Codex(self.home)
+        self.open(self.rollout)
+        self.rollout.begin(5, "turn-1", "Go")
+        self.rollout.rows[2]["payload"]["cwd"] = "/work/moved"
+        self.rollout.end(6)
+        for now in (1, 2):
+            self.look()
+            session, = source.live(self.proc)
+            self.assertEqual((session.state, session.cwd), ("idle", "/work/moved"))
+            self.rollout.begin(7, "turn-2")
+            del self.rollout.rows[-1]
+            self.rollout.end(8)
+
+    def test_only_what_is_new_is_read(self):
+        """The view looks several times each second, at sessions that can be large."""
+        source, read = Codex(self.home), []
+        copy = codex_import(self.home, codex_thread(2), 0, turns=300)
+        codex_goes_on(copy, 10)
+        for rollout in (self.rollout, copy):
+            self.open(rollout)
+            rollout.write()
+        real_lines, real_folder = codex._lines_from_end, os.scandir
+        listed = []
+
+        def lines(handle, start, end, most):
+            read.append(end - start)
+            return real_lines(handle, start, end, most)
+
+        for folder in (self.home / "sessions").glob("**/"):
+            os.utime(folder, (1, 1))
+        with mock.patch.object(codex, "_lines_from_end", lines), \
+                mock.patch.object(os, "scandir", lambda path: listed.append(path) or real_folder(path)):
+            first = source.live(self.proc)
+            self.assertEqual(([s.state for s in first], len(listed)), (["idle", "idle"], 4))
+            self.assertGreater(max(read), 100_000)
+            read.clear(), listed.clear()
+            self.assertEqual(source.live(self.proc), first)
+            self.assertEqual((read, listed), ([0, 0], []))
+            copy.begin(20, "turn-2")
+            copy.write()
+            self.assertEqual([s.state for s in source.live(self.proc)], ["idle", "working"])
+            self.assertLess(sum(read), 1000)
+            # A file that was replaced is another one.
+            copy.path.unlink()
+            copy.rows = copy.rows[:-2]
+            copy.write()
+            self.assertEqual([s.state for s in source.live(self.proc)], ["idle", "idle"])
+
+    def test_a_file_that_changes_in_another_way_than_growing(self):
+        source, path = Codex(self.home), self.rollout.path
+        self.open(self.rollout)
+        look = lambda: [(s.state, s.client) for s in source.live(self.proc)]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Codex has made it, and not written anything yet.
+        path.touch()
+        self.assertEqual(look(), [("idle", None)])
+        self.rollout.begin(5, "turn-1", "Go")
+        self.rollout.write()
+        self.assertEqual(look(), [("working", "cli")])
+        # It gets shorter in place.
+        rows = list(self.rollout.rows)
+        del self.rollout.rows[1:]
+        self.rollout.write()
+        self.assertEqual(look(), [("idle", "cli")])
+        # Another one that is longer takes its place.
+        self.rollout.rows = rows
+        self.rollout.end(6)
+        self.rollout.begin(7, "turn-2", "Go " * 99)
+        self.rollout.write()
+        self.assertEqual(look(), [("working", "cli")])
+        self.rollout.rows = [rows[0]]
+        self.rollout.gives(6, "call", "x" * 9000)
+        self.rollout.path = self.temp / "other"
+        self.rollout.write()
+        self.rollout.path.replace(path)
+        self.assertEqual(look(), [("idle", "cli")])
+
+    def test_two_files_in_one_tick_of_the_clock(self):
+        """A folder that changed just now can change again without another time."""
+        source, other = Codex(self.home), self.thread(2)
+        for rollout in (self.rollout, other):
+            self.open(rollout)
+        self.rollout.write()
+        folder = self.rollout.path.parent
+        changed = folder.stat().st_mtime_ns
+        self.assertEqual(len(source.live(self.proc)), 1)
+        other.write()
+        os.utime(folder, ns=(changed, changed))
+        self.assertEqual(len(source.live(self.proc)), 2)
+
+    def test_what_is_left_out_hides_no_other_session(self):
+        """Whichever comes first: a thread with copied turns only, one without a file, and one of Codex."""
+        for copied, missing, mine in ((1, 2, 3), (2, 1, 3), (3, 2, 1)):
+            with self.subTest(copied=copied, missing=missing, mine=mine):
+                copy, mine = codex_import(self.home, codex_thread(copied), 0), self.thread(mine)
+                rollouts = copy, mine, self.thread(missing)
+                for rollout in rollouts:
+                    self.open(rollout)
+                copy.write()
+                mine.write()
+                self.assertEqual([s.session_id for s in live.codex(self.home, self.proc)], [mine.thread])
+                for rollout in rollouts:
+                    self.release(self.lock(rollout))
+                copy.path.unlink()
+                mine.path.unlink()
+
+    def test_an_imported_session_that_is_stored_in_the_newer_way(self):
+        copy = codex_import(self.home, codex_thread(2), 0, history_mode="paginated")
+        self.open(copy)
+        self.assertEqual(len(self.look(copy)), 1)
+        codex_imports(self.home, copy.thread)
+        self.assertEqual(self.look(copy), [])
+        # Its first turn is a long time ago.
+        codex_goes_on(copy, 5)
+        for number in range(40):
+            copy.begin(6 + number, f"turn-{number}")
+            del copy.rows[-1]
+            copy.end(6 + number)
+        with mock.patch.object(codex, "FAR_ENOUGH", 100):
+            self.assertEqual(self.look(copy), [("2", "idle", 45, 100)])
+
+    def test_a_program_that_has_just_ended(self):
+        """Nothing says any more whether the turn is from before it started."""
+        self.open(self.rollout)
+        self.rollout.begin(5, "turn-1")
+        (self.proc / "100" / "stat").unlink()
+        self.assertEqual(self.look(), [("1", "unknown", None, 100)])
+
+    def test_a_command_line_without_its_last_separator(self):
+        self.open(self.rollout)
+        for line in (b"codex\0app-server", b"codex\0app-server\0", b"codex\0app-server\0\0\0"):
+            (self.proc / "100" / "cmdline").write_bytes(line)
+            self.assertEqual([s[3] for s in self.look()], [None])
+        (self.proc / "100" / "cmdline").write_bytes(b"")
+        self.assertEqual([s[3] for s in self.look()], [100])
 
 
 if __name__ == "__main__":

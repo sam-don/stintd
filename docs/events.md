@@ -154,10 +154,11 @@ read from Codex 0.180.0 and its source.
   `source` is not used: the desktop app writes `vscode` there, like the extension.
 - **What the desktop app imported does not count.** It can copy the sessions of other agents, such as Claude Code, into
   threads of its own, and keeps them in step. stintd reads those agents itself. If you go on with such a session in
-  Codex, that is added to the same file, and **counts from there**. A turn is a copy when it began no later than the
-  time of the import in `external_agent_session_imports.json`, or when Codex did not write down its settings
-  (`turn_context`) or its tokens (`token_usage_record`), which it does for every turn of its own. So the file is also
-  understood before the app lists it. From that list stintd uses only the ids of the threads and the times.
+  Codex, that is added to the same file, and **counts from there**. Each turn is looked at by itself. It is a copy when
+  it began no later than the time of the import in `external_agent_session_imports.json`, or when Codex left no sign of
+  its own in it: its settings (`turn_context`), its tokens (`token_usage_record`), who asked for it
+  (`turn_attribution`), or a review. So the file is also understood before the app lists it. From that list stintd uses
+  only the ids of the threads and the times.
   `stintd doctor` says how many turns were left out.
 - A user's request or a review is a turn. Summarising the conversation and a shell command that the user
   runs are not. The model call of a summary counts, without a turn.
@@ -174,8 +175,8 @@ read from Codex 0.180.0 and its source.
   SDK, T3 Code, subagents, forks, reviews, and older versions are known from source code only.
 - The cost is an estimate at OpenAI's public API price, not what a subscription charges. There is none for
   a model without a published price, such as `codex-auto-review`, for Flex, for a cache write when OpenAI does not
-  publish its price, as with `gpt-5.5` and `gpt-5.4`, and for a review in a session that uses Fast.
-  Web searches have a price of their own, which is not in it.
+  publish its price, as with `gpt-5.5` and `gpt-5.4`, and for a review in a session that uses Fast, unless the file of
+  the review names a service tier that has a price. Web searches have a price of their own, which is not in it.
 - Codex can run models of other makers. A trace names the provider of a model call as Codex does, and none for a turn.
 - A tool has an error when Codex says that it failed. It does not say so for a command inside the tool that runs
   code (`exec`), or for any command in a session whose `history_mode` is not `paginated`.

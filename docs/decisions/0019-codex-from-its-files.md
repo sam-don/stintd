@@ -23,10 +23,13 @@ turns, tools, project, and tokens of every model call.
   where it came from, so it would count twice, and every row has the time of the import. The user can go on with such a
   session, which adds to the same file, so leaving out whole files would lose what Codex did.
 - A turn in an imported thread counts when it began after `imported_at` in the app's own list,
-  `external_agent_session_imports.json`, **and** Codex wrote its `turn_context` or a `token_usage_record`. Neither is in
-  a copy. The time alone is not enough, because the app writes the files first and the list after them, also when it
-  adds to a copy, and an event that is saved once cannot be taken back. For the same reason the second rule holds for
-  every thread whose `history_mode` is `legacy`, listed or not.
+  `external_agent_session_imports.json`, **and** Codex left a sign of its own in it: a `turn_context`, a
+  `token_usage_record`, a `turn_attribution`, or a review. None is in a copy, and one is enough, because Codex leaves
+  out the `turn_context` of a later turn when nothing changed. The time alone is not enough, because the app writes the
+  files first and the list after them, also when it adds to a copy, and an event that is saved once cannot be taken
+  back. For the same reason the second rule holds for a thread whose `history_mode` is `legacy` and that is not listed.
+  There it ends with the first turn of Codex, except for a turn with the name of a copied one, because older versions
+  leave no sign in later turns.
 - From the list only the ids of the threads and the times are used. It is read again when it changes, and what it
   said is not forgotten when it cannot be read, because the app does not replace it in one step.
 - Codex goes on counting from the total of the copy. So that total is where its own turns start, if a call is not
@@ -41,7 +44,8 @@ turns, tools, project, and tokens of every model call.
 - Live state comes from the lock that Codex holds for each open session, and from the last turn in its file.
   `blocked` is not in either, so only a hook or T3 Code can say it.
 - A call has a cost only when OpenAI publishes every price it needs. A service tier that is not standard or
-  Fast has none.
+  Fast has none. The file of an automatic reviewer that does not name its tier says nothing about the price. When both
+  files of a review have the call, the one that knows the price counts.
 
 **Considered, not chosen:**
 

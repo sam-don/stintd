@@ -21,7 +21,7 @@ from urllib.parse import quote, unquote, urlsplit
 from stintd import claude_state, grok_app, hook, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
-from stintd.codex import BEGAN, LOCKS, THREAD, Codex, client_of, first_row, helper_of, last_turn, only_copied, session_of
+from stintd.codex import BEGAN, LOCKS, THREAD, Codex, client_of, helper_of, session_of
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
@@ -380,20 +380,23 @@ def grok_sdk(home=None, proc=PROC):
 # ended. A question to the user is never written down, so a session that waits looks like one that works. A
 # subagent is a thread of its own.
 
-def _codex_state(path, pid, proc):
-    """(state, since, folder) of a thread, from its file."""
-    row, folder = last_turn(path)
-    if row is None:
-        return "idle", None, folder
-    about, since = row["payload"], parse_time(row.get("timestamp")) // MILLISECOND or None
+def _codex_state(look, pid, proc):
+    """(state, since) of a thread, from its file."""
+    if look.row is None:
+        return "idle", None
+    about, since = look.row["payload"], parse_time(look.row.get("timestamp")) // MILLISECOND or None
     if about["type"] == BEGAN:
+        started = started_ms(pid, proc)
+        if not started:
+            # The program has just ended, or nothing says when it started.
+            return "unknown", None
         # A turn from before the program started was cut off by a crash.
-        return ("working", since, folder) if (since or 0) >= started_ms(pid, proc) // 1000 * 1000 else ("idle", None, folder)
-    return "error" if isinstance(about.get("error"), dict) else "idle", since, folder
+        return ("working", since) if (since or 0) >= started // 1000 * 1000 else ("idle", None)
+    return "error" if isinstance(about.get("error"), dict) else "idle", since
 
 
-def codex(home=None, proc=PROC):
-    source, locks, held = Codex(home), lock_holders(proc), {}
+def codex(home=None, proc=PROC, source=None):
+    source, locks, held = source or Codex(home), lock_holders(proc), {}
     for lock in sorted((source.root / LOCKS).glob("*.lock")):
         pid = _holder(lock, locks) if THREAD.fullmatch(lock.stem) else None
         if pid is not None:
@@ -401,20 +404,22 @@ def codex(home=None, proc=PROC):
     if not held:
         return []
     paths, found, tops = source.open_rollouts(held), {}, {}
+    looks = source.looks(paths)
     for thread, pid in held.items():
         about, state, since, folder = {}, "idle", None, None
-        try:
-            if thread in paths:
-                about = first_row(paths[thread])
-                if only_copied(paths[thread], about):
-                    # Codex is writing down what another agent did.
-                    continue
-                state, since, folder = _codex_state(paths[thread], pid, proc)
-            elif paths.keys() & {other for other, holder in held.items() if holder == pid}:
-                # Nothing says yet whose thread this is. It can be a subagent of one that is known.
+        if thread in paths:
+            look = looks[thread]
+            if look is None:
+                # Codex is writing down what another agent did.
                 continue
-        except (OSError, ValueError):
-            state = "unknown"
+            if isinstance(look, Exception):
+                state = "unknown"
+            else:
+                about, folder = look.about, look.folder
+                state, since = _codex_state(look, pid, proc)
+        elif paths.keys() & {other for other, holder in held.items() if holder == pid}:
+            # Nothing says yet whose thread this is. It can be a subagent of one that is known.
+            continue
         session_id = session_of(about, thread)
         session = Session("codex", session_id, state, "native", None, since, pid, folder or as_text(about.get("cwd")),
                           client=client_of(about))

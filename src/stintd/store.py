@@ -122,6 +122,9 @@ def _better(new, old):
         old_tokens = old.tokens.total if old.tokens else -1
         if new_tokens != old_tokens:
             return new_tokens > old_tokens
+        if (new.cost_nano_usd is None) != (old.cost_nano_usd is None):
+            # One of them can know more about the price, such as the service tier.
+            return new.cost_nano_usd is not None
     if new.end_ns is None or old.end_ns is None:
         return old.end_ns is None and new.end_ns is not None
     # Equal copies keep the one already chosen, so a fork cannot overwrite the original.

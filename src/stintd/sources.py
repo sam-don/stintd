@@ -279,7 +279,7 @@ def source_for(path, sources=None):
     if thread_of(path):
         # Beside its folder of sessions are the titles.
         above = next((folder for folder in path.parents if folder.name in (SESSIONS, ARCHIVED)), None)
-        return Codex(above and above.parent), path
+        return Codex(above.parent if above else path.parent), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():

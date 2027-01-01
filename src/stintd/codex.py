@@ -12,6 +12,7 @@ these files too. They are never kept.
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -27,7 +28,10 @@ SESSIONS, ARCHIVED, LOCKS, TITLES = "sessions", "archived_sessions", "thread-wri
 # The desktop app can copy the sessions of other agents into threads of its own, and lists them here. stintd reads those
 # agents itself. The user can go on with such a thread, in the same file.
 IMPORTS = "external_agent_session_imports.json"
-# Codex writes these for its own turns, and never for a copied one.
+# The start of the id that Codex gives a copied turn.
+COPIED_TURN = "external-import-turn-"
+# Codex writes these for turns of its own, and never for a copied one. Not every turn has the first, because Codex leaves
+# it out when nothing changed.
 OWN = ("turn_context", "token_usage_record")
 ROLLOUT = re.compile(r"rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_.+)?\.jsonl")
 THREAD = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -45,10 +49,15 @@ STANDARD, FAST = (None, "default"), "priority"
 USAGE = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens")
 CALLS = {"function_call": None, "custom_tool_call": None, "tool_search_call": "tool_search", "local_shell_call": "local_shell",
          "web_search_call": "web_search", "image_generation_call": "image_generation"}
-OUTPUTS = ("function_call_output", "custom_tool_call_output", "tool_search_output")
+OUTPUTS = ("function_call_output", "custom_tool_call_output", "tool_search_output", "local_shell_call_output")
+# The parts of a result. Only text is kept.
+TEXT_PARTS, OTHER_PARTS = ("input_text", "output_text", "text"), ("input_image", "input_audio", "encrypted_content")
 # OpenAI runs these, and Codex only writes them down when they have ended.
 HOSTED = ("web_search_call", "image_generation_call")
 BEGAN, ENDED, ABORTED = "task_started", "task_complete", "turn_aborted"
+ASKED, REVIEWS = "user_message", "entered_review_mode"
+# What _Gate looks at, as it is in a line.
+MARKS = [f'"{kind}"'.encode() for kind in ("session_meta", *OWN, BEGAN, ENDED, ABORTED, ASKED, REVIEWS)]
 
 
 @dataclass
@@ -155,14 +164,78 @@ def _texts(content, kinds):
             if as_dict(part).get("type") in kinds and (text := as_text(part.get("text")))]
 
 
+def _event(row):
+    return as_text(as_dict(row.get("payload")).get("type")) if row.get("type") == "event_msg" else None
+
+
+class _Gate:
+    """Tells the turns that Codex ran from those that it copied from another agent into the same thread."""
+
+    def __init__(self, thread, imported_ns):
+        self.thread, self.imported_ns = thread, imported_ns
+        # Whether this thread can have copied turns, once its first row is known.
+        self.mixed = None
+        # The rows since a turn began, as long as nobody knows who ran it. None while Codex runs one.
+        self.held = None
+        self.copied, self.own = 0, False
+
+    def sort(self, number, row):
+        """[(number, row, whether Codex did this)] of the rows that are decided now. The others wait for a later one."""
+        kind, about, done = _event(row), as_dict(row.get("payload")), []
+        if self.mixed is None and row.get("type") == "session_meta":
+            self.thread = as_text(about.get("id")) or self.thread
+            self.mixed = is_mixed(about, self.imported_ns(self.thread))
+            if self.mixed:
+                self.held = []
+            return [(number, row, True)]
+        if kind == BEGAN and self.mixed and self.may_be_copied(about):
+            done = self.drop()
+        if self.held is None:
+            return [(number, row, True)]
+        self.held.append((number, row))
+        if self.is_own(kind, row):
+            if _event(self.held[0][1]) != BEGAN:
+                # It is no part of a turn, and what came before belongs to the copy.
+                self.held.pop()
+                done += self.drop()
+                self.held = [(number, row)]
+            done += [(*one, True) for one in self.held]
+            self.held, self.own = None, True
+        elif kind in (ENDED, ABORTED):
+            done += self.drop()
+        return done
+
+    def may_be_copied(self, about):
+        """After a turn of Codex only the app's list, or its name, makes another one suspect. Older versions give no sign."""
+        return self.held is not None or self.imported_ns(self.thread) is not None \
+            or (as_text(about.get("turn_id")) or "").startswith(COPIED_TURN)
+
+    def is_own(self, kind, row):
+        first = self.held[0][1]
+        if not (row.get("type") in OWN or kind == REVIEWS or kind == BEGAN and as_dict(row["payload"].get("turn_attribution"))):
+            return False
+        imported_ns = self.imported_ns(self.thread)
+        began = _event(first) == BEGAN and parse_time(first.get("timestamp")) or parse_time(row.get("timestamp"))
+        return imported_ns is None or began > imported_ns
+
+    def drop(self):
+        rows, self.held = self.held or [], []
+        kinds = {_event(row) for _, row in rows}
+        self.copied += BEGAN in kinds and ASKED in kinds
+        return [(*one, False) for one in rows]
+
+
+def is_mixed(meta, imported_ns):
+    """Whether a thread can have turns of another agent. The app lists those only after it has written them, and the list
+    can be damaged or gone."""
+    return meta.get("history_mode") == "legacy" or imported_ns is not None
+
+
 class _Parser:
     """Takes rows one at a time. snapshot() can be called at any point."""
 
     def __init__(self, thread, content, imported_ns=lambda thread: None):
-        self.imported_ns = imported_ns
-        # The rows since a turn began, as long as it can be one that was copied from another agent. None after that.
-        self.held = None
-        self.copied_turns = 0
+        self.gate, self.lines = _Gate(thread, imported_ns), 0
         self.keep_messages = content in ("no_tool_content", "full")
         self.keep_tools = content == "full"
         self.thread = thread
@@ -172,6 +245,7 @@ class _Parser:
         self.number = 0
         self.now = 0
         self.client = self.provider = self.model = self.tier = self.cwd = None
+        self.tier_known = False
         self.hinted = False
         # Turns that are not saved yet, the one that goes on, and the ids of all that were a request.
         self.turns, self.turn, self.requests = {}, None, set()
@@ -187,42 +261,27 @@ class _Parser:
         self.total = [0] * len(USAGE)
 
     def line(self, line):
-        self.number += 1
+        self.lines += 1
         if not line.strip():
             return
         row = load(line)
         if not isinstance(row, dict):
             self.out.bad_lines += 1
-        elif self.held is None:
-            self.take(row)
-        else:
-            self.hold(row)
-
-    def hold(self, row):
-        """Wait for a sign that Codex ran this turn itself. If none comes, another agent did."""
-        kind = as_dict(row.get("payload")).get("type") if row.get("type") == "event_msg" else None
-        if kind == BEGAN:
-            self.drop()
-        self.held.append((self.number, row))
-        if row.get("type") in OWN and parse_time(self.held[0][1].get("timestamp")) > (self.imported_ns(self.thread) or 0):
-            held, self.held = self.held, None
-            for self.number, one in held:
+            return
+        for self.number, one, own in self.gate.sort(self.lines, row):
+            if own:
                 self.take(one)
-        elif kind in (ENDED, ABORTED):
-            self.drop()
+            else:
+                self.skip(one)
 
-    def drop(self):
-        for _, row in self.held:
-            about = as_dict(row.get("payload"))
-            kind = about.get("type") if row.get("type") == "event_msg" else None
-            if kind == BEGAN:
-                self.copied_turns += 1
-            elif kind == "token_count" and self.total is not None:
-                # The total goes on from here, so it is where Codex's own turns start.
-                self.total = _counts(as_dict(as_dict(about.get("info")).get("total_token_usage"))) or self.total
-            elif kind == "thread_settings_applied":
-                self.event(about)
-        self.held = []
+    def skip(self, row):
+        """What another agent did."""
+        kind, about = _event(row), as_dict(row.get("payload"))
+        if kind == "token_count" and self.total is not None:
+            # The total goes on from here, so it is where Codex's own turns start.
+            self.total = _counts(as_dict(as_dict(about.get("info")).get("total_token_usage"))) or self.total
+        elif kind == "thread_settings_applied":
+            self.event(about)
 
     def take(self, row):
         payload = as_dict(row.get("payload"))
@@ -256,9 +315,6 @@ class _Parser:
         if meta.get("history_mode") == "paginated":
             # Such a file can begin with the total of another one. It also has every call.
             self.total = None
-        if meta.get("history_mode") == "legacy" or self.imported_ns(self.thread) is not None:
-            # The app lists its copies only after it has written them, and the list can be damaged or gone.
-            self.held = []
 
     def settings(self, about):
         self.cwd = about.get("cwd", self.cwd)
@@ -278,12 +334,12 @@ class _Parser:
             self.count(as_dict(about.get("info")))
         elif kind == "thread_settings_applied":
             settings = as_dict(about.get("thread_settings"))
-            self.tier = settings.get("service_tier")
+            self.tier, self.tier_known = settings.get("service_tier"), True
             self.provider = as_text(settings.get("model_provider_id")) or self.provider
             self.settings(settings)
-        elif kind == "user_message":
+        elif kind == ASKED:
             self.asked(kind, [as_text(about.get("message"))])
-        elif kind == "entered_review_mode":
+        elif kind == REVIEWS:
             self.asked(kind, [])
         elif kind == "raw_response_completed":
             self.reviewed(about)
@@ -296,7 +352,7 @@ class _Parser:
             if item.get("type") == "UserMessage":
                 self.asked("item", _texts(item.get("content"), ("text",)))
             elif item.get("type") == "EnteredReviewMode":
-                self.asked("entered_review_mode", [])
+                self.asked(REVIEWS, [])
             else:
                 self.failed(item.get("id"), item.get("status") in ("failed", "declined"))
 
@@ -382,9 +438,9 @@ class _Parser:
 
     def result(self, item):
         output = item.get("output", item.get("tools"))
-        # Images are left out.
-        texts = _texts(output, ("input_text", "output_text", "text"))
-        return clip("\n".join(texts)) if texts else as_json_text(output)
+        if isinstance(output, list) and any(as_dict(part).get("type") in TEXT_PARTS + OTHER_PARTS for part in output):
+            return clip("\n".join(_texts(output, TEXT_PARTS))) or None
+        return as_json_text(output)
 
     def tool(self, kind, item):
         now = self.time()
@@ -420,7 +476,8 @@ class _Parser:
     def call(self, call_id, turn_id, counts, model, start_ns, end_ns, **more):
         tokens, fast = _tokens(counts), self.tier == FAST
         turn, helper = self.turns.get(turn_id), self.out.subagent
-        known = fast or self.tier in STANDARD
+        # A reviewer does not always have the tier of the thread that asked for it.
+        known = (fast or self.tier in STANDARD) and (self.tier_known or not (helper and helper.name == REVIEWER))
         found = {
             "agent": AGENT, "session_id": self.out.session_id, "turn_id": self.request(turn_id), "id": call_id, "model": model,
             "start_ns": min(start_ns, end_ns), "end_ns": end_ns, "complete": True, "error": False, "stop_reason": None,
@@ -449,12 +506,12 @@ class _Parser:
         if response is None and counts is None:
             return
         helper = self.out.subagent
-        if helper and helper.name == REVIEWER:
+        if helper and helper.name == REVIEWER and response:
             # The thread that asked for the review has it too.
             call_id = f"{REVIEWER}:{response}"
         else:
             # A copy keeps the id of its thread.
-            call_id = f"{as_text(about.get('thread_id')) or self.thread}:{response}"
+            call_id = f"{as_text(about.get('thread_id')) or self.thread}:{response or ''}"
         if response is None or self.seen.get(call_id, total) != total:
             # Not every provider gives each answer an id of its own.
             call_id += f"#{total}"
@@ -568,51 +625,77 @@ def first_row(path):
     return as_dict(row.get("payload")) if row.get("type") == "session_meta" else {}
 
 
-def only_copied(path, about):
-    """Whether another agent did all that is in this rollout, which begins with `about`."""
-    if about.get("history_mode") != "legacy":
-        return False
-    with open(path, "rb") as handle:
-        return not any(f'"{kind}"'.encode() in line and as_dict(load(line)).get("type") == kind for line in handle for kind in OWN)
-
-
 BLOCK, FAR_ENOUGH = 64 * 1024, 32 * 1024 * 1024
 
 
-def _lines_from_end(path):
-    """The complete lines of a file, last one first."""
-    with open(path, "rb") as handle:
-        position, parts, whole = handle.seek(0, os.SEEK_END), [], False
-        stop = max(0, position - FAR_ENOUGH)
-        while position > stop:
-            size = min(BLOCK, position - stop)
-            position -= size
-            handle.seek(position)
-            pieces = handle.read(size).split(b"\n")
-            # The last piece goes on in the block after it.
-            parts.append(pieces.pop())
-            while pieces:
-                if whole:
-                    yield b"".join(reversed(parts))
-                # What follows the last line break is still being written.
-                whole, parts = True, [pieces.pop()]
-        if whole and position == 0:
+def _end_of_lines(handle, start, size):
+    """Where the last complete line ends. What follows is still being written."""
+    while size > start:
+        position = max(start, size - BLOCK)
+        handle.seek(position)
+        found = handle.read(size - position).rfind(b"\n")
+        if found >= 0:
+            return position + found + 1
+        size = position
+    return start
+
+
+def _lines_from_end(handle, start, end, most):
+    """The lines between two places where one begins, last one first, as far as `most` bytes reach."""
+    position, parts, stop = end - 1, [], max(start, end - most)
+    if position < start:
+        return
+    while position > stop:
+        size = min(BLOCK, position - stop)
+        position -= size
+        handle.seek(position)
+        pieces = handle.read(size).split(b"\n")
+        # The last piece goes on in the block after it.
+        parts.append(pieces.pop())
+        while pieces:
             yield b"".join(reversed(parts))
+            parts = [pieces.pop()]
+    if stop == start:
+        yield b"".join(reversed(parts))
 
 
-def last_turn(path):
-    """(the newest row that begins or ends a turn, the newest folder), each None when there is none."""
-    folder = None
-    for line in _lines_from_end(path):
-        # A quote inside a text is escaped, so these are never the words of someone.
-        if folder is None and b'"turn_context"' in line:
-            row = as_dict(load(line))
-            folder = as_text(as_dict(row.get("payload")).get("cwd")) if row.get("type") == "turn_context" else None
-        elif any(f'"{kind}"'.encode() in line for kind in (BEGAN, ENDED, ABORTED)):
-            row = as_dict(load(line))
-            if row.get("type") == "event_msg" and as_dict(row.get("payload")).get("type") in (BEGAN, ENDED, ABORTED):
-                return row, folder
-    return None, folder
+@dataclass(frozen=True)
+class _Look:
+    """The newest that a rollout says about its thread."""
+
+    inode: int
+    # Everything before this was looked at.
+    end: int
+    about: dict
+    # The newest row that begins or ends a turn, and the newest folder.
+    row: dict | None = None
+    folder: str | None = None
+    # Whether Codex ran a turn itself.
+    own: bool = False
+
+
+def look_at(path, before=None, mixed=lambda about: False):
+    """A _Look at a rollout. With the one from before, only what was added since is read."""
+    with open(path, "rb") as handle:
+        stat = os.fstat(handle.fileno())
+        if before is None or not before.about or before.inode != stat.st_ino or before.end > stat.st_size:
+            before = _Look(stat.st_ino, 0, first_row(path))
+        end = _end_of_lines(handle, before.end, stat.st_size)
+        row, folder, own, context = None, None, False, False
+        # A turn of Codex can be anywhere in a thread with copied ones.
+        for line in _lines_from_end(handle, before.end, end, end if mixed(before.about) else FAR_ENOUGH):
+            # A quote inside a text is escaped, so these are never the words of someone.
+            if b'"turn_context"' in line or b'"token_usage_record"' in line:
+                found = as_dict(load(line))
+                own = own or found.get("type") in OWN
+                if found.get("type") == "turn_context" and not context:
+                    context, folder = True, as_text(as_dict(found.get("payload")).get("cwd"))
+            elif row is None and any(f'"{kind}"'.encode() in line for kind in (BEGAN, ENDED, ABORTED)):
+                found = as_dict(load(line))
+                row = found if _event(found) in (BEGAN, ENDED, ABORTED) else None
+            if row and context:
+                break
+    return replace(before, end=end, row=row or before.row, folder=folder or before.folder, own=own or before.own)
 
 
 class Codex(Source):
@@ -632,6 +715,8 @@ class Codex(Source):
         super().__init__(directory)
         self._titles = None, {}
         self._imports = None, {}
+        # What live() saw last, so that it only reads what is new.
+        self._folders, self._looks = {}, {}
 
     def watches(self, parts):
         return parts[0] in (SESSIONS, ARCHIVED)
@@ -666,7 +751,8 @@ class Codex(Source):
                 found = dict(self._imports[1])
                 for record in map(as_dict, records if isinstance(records, list) else []):
                     if imported := as_text(record.get("imported_thread_id")):
-                        found[imported] = _imported_ns(as_count(record.get("imported_at")))
+                        when = as_count(record.get("imported_at"))
+                        found[imported] = max(found.get(imported, 0), _imported_ns(when) if when else 0)
                 self._imports = changed, found
         except OSError:
             pass
@@ -677,13 +763,17 @@ class Codex(Source):
         found = {}
         for path in self.find():
             try:
-                about = first_row(path)
-                if about.get("history_mode") == "legacy" or self.imported_ns(thread_of(path)) is not None:
-                    follower = self.follow(path)
-                    follower.update()
-                    if turns := follower.parser.copied_turns:
-                        found[path] = turns, follower.parser.held is None
-            except FileNotFoundError:
+                if not is_mixed(first_row(path), self.imported_ns(thread_of(path))):
+                    continue
+                gate = _Gate(thread_of(path), self.imported_ns)
+                with open(path, "rb") as handle:
+                    for line in handle:
+                        if any(mark in line for mark in MARKS) and isinstance(row := load(line), dict):
+                            gate.sort(0, row)
+                if gate.copied:
+                    found[path] = gate.copied, gate.own
+            except OSError:
+                # Reading the newest sessions reports it, when it matters.
                 continue
         return found
 
@@ -703,21 +793,53 @@ class Codex(Source):
 
     originals = staticmethod(remove_copies)
 
+    def _listing(self, folder):
+        """([folders], [rollouts]) in a folder. It is only read again when something was added to it."""
+        try:
+            changed = folder.stat().st_mtime_ns
+            if (kept := self._folders.get(folder)) and kept[0] == changed:
+                return kept[1]
+            with os.scandir(folder) as entries:
+                entries = [(entry.is_dir(follow_symlinks=False), folder / entry.name) for entry in entries]
+        except OSError:
+            return [], []
+        found = [path for inside, path in entries if inside], [path for inside, path in entries if not inside and thread_of(path)]
+        if time.time_ns() - changed > 2 * SECOND:
+            # Or something that is added in this moment could have the same time.
+            self._folders[folder] = changed, found
+        return found
+
     def open_rollouts(self, threads):
         """{thread: its newest file} of some threads. Going back to an earlier point can begin another file."""
-        found = {}
-        for path in self._files(".jsonl", (SESSIONS,)):
-            if (thread := thread_of(path)) in threads:
-                try:
-                    found[thread] = max(found.get(thread, (0, path)), (path.stat().st_mtime_ns, path))
-                except OSError:
-                    continue
+        found, folders = {}, [self.root / SESSIONS]
+        while folders:
+            inside, paths = self._listing(folders.pop())
+            folders += inside
+            for path in paths:
+                if (thread := thread_of(path)) in threads:
+                    try:
+                        found[thread] = max(found.get(thread, (0, path)), (path.stat().st_mtime_ns, path))
+                    except OSError:
+                        continue
         return {thread: path for thread, (_, path) in found.items()}
+
+    def looks(self, paths):
+        """{thread: a _Look, None for a thread that only has copied turns, or the error} for open threads."""
+        found, kept = {}, {}
+        for thread, path in paths.items():
+            mixed = lambda about: is_mixed(about, self.imported_ns(thread))
+            try:
+                kept[path] = look = look_at(path, self._looks.get(path), mixed)
+                found[thread] = None if look.row and not look.own and mixed(look.about) else look
+            except (OSError, ValueError) as error:
+                found[thread] = error
+        self._looks = kept
+        return found
 
     def live(self, proc=PROC):
         from stintd import live
 
-        return live.codex(self.directory, proc)
+        return live.codex(self.directory, proc, self)
 
     def live_folders(self):
         locks = self.root / LOCKS

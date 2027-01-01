@@ -81,9 +81,11 @@ def command(pid, proc=PROC):
 def arguments(pid, proc=PROC):
     """The command line of a program, or [] if it is gone."""
     try:
-        return [os.fsdecode(part) for part in (proc / str(pid) / "cmdline").read_bytes().split(b"\0")[:-1]]
+        # A program that changed it can leave out the last separator, or add more.
+        line = (proc / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
     except OSError:
         return []
+    return [os.fsdecode(part) for part in line.split(b"\0")] if line else []
 
 
 def environment(pid, proc=PROC):
