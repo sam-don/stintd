@@ -31,6 +31,7 @@ from stintd.antigravity import AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude, Cowork
 from stintd.codex import Codex
 from stintd.events import Turn, to_json
+from stintd.gemini_cli import GeminiCli
 from stintd.otlp_source import OtlpSource, spool_dir
 from stintd.settings import Settings
 from stintd.source import Source, SourceError
@@ -236,6 +237,7 @@ class Contract(unittest.TestCase):
             (test_otlp_in.Traces, "test_one_trace_is_one_turn", lambda c: OtlpSource(c.root)),
             (None, "", lambda c: Claude(FIXTURES / "claude")),
             (None, "", lambda c: Codex(FIXTURES / "codex")),
+            (None, "", lambda c: GeminiCli(FIXTURES / "gemini-cli")),
             (test_codex.State, "test_an_editor_or_terminal_owns_its_process", lambda c: Codex(c.home)),
             (None, "", lambda c: AntigravityAcp(FIXTURES / "antigravity-acp" / "providers" / "antigravity")),
         ):
@@ -305,6 +307,7 @@ class Contract(unittest.TestCase):
     def test_the_guard_keeps_what_the_fixtures_expect(self):
         for kind, folder, expected in ((Claude, FIXTURES / "claude", FIXTURES / "claude"),
                                        (Codex, FIXTURES / "codex", FIXTURES / "codex"),
+                                       (GeminiCli, FIXTURES / "gemini-cli", FIXTURES / "gemini-cli"),
                                        (AntigravityAcp, FIXTURES / "antigravity-acp" / "providers" / "antigravity",
                                         FIXTURES / "antigravity-acp")):
             source = guard.Guarded(kind, folder)

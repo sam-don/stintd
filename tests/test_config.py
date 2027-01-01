@@ -231,7 +231,7 @@ class Collection(SyncCase):
         write_config(self.state / "stintd", {
             "sources": {"claude": {"directories": [str(path) for path in directories]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         return {"XDG_CONFIG_HOME": str(self.state), "HOME": str(self.state / "home"),
                 "CLAUDE_CONFIG_DIR": str(self.config)}
@@ -277,7 +277,7 @@ class Collection(SyncCase):
         write_config(self.state / "cfg" / "stintd", {
             "sources": {"claude": {"directories": [str(self.config), str(other)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}}
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}}
         })
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
@@ -286,7 +286,7 @@ class Collection(SyncCase):
         write_config(self.state / "cfg" / "stintd", {
             "sources": {"claude": {"directories": [str(self.config)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}}
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}}
         })
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
@@ -425,7 +425,7 @@ class Collection(SyncCase):
         write_config(self.state / "stintd", {
             "sources": {"grok": {"directories": [str(self.state / "grok-a"), str(second)]},
                         **{name: {"enabled": False} for name in
-                           ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         env = {"XDG_CONFIG_HOME": str(self.state), "HOME": str(self.state / "home"),
                "GROK_HOME": str(self.state / "grok-a")}
@@ -449,7 +449,7 @@ class Collection(SyncCase):
         write_config(self.state / "stintd", {
             "sources": {"grok": {"directories": [str(self.state / "grok-a")]},
                         **{name: {"enabled": False} for name in
-                           ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
@@ -508,7 +508,7 @@ class Collection(SyncCase):
                 write_config(self.state / f"cfg-{order[0].name}" / "stintd", {
                     "sources": {"claude": {"directories": [str(path) for path in order]},
                                 **{name: {"enabled": False} for name in
-                                   ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                                   ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
                 })
                 out = io.StringIO()
                 with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
@@ -652,7 +652,7 @@ class Reload(SyncCase):
             "metrics_url": f"{self.backend.url}/v1/metrics",
             "sources": {"claude": {"directories": [str(self.config), str(extra)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         self.service.load_settings()
         self.assertIs(next(iter(self.service.collector.followers.values()))[0], follower)
@@ -667,7 +667,7 @@ class Reload(SyncCase):
             "metrics_url": f"{self.backend.url}/v1/metrics",
             "sources": {"claude": {"enabled": enabled, "directories": [str(self.config)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
 
     def test_disable_then_enable_records_once(self):
@@ -751,7 +751,7 @@ class Reload(SyncCase):
             "metrics_url": f"{self.backend.url}/v1/metrics",
             "sources": {"claude": {"directories": [str(self.config), str(nested)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         self.service.load_settings()
         self.service.work()
@@ -760,7 +760,7 @@ class Reload(SyncCase):
             "metrics_url": f"{self.backend.url}/v1/metrics",
             "sources": {"claude": {"directories": [str(nested)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         self.service.load_settings()
         watched = {folder for folder, _ in self.watcher.folders.values()}
@@ -794,7 +794,7 @@ class Reload(SyncCase):
             "metrics_url": f"{self.backend.url}/v1/metrics",
             "sources": {"claude": {"directories": [str(self.config), str(other)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         env = {"XDG_CONFIG_HOME": str(self.settings.directory.parent), "HOME": str(self.state / "home")}
         with mock.patch.dict(os.environ, env):
@@ -806,7 +806,7 @@ class Reload(SyncCase):
                 "metrics_url": f"{self.backend.url}/v1/metrics",
                 "sources": {"claude": {"directories": [str(other), str(self.config)]},
                             **{name: {"enabled": False} for name in
-                               ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                               ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
             })
             self.service.load_settings()
         self.assertEqual(self.service.look_at, 0)
@@ -857,7 +857,7 @@ class LiveAndDoctor(SyncCase):
         write_config(self.state / "stintd", {
             "sources": {"claude": {"directories": [str(self.config), str(other)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         env = {"XDG_CONFIG_HOME": str(self.state), "HOME": str(self.state / "home")}
         with mock.patch.dict(os.environ, env):
@@ -945,7 +945,7 @@ class LiveAndDoctor(SyncCase):
         write_config(self.state / "stintd", {
             "sources": {"claude": {"directories": [str(blocked), str(other)]},
                         **{name: {"enabled": False} for name in
-                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}},
+                           ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "gemini-cli")}},
         })
         env = {"XDG_CONFIG_HOME": str(self.state), "HOME": str(self.state / "home")}
         settings = Settings(self.state / "stintd")

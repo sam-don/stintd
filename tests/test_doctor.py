@@ -151,7 +151,7 @@ class Doctor(SyncCase):
         self.assertEqual({self.examine()[n].status for n in ("traces", "metrics")}, {"fail"})
 
     def test_the_command(self):
-        nowhere = dict.fromkeys(("HOME", "GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME"), "/nonexistent")
+        nowhere = dict.fromkeys(("HOME", "GROK_HOME", "CODEX_HOME", "GEMINI_CLI_HOME", "XDG_DATA_HOME"), "/nonexistent")
         env = {**nowhere, "CLAUDE_CONFIG_DIR": str(self.config), "XDG_CONFIG_HOME": str(self.temp / "c"),
                "XDG_STATE_HOME": str(self.temp / "s")}
         results = []

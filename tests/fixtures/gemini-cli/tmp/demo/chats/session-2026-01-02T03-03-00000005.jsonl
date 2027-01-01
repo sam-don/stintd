@@ -1,0 +1,10 @@
+{"sessionId": "00000005-0000-4000-8000-000000000000", "projectHash": "111b1182b4b056ca80f7335964bf62c7940d4990fccce4f5b91db3170297fb04", "startTime": "2026-01-02T03:03:20.000Z", "lastUpdated": "2026-01-02T03:03:20.000Z", "kind": "main"}
+{"id": "p7", "timestamp": "2026-01-02T03:03:22.000Z", "type": "user", "content": [{"text": "hello"}]}
+{"$set": {"lastUpdated": "2026-01-02T03:03:22.000Z"}}
+{"id": "c1", "timestamp": "2026-01-02T03:03:23.000Z", "type": "gemini", "content": "Hi.", "thoughts": [{"subject": "SECRET", "description": "thought", "timestamp": "2026-01-02T03:03:23.000Z"}], "tokens": {"input": 100, "output": 2, "cached": 0, "thoughts": 0, "tool": 0, "total": 102}, "model": "gemini-3.5-flash-lite"}
+{"$set": {"lastUpdated": "2026-01-02T03:03:23.000Z"}}
+{"id": "p8", "timestamp": "2026-01-02T03:03:25.000Z", "type": "user", "content": [{"text": "go on"}]}
+{"$set": {"lastUpdated": "2026-01-02T03:03:25.000Z"}}
+{"id": "c2", "timestamp": "2026-01-02T03:03:26.000Z", "type": "gemini", "content": "", "thoughts": [{"subject": "SECRET", "description": "thought", "timestamp": "2026-01-02T03:03:26.000Z"}], "tokens": {"input": 110, "output": 3, "cached": 0, "thoughts": 0, "tool": 0, "total": 113}, "model": "gemini-3.5-flash-lite"}
+{"$set": {"lastUpdated": "2026-01-02T03:03:26.000Z"}}
+{"id": "c2", "timestamp": "2026-01-02T03:03:26.000Z", "type": "gemini", "content": "", "thoughts": [{"subject": "SECRET", "description": "thought", "timestamp": "2026-01-02T03:03:26.000Z"}], "tokens": {"input": 110, "output": 3, "cached": 0, "thoughts": 0, "tool": 0, "total": 113}, "model": "gemini-3.5-flash-lite", "toolCalls": [{"id": "t1", "name": "list_directory", "args": {}, "status": "scheduled", "timestamp": "2026-01-02T03:03:26.000Z", "displayName": "list_directory", "description": "SECRET description", "renderOutputAsMarkdown": false}]}

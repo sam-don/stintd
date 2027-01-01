@@ -66,7 +66,7 @@ class Case(unittest.TestCase):
         self.claude = self.temp / ".claude"
         for folder in (self.t3 / "provider-processes", self.herdr, self.claude / "sessions", self.claude / "projects"):
             folder.mkdir(parents=True)
-        nowhere = dict.fromkeys(("GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), str(self.temp / "nowhere"))
+        nowhere = dict.fromkeys(("GROK_HOME", "CODEX_HOME", "GEMINI_CLI_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), str(self.temp / "nowhere"))
         patch = mock.patch.dict(os.environ, nowhere | {
             "HOME": str(self.temp), "CLAUDE_CONFIG_DIR": str(self.claude), "T3CODE_HOME": str(self.temp / "t3"),
             "XDG_STATE_HOME": str(self.temp / "state")})

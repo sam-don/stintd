@@ -403,7 +403,7 @@ class Claude(SpoolCase):
 
 class OtherLogs(SpoolCase):
     # Its files count, unless the user says otherwise.
-    CODEX = {"codex": "logs"}
+    CODEX, GEMINI = {"codex": "logs"}, {"gemini-cli": "logs"}
 
     def test_codex(self):
         self.send(logs(
@@ -426,14 +426,14 @@ class OtherLogs(SpoolCase):
             log("gen_ai.client.inference.operation.details", 5, gen_ai__usage__input_tokens=1000,
                 gen_ai__usage__output_tokens=50, session__id="g1"),
             service="gemini-cli",
-        ))
+        ), self.GEMINI)
         call, = self.events()
         self.assertEqual((call.agent, call.tokens, call.turn_id), ("gemini-cli", Tokens(305, 700, 0, 0, 80, 30), "p"))
 
     def test_gemini_without_a_count_of_thoughts(self):
         used = {"model": "made-up", "input_token_count": 100, "output_token_count": 50, "session__id": "g1"}
         self.send(logs(log("gemini_cli.api_response", 5, **used), log("gemini_cli.api_response", 6, thoughts_token_count=0, **used),
-                       service="gemini-cli"))
+                       service="gemini-cli"), self.GEMINI)
         self.assertEqual([(c.tokens.output, c.tokens.reasoning) for c in self.events()], [(50, None), (50, 0)])
 
     def test_the_standard_event(self):

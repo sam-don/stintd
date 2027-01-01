@@ -21,7 +21,7 @@ SCOPE = {"name": "stintd", "version": __version__}
 MESSAGE_CONTENT = ("stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages")
 TOOL_CONTENT = ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
 # Grok Build and Codex are not here, because they also run models of other makers.
-PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai"}
+PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai", "gemini-cli": "gcp.gen_ai"}
 PROJECT_MODES = ("none", "folder", "full")
 DEFAULT_PROJECT = "none"
 PROJECT_NAME = "stintd.project.name"
@@ -131,6 +131,10 @@ def _own_id(event):
         # stintd puts the thread or turn before it, because not every provider gives unique ones. See codex.py.
         _, mark, own = event.id.partition(":" if event.type == "model_call" else "/")
         return own.partition("#")[0] or None if mark else None
+    if event.agent == "gemini-cli" and event.type == "tool_call":
+        # The answer that asked for it comes first. See gemini_cli.py.
+        _, mark, own = event.id.partition("/")
+        return event.id if not mark else None if own.startswith("#") else own
     return event.id
 
 
