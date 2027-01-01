@@ -40,6 +40,7 @@ from stintd.transcript import parse_time
 from stintd.watcher import Watcher
 import test_agents
 import test_apps
+import test_grok_sdk
 import test_opencode_cowork
 import test_otlp_in
 
@@ -228,6 +229,8 @@ class Contract(unittest.TestCase):
             (test_opencode_cowork.OpenCodeCase, "test_a_turn", lambda c: c.source),
             (test_opencode_cowork.OpenCodeCase, "test_subagents", lambda c: c.source),
             (test_opencode_cowork.ClaudeDesktop, "test_cowork_sessions", lambda c: Cowork(c.temp / "Claude" / "local-agent-mode-sessions")),
+            (test_grok_sdk.Fixtures, "test_tools", lambda c: c.source),
+            (test_grok_sdk.State, "test_working_and_then_open", lambda c: c.source),
             (test_otlp_in.Traces, "test_one_trace_is_one_turn", lambda c: OtlpSource(c.root)),
             (None, "", lambda c: Claude(FIXTURES / "claude")),
             (None, "", lambda c: AntigravityAcp(FIXTURES / "antigravity-acp" / "providers" / "antigravity")),

@@ -20,6 +20,9 @@ from stintd.transcript import originals_first
 # A file quiet for this long is forgotten, and read from the start if it changes.
 FOLLOW_NS = 3600 * SECOND
 RETRY_READ_NS = 300 * SECOND
+# Modification times move in steps: a few milliseconds on many systems, and up to two seconds on some
+# file systems. Until a step has passed, another write can leave the time as it is.
+TIME_STEP_NS = 2 * SECOND
 # Save this many events at a time, so a long history can be sent before the queue is full.
 GROUP_EVENTS = 1000
 
@@ -45,6 +48,16 @@ STATE = "state.db"
 
 def open_store(directory, now_ns, sources=None):
     return Store(directory / STATE, socket.gethostname(), now_ns, sources)
+
+
+def _to_save(stat, looked_ns):
+    """The (size, time) to remember of a file, given when it was looked at.
+
+    A database often keeps its size. So when it was written just now, its time is left out, and it is
+    read again at the next look, whatever that finds.
+    """
+    size, changed_ns = stat
+    return (size, -1) if abs(looked_ns - changed_ns) < TIME_STEP_NS else stat
 
 
 class Collector:
@@ -118,11 +131,13 @@ class Collector:
         read = []
         for owner, path in owned:
             try:
+                # The time of files is that of the computer, so `now_ns` does not do.
+                looked_ns = time.time_ns()
                 stat = owner.stat(path)
                 if not self.store.needs_reading(path, stat, now_ns):
                     continue
                 follower, _ = self.followers.get(path) or (owner.follow(path, content=self.content), None)
-                read.append((path, stat, follower.update(), owner))
+                read.append((path, _to_save(stat, looked_ns), follower.update(), owner))
                 self.followers[path] = follower, now_ns
             except FileNotFoundError:
                 self.followers.pop(path, None)

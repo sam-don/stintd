@@ -29,7 +29,7 @@ stintd combines three things, from
    the canary. Made-up files cannot notice that an agent has changed
    ([CONTRIBUTING.md](CONTRIBUTING.md#the-canary)).
 
-The canary does not cover the desktop apps, sessions that wait for a permission
+The canary does not cover Grok Build's SDK, the desktop apps, sessions that wait for a permission
 or a question, or subagents. Run `python3 canary/agents.py grok` locally for
 Grok CLI 2 ([CONTRIBUTING.md](CONTRIBUTING.md#the-canary)).
 
@@ -43,14 +43,14 @@ The first live view is an Omarchy bar plugin, kept in its own repository
 PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-For the Claude and Antigravity ACP transcript parsers, change
+For the Claude, Antigravity ACP, and Grok Build SDK parsers, change
 `tests/make_fixtures.py` and regenerate `expected.jsonl`:
 
 ```bash
 PYTHONPATH=src python3 tests/make_fixtures.py
 ```
 
-For Antigravity CLI, Grok, the desktop apps, OpenCode, and Cowork, change the
+For Antigravity CLI, Grok CLI, the desktop apps, OpenCode, and Cowork, change the
 made-up data in `tests/test_agents.py`, `tests/test_apps.py`, and
 `tests/test_opencode_cowork.py`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 

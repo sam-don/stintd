@@ -22,11 +22,12 @@ from stintd import claude_state, grok_app, hook, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
+from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
-from stintd.processes import PROC, command, started_ms
+from stintd.processes import PROC, command, process_start, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
-from stintd.transcript import as_count, as_dict, as_text, read_only
+from stintd.transcript import as_count, as_dict, as_text, parse_time, read_only
 from stintd.wire import fields, message, whole
 
 MILLISECOND = 1_000_000
@@ -318,6 +319,62 @@ def opencode(root=None, proc=PROC, state_home=None):
     return sessions
 
 
+# Grok Build's SDK. Its index has the status of each run and the process that runs it. While an agent is
+# open, that process also has the database with its messages open.
+
+SDK_STATES = {"FINISHED": "idle", "CANCELLED": "idle", "EXPIRED": "idle", "ERROR": "error"}
+
+
+def _sdk_owner(run_id, about, resume, proc):
+    """The process of a run, or None if it is gone."""
+    owners = [as_dict(load(about).get("localRunOwner")), as_dict(load(resume).get("owner"))]
+    owner = next((o for o in owners if o.get("runId") == run_id), {})
+    pid, ticks = as_count(owner.get("pid")), owner.get("startTimeTicks")
+    start = process_start(pid, proc) if pid else None
+    # A pid is used again, so the start time must match too. The SDK only leaves it out if it cannot read it.
+    return pid if start is not None and (ticks is None or type(ticks) is int and ticks == int(start)) else None
+
+
+def grok_sdk(home=None, proc=PROC):
+    sessions, locks = [], None
+    for path in GrokSdk(home).find():
+        try:
+            with read_only(path, keep_index=True) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+                if not columns:
+                    # The SDK made the file just now.
+                    continue
+                # Older versions do not have it.
+                resume = "r.resume" if "resume" in columns else "NULL"
+                rows = db.execute(f"""
+                    SELECT a.agent_id, a.workspace_ref, a.metadata_json, r.run_id, r.status, r.started_at, r.updated_at, {resume}
+                    FROM agents a JOIN runs r ON r.agent_id = a.agent_id AND r.turn_number = (
+                        SELECT max(turn_number) FROM runs WHERE agent_id = a.agent_id AND status != 'QUEUED')
+                    ORDER BY a.agent_id
+                """).fetchall()
+        except (OSError, sqlite3.Error):
+            # It must not hide the others. The collector reports it.
+            continue
+        for agent_id, cwd, about, run_id, status, started, updated, resume in rows:
+            pid = _sdk_owner(run_id, about, resume, proc)
+            if pid is None:
+                continue
+            state, since = "working", started
+            if status != "RUNNING":
+                locks = lock_holders(proc) if locks is None else locks
+                try:
+                    held = locks.get(os.stat(f"{database(path, agent_id)}-shm").st_ino, [])
+                except OSError:
+                    held = []
+                if not any(holder == pid and first == OPEN_BYTE for _, holder, first in held):
+                    continue
+                state, since = SDK_STATES.get(status, "unknown"), updated
+            # Whether a tool waits for the user is not written down. T3 Code knows it for its own sessions.
+            sessions.append(Session("grok", agent_id, state, "native", None, parse_time(since) // MILLISECOND or None,
+                                    pid, as_text(cwd), client="sdk"))
+    return sessions
+
+
 def _live_one(source, proc=PROC):
     return source.live(proc)
 
@@ -418,7 +475,7 @@ def read_all(readers=None, sources=None, look=None):
     if readers is None or look:
         look = look or orchestrator.Look()
         # Someone who left out an agent's usual folder does not want the sessions in it.
-        # herdr and T3 Code name the command line of an agent. The apps have other ids.
+        # herdr only knows the command line of an agent, and T3 Code the source that it runs.
         shown = None if sources is None else {s.id for s in sources if getattr(s, "configured", None) == "default"}
         unique = _name_acp(look.add_to(unique, shown), sources)
         problems += look.problems

@@ -15,6 +15,7 @@ ROOT = Path(_FOLDER.name).resolve()
 FOLDERS = {
     "HOME": ROOT / "home", "XDG_CONFIG_HOME": ROOT / "config", "XDG_DATA_HOME": ROOT / "data",
     "XDG_STATE_HOME": ROOT / "state", "XDG_RUNTIME_DIR": ROOT / "run",
+    "APPDATA": ROOT / "appdata",
 }
 # These replace a folder in HOME, so without them HOME decides.
 UNSET = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "T3CODE_HOME")

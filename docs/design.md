@@ -55,6 +55,8 @@ With no backend configured, the live view still works.
   Linux will not watch all the folders.
 - Only new, complete lines of a file are read. A file that was replaced or rewritten is
   read again from the start.
+- A session is read when its size or its time of change differs from the last look. That time moves in
+  steps, so a session that changed less than two seconds before a look is read again at the next one.
 - Databases are opened read-only, in a way that leaves no files beside them.
 - The service keeps no more content in memory than the [mode](#privacy) allows, and only the
   start of long texts. It forgets an event once it is saved.
@@ -159,6 +161,7 @@ documented and it may change, so an unrecognised status is `unknown`.
 | Antigravity CLI and app | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
 | Grok Build CLI 2 | `session-writers/<id>.lock` is locked | `grok-started-run` exists | The unfinished tool is `AskQuestion` |
 | Grok Build app | It works | Its last turn has no end, and the app runs | A tool of that turn is `pending` |
+| Grok Build SDK | It works, or its process has the agent's `store.db` open | Its last run is `RUNNING`, and the process that runs it exists | Only T3 Code knows |
 | OpenCode 2 | It works | `time_busy` is after `time_idle`, and OpenCode runs | Its server lists a permission request or a form |
 
 - The kernel lists held locks in `/proc/locks`, so a killed agent never looks alive.
@@ -169,6 +172,10 @@ documented and it may change, so an unrecognised status is `unknown`.
 - An OpenCode or Grok Build app session is only listed during a turn, because they do not
   record which ones are open. If OpenCode runs with a private server, a session that waits shows as
   `working`.
+- Grok Build's SDK records the process id of each run with its start time, so a run that was killed
+  never looks alive. It does not write down that a tool waits for the user. In T3 Code that is known
+  from T3 Code, and elsewhere such a session shows as `working`.
+- T3 Code calls Grok Build `cursor`, its old name. It runs it with the SDK.
 - To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
   own command. It only sends them to this computer, and only reads.
 
@@ -209,12 +216,13 @@ Both run agents for the user. stintd only reads their files, and shows each sess
   has the same value, herdr was started from T3 Code, and herdr is the nearest.
 - When something cannot be read, a session has no orchestrator in that look, but what was
   saved about it is kept.
-- An app or a server that runs many sessions in one process has no orchestrator from its process.
+- An app, a server, or a program that uses an SDK can run many sessions in one process, so its process
+  says nothing about their orchestrator.
 - What an earlier T3 Code server left running is `unknown`, and nothing is shown for a server
   that has stopped.
 - A session that only an orchestrator knows is shown when the `default` directory of the
-  agent's command line is read. The folder of an app does not count. For Antigravity in
-  T3 Code it is the `default` directory of `antigravity-acp`.
+  agent's command line is read. The folder of an app does not count. In T3 Code it is the
+  `default` directory of `antigravity-acp` for Antigravity, and of `grok-sdk` for Grok Build.
 
 ### The socket
 
