@@ -19,7 +19,7 @@ from stintd.grok_sdk import NAME as GROK_SDK
 from stintd.grok_sdk import STORE, GrokSdk
 from stintd.opencode import NAME, OpenCode
 from stintd.settings import SourceConfig
-from stintd.source import SourceError
+from stintd.source import SourceError, home_dir
 
 
 def default_directory(source_id, environ=os.environ):
@@ -44,7 +44,7 @@ def is_external(source):
 def expand_directory(entry, source_id, environ=os.environ):
     if entry == "default":
         return default_directory(source_id, environ)
-    home = Path(environ.get("HOME") or Path.home())
+    home = home_dir(environ)
     if entry == "~":
         return home
     if entry.startswith("~/"):

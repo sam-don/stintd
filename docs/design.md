@@ -201,8 +201,8 @@ Both run agents for the user. stintd only reads their files, and shows each sess
 - What an earlier T3 Code server left running is `unknown`, and nothing is shown for a server
   that has stopped.
 - A session that only an orchestrator knows is shown when the `default` directory of the
-  agent's command line is read. The folder of an app does not count. For Antigravity in
-  T3 Code it is the `default` directory of `antigravity-acp`.
+  agent's command line is read. The folder of an app does not count. In T3 Code it is the
+  `default` directory of `antigravity-acp` for Antigravity, and of `grok-sdk` for Grok Build.
 
 ### The socket
 

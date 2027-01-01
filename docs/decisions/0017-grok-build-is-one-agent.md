@@ -15,8 +15,13 @@ split one product in two.
   the folder differs.
 - A path is added when the app's own code, its documentation, or a real store confirms it. Until then
   it is listed as not read in [events](../events.md#grok-build).
-- Grok Build also runs models of other makers. A trace names the provider only when the name of the
-  model shows it, and otherwise leaves it out.
+- T3 Code's `cursor` driver always means `grok`, whatever the session id looks like. T3 Code runs
+  Grok Build with the SDK, so in the live view the sessions that only T3 Code knows belong to
+  `grok-sdk` and not to `grok`, as [decision 14](0014-t3-code-antigravity-folders.md) does for
+  Antigravity. Turning off `grok-sdk` hides them, and turning off `grok` no longer does.
+- Grok Build also runs models of other makers. A trace names xAI as the provider of a model call only
+  when the name of its model starts with `grok-`. Any other call, and every turn and tool call, has no
+  provider, also when the name shows another maker.
 - If a product is renamed later, its saved agent name stays.
 
 Considered and not chosen:

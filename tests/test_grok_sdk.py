@@ -365,6 +365,59 @@ class Reading(Case):
             self.assertEqual(Collector(store, [self.source], origins=lambda _: {}).collect(upgraded), (2, []))
             self.assertEqual(store.counters(), [], version)
 
+    def test_an_update_from_0_1_0_counts_nothing_twice(self):
+        """Its database has the same version as now, and sessions of the CLI and the app as agent grok."""
+        from test_agents import BASE, GrokHome
+        from test_apps import GrokBuild
+
+        # Every older session is from between the two.
+        installed, updated = DAY - SECOND, BASE + 3600 * SECOND
+        command_line, app = GrokHome(self.temp / ".grok"), GrokBuild("run")
+        command_line.save("s1", [("t1", 1000, [("a", 2000, 3000)])], usage=[("t1", 10, 3, 1000, 900, 50)])
+        app.setUp()
+        self.addCleanup(app.doCleanups)
+        app.ask("a", "q", 1000)
+        app.message("a", "end", 5000, turnDurationMs=5500)
+        app.about("a")
+        agent = self.agent()
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5), checkpoint=False)
+        before, state = [command_line.source, app.source], self.temp / "state.db"
+
+        def opened(sources, now):
+            store = Store(state, "host", now, sources)
+            self.addCleanup(store.close)
+            store.ensure_roots(sources, now)
+            return store, Collector(store, sources, origins=lambda _: {})
+
+        rows = lambda store: {name: store.db.execute(f"SELECT * FROM {name} WHERE id NOT LIKE 'run-%' ORDER BY id").fetchall()
+                              for name in ("turns", "model_calls", "tool_calls")}
+        amounts = lambda store: {(c.name, *c.labels.items()): c.value for c in store.counters()}
+        store, collector = opened(before, installed)
+        self.assertEqual(collector.collect(updated - SECOND), (5, []))
+        saved, counted = rows(store), amounts(store)
+        self.assertEqual(set(store.db.execute("SELECT agent, client FROM turns")), {("grok", "cli"), ("grok", "app")})
+        self.assertEqual(sum(value for key, value in counted.items() if key[0] == "stintd.turns"), 2)
+        self.assertEqual(store.db.execute("SELECT value FROM meta WHERE key = 'roots_ready'").fetchone(), (1,))
+        store.close()
+
+        store, collector = opened([*before, self.source], updated)
+        self.assertEqual(collector.collect(updated), (2, []))
+        self.assertEqual((rows(store), amounts(store)), (saved, counted))
+        # A second start reads the same files again.
+        store.db.execute("DELETE FROM files")
+        store.close()
+        store, collector = opened([*before, self.source], updated + SECOND)
+        self.assertEqual(collector.collect(updated + SECOND), (0, []))
+        self.assertEqual((rows(store), amounts(store)), (saved, counted))
+        # What happens from now on does count, apart from the rest.
+        later = dict.fromkeys(("created_at", "started_at", "updated_at", "finished_at"), "2026-12-20T12:00:00.000Z")
+        agent.run("q2", "FINISHED", 910, 913, sdk_usage(7), checkpoint=False, **later)
+        self.assertEqual(collector.collect(updated + 7200 * SECOND), (2, []))
+        new = {key: value for key, value in amounts(store).items() if key not in counted}
+        self.assertEqual({key: value for key, value in amounts(store).items() if key in counted}, counted)
+        self.assertEqual([value for key, value in new.items() if key[0] == "stintd.turns"], [1])
+        self.assertEqual({dict(key[1:])["client"] for key in new if "client" in dict(key[1:])}, {"sdk"})
+
     def test_an_index_in_another_form(self):
         path = self.source.root / "w" / "sdk-agent-store" / "h" / "index.db"
         path.parent.mkdir(parents=True)
