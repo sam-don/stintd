@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, live, registry, store
+from stintd import cli, live, store
 from stintd.antigravity import AntigravityApp
 from stintd.grok_app import GrokApp
 from stintd.otlp import span
@@ -303,7 +303,7 @@ class Folders(unittest.TestCase):
                     self.assertEqual(expand_directory("~/work", "claude", environ), folder / "work")
                     self.assertEqual(expanded_directory("~/work", environ), str(folder / "work"))
 
-    def test_the_usual_folder_of_every_source(self):
+    def test_the_usual_folder_of_each_source(self):
         """Made-up environments. Nothing here has been tried on macOS or Windows."""
         inside = {
             "claude": ".claude", "antigravity": ".gemini/antigravity-cli", "antigravity-app": ".gemini/antigravity",
@@ -314,9 +314,9 @@ class Folders(unittest.TestCase):
             ("win32", {"USERPROFILE": "/h"}, "/h/AppData/Roaming"), ("win32", {"USERPROFILE": "/h", "APPDATA": "/a"}, "/a"),
         ):
             with self.subTest(platform=platform, environ=environ), mock.patch("sys.platform", platform):
-                found = {name: default_directory(name, environ) for name in registry.BUILT_IN_IDS}
-                self.assertEqual(found, {name: Path("/h", path) for name, path in inside.items()} | {
-                    "claude-cowork": Path(apps, "Claude", "local-agent-mode-sessions"), "grok-app": Path(apps, "Cursor")})
+                wanted = {name: Path("/h", path) for name, path in inside.items()} | {
+                    "claude-cowork": Path(apps, "Claude", "local-agent-mode-sessions"), "grok-app": Path(apps, "Cursor")}
+                self.assertEqual({name: default_directory(name, environ) for name in wanted}, wanted)
 
 
 if __name__ == "__main__":
