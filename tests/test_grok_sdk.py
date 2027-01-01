@@ -184,6 +184,28 @@ class Reading(Case):
         self.assertEqual(collector.collect(DAY + 7500 * SECOND), (0, []))
         self.assertEqual(len(self.saved(store)), 2)
 
+    def test_a_write_that_changes_neither_the_size_nor_the_time(self):
+        """The time of a file moves in steps, and SQLite writes a page again in its place."""
+        _, collector = self.collector()
+        agent = self.agent()
+        agent.run("q1", "RUNNING", 0, checkpoint=False)
+        before = self.source.stat(agent.index)
+
+        def look(at, later_ns):
+            with mock.patch("stintd.sync.time.time_ns", return_value=before[1] + later_ns), \
+                    mock.patch.object(GrokSdk, "follow", autospec=True, side_effect=GrokSdk.follow) as opened:
+                collector.followers.clear()
+                return collector.collect(DAY + at * SECOND), opened.call_count
+
+        self.assertEqual(look(3600, 1), ((0, []), 1))
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5), checkpoint=False)
+        os.utime(agent.index, ns=(before[1], before[1]))
+        self.assertEqual(self.source.stat(agent.index), before)
+        self.assertEqual(look(3700, 2), ((2, []), 1))
+        # After a while nothing can be missed any more, so it is read once more and then left alone.
+        self.assertEqual(look(3800, 3 * SECOND), ((0, []), 1))
+        self.assertEqual(look(3900, 4 * SECOND), ((0, []), 0))
+
     def test_tokens_that_come_after_the_end(self):
         store, collector = self.collector()
         agent = self.agent()

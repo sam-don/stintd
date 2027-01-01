@@ -55,6 +55,8 @@ With no backend configured, the live view still works.
   Linux will not watch all the folders.
 - Only new, complete lines of a file are read. A file that was replaced or rewritten is
   read again from the start.
+- A session is read when its size or its time of change differs from the last look. That time moves in
+  steps, so a session that changed less than two seconds before a look is read again at the next one.
 - Databases are opened read-only, in a way that leaves no files beside them.
 - The service keeps no more content in memory than the [mode](#privacy) allows, and only the
   start of long texts. It forgets an event once it is saved.
