@@ -158,6 +158,8 @@ class Fixtures(Case):
         self.assertEqual(sent(self.tools["a1/t1"])["gen_ai.tool.call.id"], "t1")
         # What the receiver saved has nothing in front of it.
         self.assertEqual(sent(replace(self.tools["a1/t1"], id="t1"))["gen_ai.tool.call.id"], "t1")
+        # The ids of other agents can look like this.
+        self.assertEqual(sent(replace(self.tools["a1/t1"], agent="opencode"))["gen_ai.tool.call.id"], "a1/t1")
         self.assertEqual({sent(e)["gen_ai.provider.name"] for e in self.events}, {"gcp.gen_ai"})
 
     def test_the_guard_accepts_all_of_it(self):
