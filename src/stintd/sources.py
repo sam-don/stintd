@@ -12,6 +12,8 @@ from pathlib import Path
 from stintd import guard, registry
 from stintd.antigravity import LOG, Antigravity, AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude
+from stintd.cursor import NAME as CURSOR
+from stintd.cursor import STORE, Cursor
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
@@ -263,6 +265,8 @@ def source_for(path, sources=None):
         return GrokApp(path.parents[2]), path
     if path.name == NAME:
         return OpenCode(path.parent), path
+    if path.name == CURSOR and path.parts[-3:-2] == (STORE,):
+        return Cursor(path.parents[4]), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():

@@ -35,7 +35,7 @@ def folders():
 
 def _own_process(session):
     """Whether the pid is the session's alone. Apps and servers run many sessions in one process."""
-    return bool(session.pid) and session.client != "app" and session.agent != "opencode"
+    return bool(session.pid) and session.client != "app" and session.agent not in ("opencode", "cursor")
 
 
 class Look:

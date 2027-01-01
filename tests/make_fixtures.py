@@ -6,20 +6,28 @@ It also rewrites each expected.jsonl, which any other implementation of the pars
 reproduce byte for byte. Read the difference before committing it.
 """
 
+import hashlib
 import json
 import shutil
+import sqlite3
+import tempfile
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from stintd.antigravity import LOG, AntigravityAcp
 from stintd.claude_transcript import find, read, remove_copies
+from stintd.cursor import Cursor, database
 from stintd.events import to_json
 from stintd.pricing import use as use_prices
+from stintd.transcript import parse_time
+from test_agents import proto
 
 ROOT = Path(__file__).parent / "fixtures" / "claude"
 # The folder that T3 Code keeps its Antigravity instances in.
 ACP = Path(__file__).parent / "fixtures" / "antigravity-acp"
 # The same path as in T3 Code's state, because it shows who made the folder.
 ACP_SOURCE = ACP / "providers" / "antigravity"
+CURSOR = Path(__file__).parent / "fixtures" / "cursor"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
 
 
@@ -250,10 +258,192 @@ def write_acp():
     (ACP / "expected.jsonl").write_text("".join(to_json(e) + "\n" for e in events), encoding="utf-8")
 
 
+# Cursor's local agents, as its SDK writes them. Only expected.jsonl is kept, because the bytes of a
+# database depend on the version of SQLite. The tests call make_cursor() to get the databases.
+CURSOR_SCHEMA = """
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE agents (agent_id TEXT PRIMARY KEY, workspace_ref TEXT NOT NULL, status TEXT NOT NULL, active_run_id TEXT,
+        latest_checkpoint_ref_json TEXT, name TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL);
+    CREATE TABLE runs (run_id TEXT PRIMARY KEY, request_id TEXT, agent_id TEXT NOT NULL, turn_number INTEGER NOT NULL,
+        status TEXT NOT NULL, model TEXT, model_params_json TEXT, start_checkpoint_ref_json TEXT,
+        latest_checkpoint_ref_json TEXT, error_code TEXT, usage_ref TEXT, usage_json TEXT, result TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, cancelled_at TEXT,
+        expired_at TEXT, model_max_mode INTEGER, result_json TEXT, resume TEXT, UNIQUE (agent_id, turn_number));
+"""
+SIZES, NOTES, THIRD = (f"agent-00000000-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+ENDED_AT = {"FINISHED": "finished_at", "CANCELLED": "cancelled_at", "EXPIRED": "expired_at"}
+
+
+def cursor_time(seconds, millis=0):
+    return f"2026-01-02T05:{seconds // 60:02}:{seconds % 60:02}.{millis:03}Z"
+
+
+def cursor_ms(seconds):
+    return parse_time(cursor_time(0)) // 1_000_000 + round(seconds * 1000)
+
+
+def cursor_usage(new=0, read=0, written=0, out=0, **extra):
+    """Cursor counts cached tokens as input too."""
+    given = new + read + written
+    return {"inputTokens": given, "outputTokens": out, "cacheReadTokens": read, "cacheWriteTokens": written,
+            "totalTokens": given + out, **extra}
+
+
+@contextmanager
+def cursor_database(path):
+    with closing(sqlite3.connect(path)) as db, db:
+        # Nothing here has to survive a power cut, and waiting for the disk takes most of the time.
+        db.execute("PRAGMA synchronous = OFF")
+        yield db
+
+
+class CursorAgent:
+    """One agent in the folder of a workspace."""
+
+    def __init__(self, home, agent_id, folder="/work/demo", name=None):
+        slug = folder.strip("/").replace("/", "-")
+        self.id = agent_id
+        self.index = home / "projects" / slug / "sdk-agent-store" / hashlib.sha256(folder.encode()).hexdigest() / "index.db"
+        self.store = database(self.index, agent_id)
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        new = not self.index.exists()
+        with cursor_database(self.index) as db:
+            if new:
+                db.executescript(CURSOR_SCHEMA)
+            db.execute("INSERT INTO agents VALUES (?, ?, 'IDLE', NULL, NULL, ?, '{\"initialMode\":\"agent\"}', ?, ?)",
+                       (agent_id, folder, name, cursor_time(0), cursor_time(0)))
+        with cursor_database(self.store) as db:
+            db.executescript("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB); CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        # The system prompt and the files of the workspace, which are not part of any request.
+        self.messages = [self.say("system", "made up"), self.say("user", "made up")]
+        self.turns, self.archives, self.count = [], [], 0
+
+    def blob(self, data):
+        name = hashlib.sha256(data).digest()
+        with cursor_database(self.store) as db:
+            db.execute("INSERT OR IGNORE INTO blobs VALUES (?, ?)", (name.hex(), data))
+        return name
+
+    def say(self, role, content, **cursor):
+        return self.blob(json.dumps({"role": role, "content": content, "providerOptions": {"cursor": cursor}},
+                                    ensure_ascii=False).encode())
+
+    def ask(self, request, at, words, **asked):
+        """A question, which opens a turn of the conversation."""
+        self.messages.append(self.say("user", [{"type": "text", "text": words}], requestId=request))
+        self.turns.append([request, self.blob(proto(f1=words.encode(), **asked, f25=cursor_ms(at), f26=cursor_ms(at))), []])
+
+    def reply(self, began, ended, words=None, tools=(), known=True):
+        """One answer of the model: a thought, perhaps a text, and tools as (id, name, start, end, result, failed)."""
+        steps = self.turns[-1][2]
+        steps.append(self.blob(proto(f3=proto(f1=b"hm", f2=1, f3=cursor_ms(began), f4=cursor_ms(ended)))))
+        parts = [{"type": "reasoning", "text": "hm", "providerOptions": {"cursor": {"modelName": "a-longer-name"}}}]
+        if words:
+            steps.append(self.blob(proto(f1=proto(f1=words.encode(), f2=cursor_ms(began), f3=cursor_ms(ended)))))
+            parts.append({"type": "text", "text": words})
+        results = []
+        for tool_id, name, start, end, result, failed in tools:
+            times = {"f59": cursor_ms(start)} if start else {}
+            times |= {"f60": cursor_ms(end)} if end else {}
+            steps.append(self.blob(proto(f2=proto(f8=b"", f57=tool_id.encode(), **times))))
+            parts.append({"type": "tool-call", "toolCallId": tool_id, "toolName": name, "args": {"path": "b.txt"}})
+            if end:
+                results.append(self.say("tool", [{"type": "tool-result", "toolCallId": tool_id, "toolName": name, "result": result}],
+                                        highLevelToolCallResult={"output": {}, "isError": failed}))
+        if known:
+            self.messages += [self.say("assistant", parts), *results]
+
+    def summarise(self):
+        """Replace the messages so far by a summary."""
+        self.archives.append(self.blob(proto(f1=self.messages, f2=b"made up")))
+        self.messages = [self.messages[0], self.say("user", "A summary")]
+
+    def checkpoint(self):
+        turns = [self.blob(proto(f1=proto(f1=asked, f2=steps, f3=request.encode()))) for request, asked, steps in self.turns]
+        return {"blobId": self.blob(proto(f1=self.messages, f8=turns, f13=self.archives)).hex(), "storeKind": "local-agent-store"}
+
+    def run(self, request, status, began, ended=None, usage=None, model="grok-4.7", fast="false", checkpoint=True, **columns):
+        """Write the row of a run, or write it again after it changed."""
+        known = {"run_id": f"run-{self.id[-1]}-{request}", "request_id": request, "agent_id": self.id, "status": status,
+                 "model": model, "model_params_json": json.dumps([{"id": "context", "value": "500k"}, {"id": "fast", "value": fast}]),
+                 "latest_checkpoint_ref_json": json.dumps(self.checkpoint()) if checkpoint else None,
+                 "usage_json": json.dumps(usage) if usage else None, "created_at": cursor_time(began),
+                 "updated_at": cursor_time(began if ended is None else ended),
+                 "started_at": None if status == "QUEUED" else cursor_time(began, 50)}
+        if status in ENDED_AT:
+            known[ENDED_AT[status]] = cursor_time(ended)
+        known |= columns
+        with cursor_database(self.index) as db:
+            row = db.execute("SELECT turn_number FROM runs WHERE run_id = ?", (known["run_id"],)).fetchone()
+            self.count += row is None
+            known["turn_number"] = row[0] if row else self.count
+            db.execute(f"INSERT OR REPLACE INTO runs ({', '.join(known)}) VALUES ({', '.join('?' * len(known))})", [*known.values()])
+        return known["run_id"]
+
+
+def make_cursor(home):
+    """Write the made-up agents into an empty folder."""
+    sizes = CursorAgent(home, SIZES, name="Sizes")
+    sizes.ask("q1", 0, "Größe prüfen ✓")
+    # Some tool ids have two lines.
+    sizes.reply(1, 2, "I will look.", [("call-1\nfc-1", "Read", 2, 3, "no such file", True), ("call-2", "Shell", 2, 5, "12 b.txt", False)])
+    sizes.reply(6, 7, "12 bytes.")
+    sizes.run("q1", "FINISHED", 0, 8, cursor_usage(100, 1000, 50, 30, reasoningTokens=10))
+    # The user adds something while it runs. Fast, for which there is a price.
+    sizes.ask("q2", 20, "Compare both files")
+    sizes.reply(21, 22, None, [("call-1\nfc-1", "Grep", 22, 23, "b.txt", False)])
+    sizes.ask("q2", 24, "And c.txt")
+    sizes.reply(25, 26, "They differ.")
+    sizes.run("q2", "FINISHED", 20, 27, cursor_usage(10, 2000, 0, 20), model="claude-opus-5-6", fast="true")
+    # Its process was killed, and Cursor noticed later. The last tool has no end, name or result.
+    sizes.ask("q3", 40, "Count the lines")
+    sizes.reply(41, 42, "Counting.")
+    sizes.reply(43, 44, None, [("call-3", "Shell", 45, None, "", False)], known=False)
+    sizes.run("q3", "CANCELLED", 40, 3000, error_code="orphaned_process")
+    # It failed before the model was asked.
+    sizes.run("q4", "ERROR", 60, 61, checkpoint=False, error_code="made-up secret error")
+    sizes.ask("q5", 80, "And now?")
+    sizes.reply(81, 82, "Working.")
+    sizes.run("q5", "RUNNING", 80)
+    sizes.run("q6", "QUEUED", 90, checkpoint=False)
+
+    # T3 Code gives it a name that is not a title. Its messages are gone, but its tokens were used.
+    notes = CursorAgent(home, NOTES, name="T3 Code mcp:00000000-0000-4000-8000-0000000000ff")
+    notes.ask("n1", 100, "Write a note")
+    notes.reply(101, 102, "Done.")
+    notes.run("n1", "FINISHED", 100, 103, cursor_usage(7, 0, 0, 3), model="made-up-model")
+    shutil.rmtree(notes.store.parent)
+
+    # Another workspace. A summary replaced the first messages, and the prompts are long.
+    third = CursorAgent(home, THIRD, folder="/work/api")
+    third.ask("t1", 200, "Look at everything", f27=b"another-agent")
+    third.reply(201, 202, None, [("", "Glob", None, None, "", False)])
+    third.summarise()
+    third.reply(203, 204, "Seen.")
+    third.run("t1", "FINISHED", 200, 205, cursor_usage(1000, 500_000, 0, 100, reasoningTokens=0))
+    third.ask("t2", 220, "A reminder", f5=1)
+    third.reply(221, 222, "Noted.")
+    third.run("t2", "EXPIRED", 220, 223, model=None)
+
+
+def cursor_events(home):
+    source = Cursor(home)
+    return "".join(to_json(e) + "\n" for path in source.find() for e in source.read(path).events())
+
+
+def write_cursor():
+    CURSOR.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as home:
+        make_cursor(Path(home))
+        (CURSOR / "expected.jsonl").write_text(cursor_events(Path(home)), encoding="utf-8")
+
+
 def main_():
     # Never read a developer's prices.json.
     use_prices(None)
     write_acp()
+    write_cursor()
     project = ROOT / "projects" / "demo"
     shutil.rmtree(ROOT, ignore_errors=True)
     # The last line is still being written.

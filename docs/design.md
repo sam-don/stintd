@@ -156,6 +156,7 @@ documented and it may change, so an unrecognised status is `unknown`.
 | Antigravity CLI and app | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
 | Grok Build CLI 2 | `session-writers/<id>.lock` is locked | `grok-started-run` exists | The unfinished tool is `AskQuestion` |
 | Grok Build app | It works | Its last turn has no end, and the app runs | A tool of that turn is `pending` |
+| Cursor | It works, or its process has the agent's `store.db` open | Its last run is `RUNNING`, and the process that runs it exists | Only T3 Code knows |
 | OpenCode 2 | It works | `time_busy` is after `time_idle`, and OpenCode runs | Its server lists a permission request or a form |
 
 - The kernel lists held locks in `/proc/locks`, so a killed agent never looks alive.
@@ -166,6 +167,10 @@ documented and it may change, so an unrecognised status is `unknown`.
 - An OpenCode or Grok Build app session is only listed during a turn, because they do not
   record which ones are open. If OpenCode runs with a private server, a session that waits shows as
   `working`.
+- Cursor records the process id of each run with its start time, so a run that was killed never looks
+  alive. It does not write down that a tool waits for the user. In T3 Code that is known from T3 Code,
+  and elsewhere such a session shows as `working`.
+- T3 Code calls both Cursor and Grok Build `cursor`. Only the session ids of Cursor start with `agent-`.
 - To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
   own command. It only sends them to this computer, and only reads.
 

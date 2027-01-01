@@ -23,6 +23,7 @@ BUILT_IN = tuple(EntryPoint(source_id, value, GROUP) for source_id, value in (
     ("grok", "stintd.grok:Grok"),
     ("grok-app", "stintd.grok_app:GrokApp"),
     ("opencode", "stintd.opencode:OpenCode"),
+    ("cursor", "stintd.cursor:Cursor"),
 ))
 BUILT_IN_IDS = tuple(point.name for point in BUILT_IN)
 ID = re.compile(r"[a-z][a-z0-9-]{0,39}")

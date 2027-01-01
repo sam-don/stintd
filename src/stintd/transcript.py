@@ -122,17 +122,22 @@ def as_json_text(value):
 
 
 @contextmanager
-def read_only(path):
+def read_only(path, keep_index=False):
     """Open an agent's SQLite database without writing anything beside it.
 
     Even a read-only connection creates -wal and -shm files when there are none. No
     -wal file means no program has the database open, so it can be read as a plain
     file. If one appears meanwhile, what was read may be wrong.
+
+    A program that was killed leaves its -wal file behind. Then SQLite writes the -shm file again for
+    every reader, with the same bytes. `keep_index` prevents that, so that looking at a database
+    cannot seem to be a change to it.
     """
     log = path.with_name(f"{path.name}-wal")
     in_use = log.exists()
     db = sqlite3.connect(
-        f"{path.as_uri()}?mode=ro{'' if in_use else '&immutable=1'}", uri=True, timeout=1, isolation_level=None
+        f"{path.as_uri()}?mode=ro{'' if in_use else '&immutable=1'}{'&readonly_shm=1' if keep_index else ''}",
+        uri=True, timeout=1, isolation_level=None
     )
     try:
         db.execute("BEGIN")

@@ -7,7 +7,7 @@ HERE = Path(__file__).parent
 PROMETHEUS = {"type": "prometheus", "uid": "${metrics}"}
 TEMPO = {"type": "tempo", "uid": "${traces}"}
 # Each agent keeps its color everywhere. These can be told apart with any color vision.
-AGENTS = {"claude": "#338ced", "antigravity": "#e76624", "grok": "#00a888", "opencode": "#d28e05"}
+AGENTS = {"claude": "#338ced", "antigravity": "#e76624", "grok": "#00a888", "opencode": "#d28e05", "cursor": "#b04a8f"}
 ORCHESTRATORS = {"herdr": "#9b6dff", "t3code": "#d6479b", "unknown": "#8e8e8e"}
 ONE_COLOR = {"mode": "fixed", "fixedColor": "#338ced"}
 # "unknown" chooses ^$, which matches a series without the label. Only with ":pipe" does

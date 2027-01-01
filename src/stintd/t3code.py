@@ -23,8 +23,10 @@ DATABASE = "statev2.sqlite"
 PROCESSES = "provider-processes"
 # T3 Code sets this for every agent it starts.
 VARIABLE = "T3CODE_THREAD_ID"
-# What T3 Code calls each agent that stintd can read. It still calls Grok Build "cursor".
+# What T3 Code calls each agent that stintd can read. It once ran Grok Build as "cursor" too.
 AGENTS = {"claudeAgent": "claude", "antigravity": "antigravity", "cursor": "grok", "opencode": "opencode"}
+# Cursor's own agents have ids that start like this. Those of Grok Build do not.
+CURSOR_ID = "agent-"
 TABLE = "orchestration_v2_projection_"
 OPEN = ("starting", "ready", "running", "waiting", "error")
 WORKING = ("preparing", "starting", "running")
@@ -104,6 +106,10 @@ def _field(name):
     return f"CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.{name}') END"
 
 
+def _agent(driver, native):
+    return "cursor" if driver == "cursor" and native.startswith(CURSOR_ID) else AGENTS[driver]
+
+
 def _threads(db):
     """[(provider thread, T3 thread, provider session, agent, native session)]"""
     rows = _rows(db, f"""
@@ -112,7 +118,7 @@ def _threads(db):
         FROM {TABLE}provider_threads ORDER BY updated_at, provider_thread_id
     """)
     # A weak reference may not be the agent's own id.
-    return [(thread, app, session, AGENTS[driver], native) for thread, app, session, driver, native, strength in rows or []
+    return [(thread, app, session, _agent(driver, native), native) for thread, app, session, driver, native, strength in rows or []
             if driver in AGENTS and as_text(native) and strength in ("strong", None)]
 
 

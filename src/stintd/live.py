@@ -21,12 +21,13 @@ from urllib.parse import quote, unquote, urlsplit
 from stintd import claude_state, grok_app, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
+from stintd.cursor import Cursor, database, load
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.opencode import NAME, OpenCode
-from stintd.processes import PROC, command, started_ms
+from stintd.processes import PROC, command, process_start, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
-from stintd.transcript import as_count, as_dict, as_text, read_only
+from stintd.transcript import as_count, as_dict, as_text, parse_time, read_only
 from stintd.wire import fields, message, whole
 
 MILLISECOND = 1_000_000
@@ -315,6 +316,58 @@ def opencode(root=None, proc=PROC, state_home=None):
         sessions.append(Session("opencode", session_id, "blocked" if reason else "working", "native", reason,
                                 None if reason else began, server.pid if active and session_id in active else None,
                                 as_text(cwd)))
+    return sessions
+
+
+# Cursor. Its index has the status of each run and the process that runs it. While an agent is
+# open, that process also has the database with its messages open.
+
+CURSOR_STATES = {"FINISHED": "idle", "CANCELLED": "idle", "EXPIRED": "idle", "ERROR": "error"}
+
+
+def _cursor_owner(run_id, about, resume, proc):
+    """The process of a run, or None if it is gone."""
+    owners = [as_dict(load(about).get("localRunOwner")), as_dict(load(resume).get("owner"))]
+    owner = next((o for o in owners if o.get("runId") == run_id), {})
+    pid, ticks = as_count(owner.get("pid")), owner.get("startTimeTicks")
+    start = process_start(pid, proc) if pid else None
+    # A pid is used again, so the start time must match too. Cursor only leaves it out if it cannot read it.
+    return pid if start is not None and ticks in (None, int(start)) else None
+
+
+def cursor(home=None, proc=PROC):
+    sessions, locks = [], None
+    for path in Cursor(home).find():
+        with read_only(path, keep_index=True) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+            if not columns:
+                # Cursor made the file just now.
+                continue
+            # Older versions do not have it.
+            resume = "r.resume" if "resume" in columns else "NULL"
+            rows = db.execute(f"""
+                SELECT a.agent_id, a.workspace_ref, a.metadata_json, r.run_id, r.status, r.started_at, r.updated_at, {resume}
+                FROM agents a JOIN runs r ON r.agent_id = a.agent_id AND r.turn_number = (
+                    SELECT max(turn_number) FROM runs WHERE agent_id = a.agent_id AND status != 'QUEUED')
+                ORDER BY a.agent_id
+            """).fetchall()
+        for agent_id, cwd, about, run_id, status, started, updated, resume in rows:
+            pid = _cursor_owner(run_id, about, resume, proc)
+            if pid is None:
+                continue
+            state, since = "working", started
+            if status != "RUNNING":
+                locks = lock_holders(proc) if locks is None else locks
+                try:
+                    held = locks.get(os.stat(f"{database(path, agent_id)}-shm").st_ino, [])
+                except OSError:
+                    held = []
+                if not any(holder == pid and first == OPEN_BYTE for _, holder, first in held):
+                    continue
+                state, since = CURSOR_STATES.get(status, "unknown"), updated
+            # Whether a tool waits for the user is not written down. T3 Code knows it for its own sessions.
+            sessions.append(Session("cursor", agent_id, state, "native", None, parse_time(since) // MILLISECOND or None,
+                                    pid, as_text(cwd), client="sdk"))
     return sessions
 
 

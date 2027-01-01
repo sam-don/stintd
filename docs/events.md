@@ -5,7 +5,8 @@ events format for comparing parser output. `stintd events FILE...`
 prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
 An implementation is correct when it turns `tests/fixtures/claude` and
-`tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte.
+`tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte. The same goes for
+`tests/fixtures/cursor`, whose databases `make_cursor()` in `tests/make_fixtures.py` writes.
 
 ## Shared rules
 
@@ -92,15 +93,15 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | OpenCode 2 |
-|---|---|---|---|---|---|
-| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its database |
-| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | Each one |
-| `reasoning` | Yes | `null` | Yes | Not recorded | Yes |
-| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` |
-| Subagents | Yes | Yes | Not recognised yet | Yes | Yes |
-| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes |
-| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes |
+| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | OpenCode 2 | Cursor |
+|---|---|---|---|---|---|---|
+| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its database | Its databases |
+| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | Each one | One sum per run |
+| `reasoning` | Yes | `null` | Yes | Not recorded | Yes | Yes |
+| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
+| Subagents | Yes | Yes | Not recognised yet | Yes | Yes | Not recognised yet |
+| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes | Yes, the name of the agent |
+| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes |
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
@@ -134,6 +135,19 @@ agent does not say.
 - When a model has no known price, OpenCode's own figure is used if it has one.
 - A Bedrock ARN reported as a model name can contain an AWS account id. An alias
   changes the price only; the reported name is still exported.
+- Cursor means the local agents that programs run with Cursor's SDK, such as T3 Code, which keeps them
+  in `~/.cursor/projects/<workspace>/sdk-agent-store`. Their `client` is `sdk`. One run is one turn, and
+  `model` is the one the program asked for, whoever makes it.
+- Cursor writes the tokens of a run when it ends. A run that was cut off can have none, and then its
+  `tokens` is `null`. A run that is still going, or whose process was killed, is saved once Cursor marks
+  its end, which it does when the agent is next used. Then the turn ends with its last step.
+- Cursor does not record a cost, so it is estimated at the public API price. That is not what Cursor
+  charges.
+- T3 Code names a Cursor agent after an id of its own. That is not a title, so `title` is `null`.
+- Not read, because nothing could be checked against real data: the older `~/.cursor/chats` and
+  `~/.cursor/acp-sessions` of Cursor's command line, agents whose program uses a store of its own, and
+  Cursor's cloud agents. On Linux, what the desktop app keeps in `~/.config/Cursor` is read as the Grok
+  Build app.
 - An OpenCode session from before version 2 does not mark where turns end. There, a turn
   ends when the model stops.
 
