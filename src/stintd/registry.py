@@ -24,6 +24,7 @@ BUILT_IN = tuple(EntryPoint(source_id, value, GROUP) for source_id, value in (
     ("grok-app", "stintd.grok_app:GrokApp"),
     ("grok-sdk", "stintd.grok_sdk:GrokSdk"),
     ("opencode", "stintd.opencode:OpenCode"),
+    ("codex", "stintd.codex:Codex"),
     ("otlp", "stintd.otlp_source:OtlpSource"),
 ))
 BUILT_IN_IDS = tuple(point.name for point in BUILT_IN)

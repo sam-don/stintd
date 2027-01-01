@@ -19,8 +19,8 @@ from stintd.transcript import parse_time
 
 BUCKETS = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
 # These are priced as the plain model: claude-haiku-4-5-20251001, claude-opus-5-6[1m],
-# gemini-4-neon-high, gemini-4-hydrogen-tiered-high, and grok-4.7-build.
-SUFFIX = re.compile(r"(\[[^\]]*\]|-\d{8}|-(minimal|low|medium|high|xhigh|max|tiered|build))+$")
+# gpt-5.4-2026-03-05, gemini-4-neon-high, gemini-4-hydrogen-tiered-high, and grok-4.7-build.
+SUFFIX = re.compile(r"(\[[^\]]*\]|-\d{8}|-\d{4}-\d\d-\d\d|-(minimal|low|medium|high|xhigh|max|tiered|build))+$")
 USER_PRICES = "prices.json"
 ENTRY_KEYS = {*BUCKETS, "fast_multiplier", "long_prompt", "changes"}
 FILE_KEYS = {"version", "models", "aliases", "web_search_usd_per_1000", "us_only_multiplier"}
@@ -38,6 +38,7 @@ ROUTE_PREFIXES = (
     ("google/", "gemini-", False),
     ("x-ai/", "grok-", False),
     ("xai/", "grok-", False),
+    ("openai/", "gpt-", False),
 )
 # The table costing uses. Tests and make_fixtures never read a developer's file.
 _active = None
@@ -91,7 +92,8 @@ def _rates(entry, field, *, nested=False):
     for bucket in BUCKETS:
         if bucket in entry:
             _number(entry[bucket], f"{field}.{bucket}")
-    if "fast_multiplier" in entry:
+    # Null says that the maker publishes none for these prices, where the one of the model would count otherwise.
+    if "fast_multiplier" in entry and not (nested and entry["fast_multiplier"] is None):
         value = _number(entry["fast_multiplier"], f"{field}.fast_multiplier", maximum=1000, decimals=3, minimum=0)
         if value <= 0:
             raise ValueError(f"{field}.fast_multiplier must be above 0")
@@ -191,7 +193,9 @@ def _thousandths(multiplier):
 def _compile_rates(entry):
     compiled = {bucket: _pico(entry[bucket]) for bucket in BUCKETS if bucket in entry}
     if "fast_multiplier" in entry:
-        compiled["fast_thousandths"] = _thousandths(entry["fast_multiplier"])
+        # Null means that the maker does not publish one.
+        fast = entry["fast_multiplier"]
+        compiled["fast_thousandths"] = None if fast is None else _thousandths(fast)
     if "long_prompt" in entry:
         prompt = entry["long_prompt"]
         compiled["long_prompt"] = {"over": prompt["over"], **_compile_rates({k: v for k, v in prompt.items() if k != "over"})}
@@ -375,14 +379,15 @@ def cost_nano_usd(model, tokens, *, provider=None, fast=False, us_only=False, we
     if entry is None:
         return None
     rates = _effective(entry, at_ns)
-    fast_thousandths = 1000
-    if fast:
-        fast_thousandths = rates.get("fast_thousandths")
-        if fast_thousandths is None:
-            return None
+    fast_thousandths = rates.get("fast_thousandths") if fast else 1000
     long_prompt = rates.get("long_prompt")
     if long_prompt and tokens.prompt > long_prompt["over"] * calls:
         rates = long_prompt
+        if fast:
+            # The same one, unless long prompts have their own.
+            fast_thousandths = rates.get("fast_thousandths", fast_thousandths)
+    if fast_thousandths is None:
+        return None
     if any(getattr(tokens, bucket) and bucket not in rates for bucket in BUCKETS):
         return None
     total = sum(getattr(tokens, bucket) * rates.get(bucket, 0) for bucket in BUCKETS)

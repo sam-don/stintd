@@ -113,7 +113,7 @@ class Output(unittest.TestCase):
 
     def test_json(self):
         with tempfile.TemporaryDirectory() as empty, mock.patch.dict(
-            os.environ, dict.fromkeys(("CLAUDE_CONFIG_DIR", "HOME", "GROK_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+            os.environ, dict.fromkeys(("CLAUDE_CONFIG_DIR", "HOME", "GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                                        "XDG_CONFIG_HOME", "T3CODE_HOME"), empty)
         ):
             out = io.StringIO()

@@ -95,15 +95,23 @@ def _check_sessions(source, now_ns, enabled, explicit):
         return result("fail", problem)
     found = []
     try:
+        copies = getattr(source, "copies", dict)()
         for path in source.find():
+            if not copies.get(path, (0, True))[1]:
+                # It says nothing about the format.
+                continue
             try:
                 found.append((source.stat(path)[1], path))
             except FileNotFoundError:
                 continue
     except OSError as error:
         return result("fail", f"cannot read its folder: {error.strerror}")
+    skipped = ""
+    if turns := sum(copied for copied, _ in copies.values()):
+        skipped = f", not counting {turns} turn{'s' if turns > 1 else ''} copied from other agents" \
+                  f" in {len(copies)} session{'s' if len(copies) > 1 else ''}"
     if not found:
-        return result("off", "no sessions yet")
+        return result("off", f"no sessions yet{skipped}")
     found.sort(reverse=True)
     events, problems = 0, []
     for _, path in found[:SAMPLE]:
@@ -117,11 +125,13 @@ def _check_sessions(source, now_ns, enabled, explicit):
             problems.append(str(error))
     if problems:
         return result("fail", problems[0])
-    changed = f"last change {ago(found[0][0], now_ns)}"
+    changed = f"last change {ago(found[0][0], now_ns)}{skipped}"
     if not events:
         package = "the package that reads it" if is_external(source) else "stintd"
         return result("warn", f"nothing recognised in the newest sessions, {changed}",
                       f"Its format may have changed. Look for a newer version of {package}.")
+    if (missing := getattr(source, "not_read", lambda: None)()):
+        return result("warn", f"{missing}, {changed}", "stintd reads these sessions only while they are not compressed.")
     return result("ok", changed)
 
 

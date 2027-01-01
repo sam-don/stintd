@@ -21,7 +21,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   both. To test a newer agent, change its version in the docs and in
   `canary/pinned/<command>/package.json`, and run `npm install --package-lock-only --ignore-scripts` there.
 - To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
-- To change the Claude, Antigravity ACP, or Grok Build SDK parser, change
+- To change the Claude, Codex, Antigravity ACP, or Grok Build SDK parser, change
   `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
   For Antigravity CLI, Grok CLI, the desktop apps, OpenCode, and Cowork, change the
   made-up data in `tests/test_agents.py`, `tests/test_apps.py`, and
@@ -143,4 +143,4 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 - **Hosted backends are not covered,** because the canary uses no accounts. Their recipes are
   marked "from documentation".
 - **Not covered at all:** Grok Build's SDK, which only works with an account, the desktop apps, sessions
-  that wait for a question, and subagents.
+  that wait for a question, subagents, and newer Codex models, which get one tool that runs code.

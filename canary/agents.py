@@ -1,6 +1,6 @@
 """Run the real agents against a fake model, and check that stintd understands them.
 
-    python3 canary/agents.py [claude] [opencode] [grok] [antigravity]
+    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex]
 
 Each agent gets an empty home folder, so your own sessions, settings and passwords are
 neither read nor changed. No account is needed. An agent that is not installed fails,
@@ -62,9 +62,33 @@ def antigravity(home, url):
     return ["-p", PROMPT, "--dangerously-skip-permissions"], {"GEMINI_API_KEY": "canary", "GOOGLE_GEMINI_BASE_URL": url}
 
 
+def codex(home, url):
+    # A model that gets its tools one by one. Newer ones get a single tool that runs code, which the fake model cannot use.
+    write(home / ".codex/config.toml", f"""
+model = "gpt-5.5"
+model_provider = "canary"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+check_for_update_on_startup = false
+[model_providers.canary]
+name = "Canary"
+base_url = "{url}/v1"
+env_key = "CANARY_KEY"
+wire_api = "responses"
+[analytics]
+enabled = false
+""")
+    # It looks for plugins on GitHub with git. The fake model is also a proxy that refuses every other server.
+    nearby = "127.0.0.1,localhost"
+    proxies = {name: url for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for name in (proxy, proxy.lower())}
+    return ["exec", "--skip-git-repo-check", PROMPT], {
+        "CANARY_KEY": "canary", **proxies, "NO_PROXY": nearby, "no_proxy": nearby,
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+
+
 # {agent: (command, how to run it)}
 AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
-          "antigravity": ("agy", antigravity)}
+          "antigravity": ("agy", antigravity), "codex": ("codex", codex)}
 
 
 def clean_environment(home, more=()):

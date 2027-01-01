@@ -30,12 +30,13 @@ MODELS_DEV_URL = "https://models.dev/api.json"
 BUCKETS = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
 FAMILIES = (
     "claude-fable-", "claude-mythos-", "claude-opus-", "claude-sonnet-", "claude-haiku-",
-    "gemini-", "grok-",
+    "gemini-", "grok-", "gpt-",
 )
 PROVIDERS = {
     "claude-": ("anthropic",),
     "gemini-": ("google",),
     "grok-": ("xai", "x-ai"),
+    "gpt-": ("openai",),
 }
 
 
@@ -72,6 +73,8 @@ CLAUDE_VERSION = re.compile(
 )
 GROK_VERSION = re.compile(r"^grok-(\d+)(?:[.-](\d+))?(?:-.*)?$")
 GEMINI_VERSION = re.compile(r"^gemini-(\d+)(?:\.(\d+))?-([A-Za-z].*)$")
+# Azure writes gpt-3.5 as gpt-35.
+GPT_VERSION = re.compile(r"^gpt-(?!35(?:-|$))(\d+)(?:\.(\d+))?(?:-.*)?$")
 
 
 def parse_version(name):
@@ -83,7 +86,7 @@ def parse_version(name):
     if match:
         minor = match.group(2) or "0"
         return (Decimal(match.group(1)) + Decimal(f"0.{minor}"),)
-    match = GEMINI_VERSION.fullmatch(name or "")
+    match = GEMINI_VERSION.fullmatch(name or "") or GPT_VERSION.fullmatch(name or "")
     if match:
         return (int(match.group(1)), int(match.group(2) or 0))
     return None
@@ -163,7 +166,7 @@ def find_litellm(data, name):
         return None
     if name in data:
         return litellm_rates(data[name])
-    for prefix in ("anthropic/", "google/", "xai/", "x-ai/", "gemini/"):
+    for prefix in ("anthropic/", "google/", "xai/", "x-ai/", "gemini/", "openai/"):
         if prefix + name in data:
             return litellm_rates(data[prefix + name])
     for key, entry in data.items():

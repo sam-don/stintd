@@ -25,7 +25,8 @@ PROCESSES = "provider-processes"
 # T3 Code sets this for every agent it starts.
 VARIABLE = "T3CODE_THREAD_ID"
 # What T3 Code calls each agent that stintd can read. It still calls Grok Build "cursor".
-AGENTS = {"claudeAgent": "claude", "antigravity": "antigravity", "cursor": "grok", "opencode": "opencode"}
+AGENTS = {"claudeAgent": "claude", "antigravity": "antigravity", "cursor": "grok", "opencode": "opencode",
+          "codex": "codex"}
 TABLE = "orchestration_v2_projection_"
 OPEN = ("starting", "ready", "running", "waiting", "error")
 WORKING = ("preparing", "starting", "running")
