@@ -18,3 +18,4 @@ old one. Add a new one that replaces it.
 13. [Seen running in neither covers only what had started](0013-neither-covers-what-had-started.md)
 14. [Read Antigravity in T3 Code's folders, and take the orchestrator from them](0014-t3-code-antigravity-folders.md)
 15. [One contract for sources, and other packages can add one](0015-source-plugins.md)
+16. [Receive OTLP on loopback, and count each agent from one input](0016-loopback-otlp-receiver.md)

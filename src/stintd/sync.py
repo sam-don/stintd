@@ -10,6 +10,7 @@ from pathlib import Path
 
 from stintd import live, sender
 from stintd.events import DEFAULT_CONTENT
+from stintd.inputs import counts_from
 from stintd.otlp import DEFAULT_PROJECT
 from stintd.source import SourceError
 from stintd.sources import owner_of
@@ -105,6 +106,10 @@ class Collector:
                         mine.append((owner, path))
             new += self._collect(group[0], mine, now_ns, problems, send)
         self.followers = {p: f for p, f in self.followers.items() if f[1] > now_ns - FOLLOW_NS or f[0].keep}
+        if paths is None:
+            for source in self.sources:
+                if clean := getattr(source, "clean", None):
+                    clean(self.store, now_ns)
         if paths is None and not problems:
             self.store.mark_history_complete(now_ns)
         return new, problems
@@ -160,10 +165,12 @@ class Collector:
                 # Or one that is due would be tried again at once, for ever.
                 self.store.postpone_file(path, now_ns + RETRY_READ_NS)
             return 0
-        files = []
+        files, periods = [], self.store.input_periods()
         for original, kept in pairs:
             events = []
             for event in kept.events():
+                if not counts_from(event, original.input, periods):
+                    continue
                 chosen = best.get((event.agent, event.type, event.id), event)
                 if chosen is not event and getattr(chosen, "session_id", None) != event.session_id:
                     chosen = replace(chosen, session_id=event.session_id)
@@ -188,7 +195,7 @@ class Collector:
 
 
 def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns, content=DEFAULT_CONTENT,
-         host=None, attributes=None, project_path=DEFAULT_PROJECT, stop=None):
+         host=None, attributes=None, project_path=DEFAULT_PROJECT, stop=None, inputs=None):
     """Do one round. Return (new events, spans still waiting, problems)."""
     directory = directory or state_dir()
     with only_one(directory):
@@ -198,6 +205,7 @@ def sync(sources, traces=None, metrics=None, directory=None, clock=time.time_ns,
             use_attributes = store.attributes if host is None else (attributes or {})
             store.rewrite_waiting(content, project_path, use_host, use_attributes, clock())
             store.ensure_roots(sources, clock())
+            store.use_inputs(inputs or {}, clock(), sources)
             early = []
 
             def send():

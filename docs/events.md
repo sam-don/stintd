@@ -18,6 +18,8 @@ An implementation is correct when it turns `tests/fixtures/claude` and
   another profile.
 - If a stale unfinished copy is read in an earlier pass, its incomplete numbers
   stay. When both copies are read together, the finished event wins.
+- The [OTLP receiver](receiver.md) can save a call from metrics with only its input or only its
+  output. It is completed if the rest arrives.
 - Cowork and Antigravity's app and ACP server take `client` from the source, not from
   the folder name.
 - `orchestrator` is left `null` by parsers and by `stintd events`, and filled in when the
@@ -30,6 +32,10 @@ An implementation is correct when it turns `tests/fixtures/claude` and
   origin and live detection did not report it as seen running in neither orchestrator. Every
   turn and call in T3 Code's Antigravity folders has the same hint, used in the same way. `agent`
   and `client` stay as the agent's own files give them.
+- Events from the [OTLP receiver](receiver.md) have the `agent` that sent them. Ids that start with `otlp:` were
+  made by stintd, from the trace and span or from the content of a record, and are not exported as the
+  agent's own. `origin` is `unknown`, `project` is `null`, and `start_ns` equals `end_ns`
+  when a log record does not say how long a request took.
 - `project` is an absolute path of at most 4,096 characters. Anything else is
   `null`. Cowork's project is always `null`, because its `cwd` may be a sandbox
   path. Claude Code uses `cwd`, and if that path or one of its parents encodes to

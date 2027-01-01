@@ -23,8 +23,12 @@ BUILT_IN = tuple(EntryPoint(source_id, value, GROUP) for source_id, value in (
     ("grok", "stintd.grok:Grok"),
     ("grok-app", "stintd.grok_app:GrokApp"),
     ("opencode", "stintd.opencode:OpenCode"),
+    ("otlp", "stintd.otlp_source:OtlpSource"),
 ))
 BUILT_IN_IDS = tuple(point.name for point in BUILT_IN)
+# What the receiver saved. The receiver has a setting of its own, and stintd chooses the folder.
+RECEIVED = "otlp"
+AGENT_IDS = tuple(source_id for source_id in BUILT_IN_IDS if source_id != RECEIVED)
 ID = re.compile(r"[a-z][a-z0-9-]{0,39}")
 VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,99}")
 REQUIRED = ("default_directory", "source_of", "find", "follow")
@@ -99,7 +103,7 @@ def problems():
 
 def source_ids():
     """Every source that settings can name, in the order they are read."""
-    return (*BUILT_IN_IDS, *_installed()[0])
+    return (*AGENT_IDS, *_installed()[0])
 
 
 def is_external(source_id):
@@ -124,7 +128,7 @@ def check_type(kind, source_id):
         raise SourceError("its environment must be a tuple of variable names")
     if type(kind.inner) is not tuple or not all(type(name) is str for name in kind.inner):
         raise SourceError("its inner must be a tuple of folder names")
-    for name in ("own_process", "many_sessions"):
+    for name in ("own_process", "many_sessions", "many_agents"):
         if type(getattr(kind, name)) is not bool:
             raise SourceError(f"its {name} must be True or False")
     for name in REQUIRED:
@@ -139,6 +143,8 @@ def _check_names(kind):
         raise SourceError(f"its agent {kind.agent} belongs to a built-in source")
     if kind.name in {source.name for source in built_in}:
         raise SourceError(f"its name {kind.name} belongs to a built-in source")
+    if kind.many_agents:
+        raise SourceError("only a built-in source can have many agents")
 
 
 @cache

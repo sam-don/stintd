@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -19,8 +20,8 @@ from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
 from stintd.settings import (
-    COMPRESSIONS, CREDENTIALS, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
-    check_ca_file, check_header_name, check_signal, server,
+    COMPRESSIONS, CREDENTIALS, DEFAULT_RECEIVER_PORT, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
+    check_ca_file, check_header_name, check_signal, new_receiver_token, only_writer, server,
 )
 from stintd.registry import source_ids
 from stintd.sources import folder_problem, open_sources, resolved_directories
@@ -70,6 +71,9 @@ def add_arguments(parser):
         parser.add_argument(f"--{signal}-ca-file", help=f"CA file for the custom {signal} address, or none")
     parser.add_argument("--content", choices=CONTENT_MODES, help="what traces may include (default: metadata_only)")
     parser.add_argument("--project-path", choices=PROJECT_MODES, help="what traces say about the project (default: none)")
+    parser.add_argument("--otlp-receiver", choices=("on", "off"),
+                        help="let programs on this computer send their telemetry to stintd (default: off)")
+    parser.add_argument("--otlp-receiver-port", type=int, help=f"its port (default: {DEFAULT_RECEIVER_PORT})")
     parser.add_argument("--clear-backend", action="store_true", help="let --mode local remove the saved addresses")
     parser.add_argument("--install-service", action="store_true", help="install and start the background service")
 
@@ -88,6 +92,10 @@ class Draft(Settings):
     def _write(self, name, data):
         self.now[name] = copy.deepcopy(data)
 
+    def _alone(self):
+        """Nothing is written before `save`, which checks what others did meanwhile."""
+        return nullcontext()
+
     def changed(self):
         return [name for name in (CREDENTIALS, SETTINGS) if self.now[name] != self.before[name]]
 
@@ -96,10 +104,13 @@ class Draft(Settings):
         changed = self.changed()
         if not changed:
             return
+        with only_writer(self.directory):
+            self._save_files(changed)
+
+    def _save_files(self, changed):
         for name, data in self.before.items():
             if _load(self.directory / name) != data:
                 raise ValueError(f"{name} was changed by something else during the setup, so run it again")
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Only this user can open the folder that holds the backups.
         with tempfile.TemporaryDirectory(dir=self.directory, prefix=".init.") as folder:
             backups = {}
@@ -176,6 +187,8 @@ class Wizard:
         self.args, self.draft = args, draft
         self.asks = not args.non_interactive
         self.old_urls = {signal: draft.url(signal) for signal in SIGNALS}
+        # A new token for the receiver, to show once it is saved.
+        self.token = None
 
     # Questions
 
@@ -520,6 +533,51 @@ class Wizard:
         self.exported("project_path", "What may traces say about the project?", PROJECT_HELP, DEFAULT_PROJECT,
                       draft.project_path(), draft.set_project_path, moved, destination)
 
+    def receiver(self):
+        """Whether programs on this computer may send to stintd. Only a yes turns it on."""
+        args, draft = self.args, self.draft
+        if args.otlp_receiver_port is not None:
+            draft.set_receiver_port(args.otlp_receiver_port)
+        was_on, port = draft.receiver()
+        on = was_on
+        if args.otlp_receiver is not None:
+            on = args.otlp_receiver == "on"
+        if self.asks and (args.otlp_receiver is None or on and not was_on):
+            say()
+            say("Receiver\nPrograms on this computer can send their own OpenTelemetry data to stintd, at "
+                f"http://127.0.0.1:{port}. Only agents whose files stintd cannot read, and scripts, need this.")
+        if self.asks and args.otlp_receiver is None:
+            on = self.confirm("Turn on the receiver?" if not was_on else "Keep the receiver on?", was_on)
+        if on == was_on:
+            return
+        try:
+            draft.set_receiver(on)
+        except ValueError as error:
+            if args.otlp_receiver is not None:
+                raise
+            say(f"The receiver stays off: {error}.")
+            return
+        if on and self.asks:
+            self.receiver_token()
+
+    def receiver_token(self):
+        """Offer a token while the receiver is new, because no program has to change for it yet."""
+        if self.draft.receiver_token():
+            say("Programs must send the token that is already saved. "
+                "`stintd config otlp-receiver token set` makes a new one.")
+            return
+        say("Without a token, every user of this computer could send made-up usage. "
+            "With one, each program needs one more setting.")
+        if self.confirm("Create a token?", True):
+            self.token = new_receiver_token()
+            self.draft.set_receiver_token(self.token)
+
+    def show_token(self):
+        """The only time it is shown, so not before it is saved."""
+        if self.token:
+            say(f"\nThe token for the receiver, shown only now:\n  {self.token}\n"
+                f"Programs must send it with every request. {cli.RECEIVER_HELP}#a-token says how.")
+
     def exported(self, option, question, options, private, current, save, moved, destination):
         """Choose one privacy mode. More data, or a new destination for it, must be agreed to."""
         given, names = getattr(self.args, option), list(options)
@@ -563,6 +621,9 @@ class Wizard:
             say(f"  {signal:<12}  {address(backend.url)} ({', '.join(extra)})")
         say(f"  {'content':<12}  {config.content}")
         say(f"  {'project-path':<12}  {config.project_path}")
+        if config.otlp_receiver:
+            token = "with a token" if config.otlp_receiver_token else "without a token"
+            say(f"  {'receiver':<12}  http://127.0.0.1:{config.otlp_receiver_port} ({token})")
         off = [source_id for source_id in source_ids() if not config.sources[source_id].enabled]
         if off:
             say(f"  {'disabled':<12}  {', '.join(off)}")
@@ -684,6 +745,7 @@ def prepare(args):
         say()
     wizard.backend()
     wizard.privacy()
+    wizard.receiver()
     problem = wizard.conflict()
     if problem:
         raise ValueError(problem)
@@ -695,6 +757,7 @@ def prepare(args):
     else:
         draft.save()
         say(f"Saved in {draft.directory}.")
+        wizard.show_token()
     return wizard
 
 

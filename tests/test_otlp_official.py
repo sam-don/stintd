@@ -1,4 +1,4 @@
-"""Compare the encoder with the official OTLP protobuf definitions.
+"""Compare the encoder and the reader with the official OTLP protobuf definitions.
 
 The package is a test dependency only. The daemon itself stays standard-library-only.
 """
@@ -8,13 +8,15 @@ import json
 import unittest
 from pathlib import Path
 
-from stintd import otlp, otlp_proto
+from stintd import otlp, otlp_in, otlp_proto
 from stintd.claude_transcript import Claude
 from stintd.store import Counter, ready_at
 
 try:
     from google.protobuf.json_format import MessageToDict
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest, ExportLogsServiceResponse
     from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+    from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
     from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 except ImportError:
     MessageToDict = None
@@ -157,3 +159,71 @@ class OfficialDecoder(unittest.TestCase):
             }],
         }).encode()
         self.assertDecoded(ExportMetricsServiceRequest, otlp_proto.metrics, metrics)
+
+
+@unittest.skipIf(ExportTraceServiceRequest is None, "opentelemetry-proto is not installed")
+class OfficialEncoder(unittest.TestCase):
+    """What official exporters send is read as it was meant."""
+
+    def attributes(self, target):
+        nested = AnyValue()
+        nested.kvlist_value.values.append(KeyValue(key="inside", value=AnyValue(int_value=-7)))
+        listed = AnyValue()
+        listed.array_value.values.extend([AnyValue(string_value="é"), nested])
+        target.extend([
+            KeyValue(key="text", value=AnyValue(string_value="")), KeyValue(key="flag", value=AnyValue(bool_value=False)),
+            KeyValue(key="number", value=AnyValue(double_value=-0.5)), KeyValue(key="list", value=listed),
+            KeyValue(key="raw", value=AnyValue(bytes_value=b"\xff")), KeyValue(key="nothing"),
+        ])
+        return {"text": "", "flag": False, "number": -0.5, "list": ["é", {"inside": -7}], "raw": None, "nothing": None}
+
+    def test_traces(self):
+        request = ExportTraceServiceRequest()
+        group = request.resource_spans.add()
+        group.resource.attributes.append(KeyValue(key="service.name", value=AnyValue(string_value="made-up")))
+        scoped = group.scope_spans.add()
+        scoped.scope.name = "scope"
+        span = scoped.spans.add(
+            trace_id=b"\x11" * 16, span_id=b"\x22" * 8, parent_span_id=b"\x33" * 8, name="chat", kind=3, trace_state="a=b",
+            start_time_unix_nano=1000, end_time_unix_nano=2000, flags=257, dropped_attributes_count=3,
+        )
+        expected = self.attributes(span.attributes)
+        span.events.add(name="event", time_unix_nano=5)
+        span.links.add(trace_id=b"\x44" * 16, span_id=b"\x55" * 8)
+        span.status.code = 2
+        span.status.message = "made-up"
+        self.assertEqual(otlp_in.decode("traces", request.SerializeToString(), False), [otlp_in.Span(
+            {"service.name": "made-up"}, "scope", expected, "chat", 1000, 2000, "11" * 16, "22" * 8, "33" * 8, True)])
+
+    def test_logs(self):
+        request = ExportLogsServiceRequest()
+        record = request.resource_logs.add().scope_logs.add().log_records.add(
+            time_unix_nano=1000, observed_time_unix_nano=2000, severity_number=9, severity_text="INFO", trace_id=b"\x11" * 16,
+            span_id=b"\x22" * 8, event_name="event", flags=1,
+        )
+        record.body.string_value = "body"
+        expected = self.attributes(record.attributes)
+        self.assertEqual(otlp_in.decode("logs", request.SerializeToString(), False),
+                         [otlp_in.Log({}, "", expected, "event", 1000, 1000, "11" * 16, "body")])
+
+    def test_metrics(self):
+        request = ExportMetricsServiceRequest()
+        scoped = request.resource_metrics.add().scope_metrics.add()
+        plain, scaled = scoped.metrics.add(name="plain"), scoped.metrics.add(name="scaled")
+        plain.histogram.aggregation_temporality = 1
+        first = plain.histogram.data_points.add(
+            start_time_unix_nano=1, time_unix_nano=2, count=3, sum=4.5, bucket_counts=[1, 2], explicit_bounds=[1.0], min=1, max=2)
+        expected = self.attributes(first.attributes)
+        scaled.exponential_histogram.aggregation_temporality = 2
+        second = scaled.exponential_histogram.data_points.add(start_time_unix_nano=1, time_unix_nano=2, count=3, sum=6.5, scale=2)
+        self.attributes(second.attributes)
+        scoped.metrics.add(name="total").sum.data_points.add(as_int=5)
+        self.assertEqual(otlp_in.decode("metrics", request.SerializeToString(), False), [
+            otlp_in.Point({}, "", expected, "plain", 1, 2, True, 3, 4.5),
+            otlp_in.Point({}, "", expected, "scaled", 1, 2, False, 3, 6.5),
+        ])
+
+    def test_replies(self):
+        for rejected, why in ((3, "why"), (100_000, "é" * 500)):
+            answer = ExportLogsServiceResponse.FromString(otlp_in.reply(False, rejected, why, "logs"))
+            self.assertEqual((answer.partial_success.rejected_log_records, answer.partial_success.error_message), (rejected, why))

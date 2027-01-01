@@ -10,21 +10,27 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
 import tomllib
 import unittest
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, feed, guard, history, init, live, registry, service, systemd, watch
+import otlp_payloads as made
+from stintd import (
+    cli, doctor, feed, guard, history, init, live, receiver, registry, service, sync, systemd, watch,
+)
 from stintd.antigravity import AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import Turn, to_json
+from stintd.otlp_source import OtlpSource, spool_dir
 from stintd.settings import Settings
 from stintd.source import Source, SourceError
 from stintd.sources import default_directory, inner_folder_hint, known_sources, open_sources, variables
@@ -35,6 +41,7 @@ from stintd.watcher import Watcher
 import test_agents
 import test_apps
 import test_opencode_cowork
+import test_otlp_in
 
 ROOT = Path(__file__).parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -176,7 +183,9 @@ class PluginCase(unittest.TestCase):
 
 class Contract(unittest.TestCase):
     def test_the_built_in_sources_follow_it(self):
-        self.assertEqual(registry.source_ids()[:len(registry.BUILT_IN)], registry.BUILT_IN_IDS)
+        # The receiver has a setting of its own.
+        self.assertNotIn("otlp", registry.source_ids())
+        self.assertEqual({*registry.source_ids(), "otlp"}, set(registry.BUILT_IN_IDS))
         for source_id in registry.BUILT_IN_IDS:
             with self.subTest(source=source_id):
                 registry.check_type(registry.source_type(source_id), source_id)
@@ -219,6 +228,7 @@ class Contract(unittest.TestCase):
             (test_opencode_cowork.OpenCodeCase, "test_a_turn", lambda c: c.source),
             (test_opencode_cowork.OpenCodeCase, "test_subagents", lambda c: c.source),
             (test_opencode_cowork.ClaudeDesktop, "test_cowork_sessions", lambda c: Cowork(c.temp / "Claude" / "local-agent-mode-sessions")),
+            (test_otlp_in.Traces, "test_one_trace_is_one_turn", lambda c: OtlpSource(c.root)),
             (None, "", lambda c: Claude(FIXTURES / "claude")),
             (None, "", lambda c: AntigravityAcp(FIXTURES / "antigravity-acp" / "providers" / "antigravity")),
         ):
@@ -257,7 +267,8 @@ class Contract(unittest.TestCase):
                 for follower in followers:
                     follower.forget(first.events())
         saved = []
-        for one in (source, wrapped):
+        # The source itself last, because what the receiver saved is removed once it is in a database.
+        for one in (wrapped, source):
             with tempfile.TemporaryDirectory() as folder:
                 store = Store(Path(folder) / "state.db", "host", 0)
                 self.assertEqual(Collector(store, [one], origins=lambda _: {}).collect(LATER * 2)[1], [])
@@ -267,6 +278,22 @@ class Contract(unittest.TestCase):
         self.assertEqual(*saved)
         self.assertTrue(saved[0][0])
         self.assertEqual(wrapped.problems, [])
+
+    def test_the_guard_keeps_the_input_and_the_agents_of_what_was_received(self):
+        for case, name, chosen in ((test_otlp_in.Claude, "test_logs", "logs"), (test_otlp_in.OtherLogs, "test_codex", "logs"),
+                                   (test_otlp_in.Metrics, "test_embeddings_do_not_wait_for_an_output", "metrics")):
+            with self.subTest(case=case):
+                made = case(name)
+                try:
+                    made.setUp()
+                    getattr(made, name)()
+                    source = OtlpSource(made.root)
+                    path, = source.find()
+                    found = guard.Guarded(OtlpSource, made.root).read(path)
+                    self.assertEqual((found, found.input), (source.read(path), chosen))
+                    self.assertTrue(found.events())
+                finally:
+                    made.doCleanups()
 
     def test_the_guard_keeps_what_the_fixtures_expect(self):
         for kind, folder, expected in ((Claude, FIXTURES / "claude", FIXTURES / "claude"),
@@ -286,7 +313,7 @@ class Discovery(PluginCase):
     def test_a_package_is_a_source_like_any_other(self):
         self.install()
         self.sessions()
-        self.assertEqual(registry.source_ids(), (*registry.BUILT_IN_IDS, "fake"))
+        self.assertEqual(registry.source_ids(), (*registry.AGENT_IDS, "fake"))
         self.assertEqual(default_directory("fake"), self.home / ".fake")
         self.assertEqual([s.id for s in open_sources()][-1], "fake")
         self.assertEqual(self.collect(), ({"claude": 1, "fake": 2}, []))
@@ -531,7 +558,7 @@ class CannotLoad(PluginCase):
             with self.subTest(name=name):
                 self.uninstall()
                 self.install(name=name)
-                self.assertEqual(registry.source_ids(), registry.BUILT_IN_IDS)
+                self.assertEqual(registry.source_ids(), registry.AGENT_IDS)
                 self.assertEqual(type(open_sources()[0]), Claude)
                 found = [c for c in self.checks(name) if c.status == "fail"]
                 self.assertEqual(len(found), 1)
@@ -904,6 +931,176 @@ class Content(PluginCase):
     def test_long_content_is_cut(self):
         event = Turn("fake", "s", "t", "human", 1, 2, prompt="x" * 10**6)
         self.assertLess(len(guard.check_event(event, Turn, "fake").prompt), 10**5)
+
+
+class Received(PluginCase):
+    """An agent whose files a package reads, and which also sends telemetry to stintd."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.set_receiver(True)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.settings.set_receiver_port(self.port)
+        self.now, self.logged = made.NOON, []
+
+    def add_package(self):
+        # Each session is one request, at the second that its file has.
+        self.install(FAKE.replace("    out = Transcript(path.stem)\n", "    out = Transcript(path.stem)\n"
+                                  f"    START = {made.NOON} + int(path.read_text()) * 10**9\n"))
+
+    def start(self):
+        opened, watcher = sync.open_store(sync.state_dir(), self.now, known_sources()), Watcher()
+        self.receiver = receiver.Receiver(self.logged.append, clock=lambda: self.now)
+        self.service = service.Service(None, self.settings, opened, watcher, clock=lambda: self.now, log=self.logged.append,
+                                       receiver=self.receiver)
+        self.service.collector.origins = lambda sources: {}
+        self.stop = contextlib.ExitStack()
+        for close in (opened.close, watcher.close, self.receiver.stop):
+            self.stop.callback(close)
+        self.addCleanup(self.stop.close)
+        self.look()
+
+    def look(self):
+        self.service.look_at = 0
+        self.service.work()
+
+    def file(self, at):
+        folder = self.home / ".fake"
+        folder.mkdir(exist_ok=True)
+        (folder / f"at-{at}.log").write_text(str(at))
+
+    def send(self, at):
+        """One request as a span. Return what the receiver says about it."""
+        body = made.to_json(made.traces(made.chat(1, trace=at, start=at, end=at + 1), service="fake"))
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/traces", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.read().decode()
+
+    def request(self, at):
+        """The same request in both."""
+        self.now = made.NOON + (at + 2) * SECOND
+        self.file(at)
+        said = self.send(at)
+        self.look()
+        return said
+
+    def times(self):
+        """When the saved calls began, which reports must say too."""
+        saved = [(start - made.NOON) // SECOND for start, in self.service.store.db.execute(
+            "SELECT start_ns FROM model_calls WHERE agent = 'fake' ORDER BY start_ns")]
+        self.assertEqual(self.reported(), saved)
+        return saved
+
+    def reported(self):
+        with history.open_history(open_sources(self.settings.load()), self.now, sync.state_dir()) as report:
+            return [(start - made.NOON) // SECOND for start, in report.db.execute(
+                "SELECT start_ns FROM model_calls WHERE agent = 'fake' ORDER BY start_ns")]
+
+    def test_files_count_and_telemetry_does_not(self):
+        self.add_package()
+        self.start()
+        self.assertIn("fake is counted from its files", self.request(10))
+        self.assertEqual(self.times(), [10])
+        # The choice of the user still wins.
+        self.now = made.NOON + 15 * SECOND
+        self.assertEqual(self.run_cli("config", "input", "set", "fake", "traces")[0], 0)
+        self.service.load_settings()
+        self.assertEqual(self.request(20), "{}")
+        self.assertEqual(self.times(), [10, 20])
+        self.now = made.NOON + 25 * SECOND
+        self.assertEqual(self.run_cli("config", "input", "set", "fake", "files")[0], 0)
+        self.service.load_settings()
+        self.assertIn("counted from its files", self.request(30))
+        self.assertEqual(self.times(), [10, 20, 30])
+        self.assertRegex(self.run_cli("config", "input", "list")[1], r"fake +files +\(chosen\)")
+
+    def test_a_package_that_comes_after_telemetry(self):
+        self.start()
+        self.file(5)
+        for at in (10, 20):
+            self.assertEqual(self.request(at), "{}")
+        self.assertEqual(self.times(), [10, 20])
+        self.stop.close()
+        self.add_package()
+        self.now = made.NOON + 25 * SECOND
+        # From the files, only what is from before the telemetry. Reports know that before the service does.
+        self.assertEqual(self.reported(), [5, 10, 20])
+        self.start()
+        self.assertEqual(self.times(), [5, 10, 20])
+        self.assertIn("counted from its files", self.request(30))
+        self.assertEqual(self.times(), [5, 10, 20, 30])
+
+    def test_a_package_that_is_turned_off_or_removed(self):
+        self.add_package()
+        self.start()
+        self.request(10)
+        self.now = made.NOON + 15 * SECOND
+        self.settings.set_source_enabled("fake", False)
+        self.service.load_settings()
+        # Its files are read when it is on again, so telemetry must not count in between.
+        self.assertIn("counted from its files", self.request(20))
+        self.assertEqual(self.times(), [10])
+        self.assertEqual(self.listed(), ("files", ""))
+        self.settings.set_source_enabled("fake", True)
+        self.service.load_settings()
+        self.look()
+        self.assertEqual(self.times(), [10, 20])
+        self.stop.close()
+        self.uninstall()
+        self.assertEqual(self.listed(), ("files", ""))
+        self.settings.set_input("fake", "files")
+        self.assertEqual(self.listed(), ("files", "(chosen)"))
+        self.start()
+        self.assertIn("counted from its files", self.request(30))
+        self.assertIn("cannot read files of fake", self.run_cli("config", "input", "set", "fake", "files")[2])
+
+    def listed(self):
+        """The input of the agent and the note beside it, as `stintd config input list` shows them."""
+        code, out, _ = self.run_cli("config", "input", "list")
+        row = next((line.split(None, 2) for line in out.splitlines() if line.startswith("fake ")), None)
+        shown = json.loads(self.run_cli("config", "input", "list", "--json")[1])["inputs"].get("fake")
+        self.assertEqual((code, row and row[1]), (0, shown))
+        return row and (row[1], "".join(row[2:]))
+
+    def test_the_list_of_inputs_without_saved_periods(self):
+        self.assertIsNone(self.listed())
+        self.settings.set_input("fake", "files")
+        # The receiver is on, and still nothing can read these files.
+        self.assertEqual(self.listed(), ("traces", "(files cannot be read)"))
+        self.settings.set_input("fake", "logs")
+        self.assertEqual(self.listed(), ("logs", "(chosen)"))
+        self.settings.set_receiver(False)
+        self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
+        sync.state_dir().mkdir(parents=True)
+        (sync.state_dir() / sync.STATE).write_text("not a database")
+        self.assertIn("cannot read the saved state", self.run_cli("config", "input", "list")[2])
+        self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
+
+    def test_a_package_cannot_pass_for_the_receiver(self):
+        spool_dir().mkdir(parents=True)
+        for change, problem in (
+            ("many_agents = True", "only a built-in source can have many agents"),
+            ("agent = 'otlp'", "belongs to a built-in source"),
+            (f"@classmethod\ndef default_directory(cls, environ): return Path({str(spool_dir().parent)!r})",
+             "overlaps the folder of otlp"),
+        ):
+            with self.subTest(change=change):
+                self.replace(change)
+                problems = []
+                self.assertNotIn("fake", [s.id for s in open_sources(self.settings.load(), problems=problems)])
+                self.assertIn(problem, str(problems))
+        self.uninstall()
+        self.install(name="otlp")
+        self.assertIn("belongs to a built-in source", str(registry.problems()))
+        for code in (FAKE.replace("out = Transcript(path.stem)", "out = Transcript(path.stem, input='traces')"),
+                     FAKE.replace('id=f"{path.stem}-m"', 'id=f"otlp:{path.stem}"')):
+            self.uninstall()
+            self.install(code)
+            self.sessions("one")
+            counted, problems = self.collect()
+            self.assertEqual((counted, len(problems)), ({"claude": 1}, 1))
 
 
 class Guide(PluginCase):

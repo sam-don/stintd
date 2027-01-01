@@ -10,10 +10,11 @@ import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from datetime import time as clock
+from functools import partial
 from pathlib import Path, PurePath
 from urllib.parse import quote
 
-from stintd import live
+from stintd import inputs, live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import label, remember
 from stintd.source import SourceError
@@ -140,7 +141,7 @@ def _ready(event, now_ns):
     return when is not None and when <= now_ns
 
 
-def _collect_transcripts(sources, now_ns, wanted=None):
+def _collect_transcripts(sources, now_ns, wanted=None, periods=None):
     """Parse sessions, keep originals, and return ready events plus problems."""
     problems, complete = [], True
     grouped = {}
@@ -191,6 +192,8 @@ def _collect_transcripts(sources, now_ns, wanted=None):
         seen = set()
         for transcript in kept:
             for event in transcript.events():
+                if not inputs.counts_from(event, transcript.input, periods or {}):
+                    continue
                 key = (event.agent, event.type, event.id)
                 if key in seen:
                     continue
@@ -237,8 +240,12 @@ def _saved_files(db):
 
 
 def _insert_events(db, events):
+    halves = {tuple(row) for row in db.execute("SELECT agent, id FROM main.halves")} if "halves" in _tables(db) else set()
     for event in events:
         event = clean_event(event)
+        if event.type == "model_call" and event.complete and (event.agent, event.id) in halves:
+            # The rest of it arrived, and the service has not saved that yet.
+            db.execute("INSERT OR IGNORE INTO completed VALUES (?, ?)", (event.agent, event.id))
         project = clean_project(getattr(event, "project", None))
         if event.type == "turn":
             db.execute(
@@ -295,6 +302,8 @@ def _prepare_views(db, from_disk):
             PRIMARY KEY (agent, id)
         )
     """)
+    # Calls that replace the half of them that was saved.
+    db.execute("CREATE TEMP TABLE completed (agent TEXT, id TEXT, PRIMARY KEY (agent, id))")
     if from_disk:
         # The database is not upgraded here, and version 3 has no orchestrator.
         old = db.execute("PRAGMA user_version").fetchone()[0] < 4
@@ -311,10 +320,12 @@ def _prepare_views(db, from_disk):
         """)
         db.execute(f"""
             CREATE TEMP VIEW model_calls AS
-            SELECT {orchestrator(CALL_COLUMNS)} FROM main.model_calls
+            SELECT {orchestrator(CALL_COLUMNS)} FROM main.model_calls t
+            WHERE NOT EXISTS (SELECT 1 FROM completed c WHERE c.agent = t.agent AND c.id = t.id)
             UNION ALL
             SELECT * FROM extra_calls e
             WHERE NOT EXISTS (SELECT 1 FROM main.model_calls t WHERE t.agent = e.agent AND t.id = e.id)
+            OR EXISTS (SELECT 1 FROM completed c WHERE c.agent = e.agent AND c.id = e.id)
         """)
         db.execute("""
             CREATE TEMP VIEW tool_calls AS
@@ -355,7 +366,7 @@ def open_history(sources, now_ns=None, directory=None):
     directory = Path(directory or state_dir())
     path = directory / STATE
     notes, problems, complete = [], [], True
-    disk, version, has_history, history_ready, files = None, None, False, False, {}
+    disk, version, has_history, history_ready, files, periods = None, None, False, False, {}, {}
 
     if path.exists():
         disk = _connect_ro(path)
@@ -374,7 +385,10 @@ def open_history(sources, now_ns=None, directory=None):
                 row = disk.execute("SELECT value FROM meta WHERE key = 'history_complete_ns'").fetchone()
                 history_ready = bool(row)
                 files = _saved_files(disk)
+                periods = inputs.load(disk)
 
+    saved_since = partial(inputs.received_since, disk) if has_history else lambda agent: None
+    periods = inputs.with_readers(periods, inputs.readers(sources), now_ns, saved_since)
     running = service_running(directory)
     wanted, parse_all = None, False
     if disk is None or version in (0, 1, 2) or not has_history:
@@ -389,11 +403,11 @@ def open_history(sources, now_ns=None, directory=None):
 
     extra, hints, sessions = [], {}, 0
     if parse_all:
-        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, periods=periods)
         problems.extend(problems_found)
         complete = complete and collected
     elif wanted:
-        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted)
+        extra, hints, sessions, problems_found, collected = _collect_transcripts(sources, now_ns, wanted, periods)
         problems.extend(problems_found)
         complete = complete and collected
         if sessions:

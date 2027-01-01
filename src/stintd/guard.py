@@ -16,6 +16,7 @@ from pathlib import Path
 from stintd.events import (
     DEFAULT_CONTENT, ORCHESTRATORS, ORIGINS, OUTCOMES, ModelCall, Tokens, ToolCall, Turn, filter_content,
 )
+from stintd.inputs import INPUTS
 from stintd.processes import PROC
 from stintd.registry import STOPS, reason
 from stintd.session import REASONS, STATES, Session
@@ -74,14 +75,17 @@ def _is_optional_text(value):
 
 
 def check_event(event, kind, agent):
-    """The event with long content shortened. SourceError if a value could not be saved."""
+    """The event with long content shortened. SourceError if a value could not be saved.
+
+    `agent` is None for a source with many agents.
+    """
     if type(event) is not kind:
         raise SourceError(f"a {kind.type} is a {type(event).__name__}")
     long = {}
     for spec in fields(kind):
         name, value = spec.name, getattr(event, spec.name)
         if name == "agent":
-            good = value == agent and type(value) is str
+            good = _is_text(value) if agent is None else value == agent and type(value) is str
         elif name == "type":
             good = value == kind.type and type(value) is str
         elif name == "end_ns" and kind is ToolCall and value is None:
@@ -93,6 +97,9 @@ def check_event(event, kind, agent):
                 long[name] = short
         else:
             good = RULES.get(name, _is_optional_text)(value)
+            if name == "id" and good and agent is not None and value.startswith("otlp:"):
+                # Only what the receiver saved has such ids, which say how to count and send it.
+                good = False
         if not good:
             # Not the value, because it can be content.
             raise SourceError(f"a {kind.type} has a wrong {name}")
@@ -107,6 +114,8 @@ def check_transcript(found, kind, content):
         raise SourceError(f"a session is a {type(found).__name__}, not a Transcript")
     if not _is_text(found.session_id) or type(found.fork) is not bool or not _is_count(found.bad_lines):
         raise SourceError("a Transcript has a wrong session_id, fork, or bad_lines")
+    if not _is_one_of(found.input, INPUTS if kind.many_agents else ("files",)):
+        raise SourceError("a Transcript has a wrong input")
     helper = found.subagent
     if helper is not None and not (
         type(helper) is Subagent and _is_text(helper.id)
@@ -117,12 +126,12 @@ def check_transcript(found, kind, content):
         type(key) is not tuple or not _is_one_of(name, ORCHESTRATORS) for key, name in found.hints.items()
     ):
         raise SourceError("a Transcript has wrong hints")
-    lists = {}
+    lists, agent = {}, None if kind.many_agents else kind.agent
     for name, event_kind in (("turns", Turn), ("model_calls", ModelCall), ("tool_calls", ToolCall)):
-        lists[name] = [filter_content(check_event(event, event_kind, kind.agent), content) for event in getattr(found, name)]
+        lists[name] = [filter_content(check_event(event, event_kind, agent), content) for event in getattr(found, name)]
         if not kind.many_sessions and any(event.session_id != found.session_id for event in lists[name]):
             raise SourceError(f"a {event_kind.type} has the session_id of another session")
-    return Transcript(found.session_id, helper, found.fork, found.bad_lines, dict(found.hints), **lists)
+    return Transcript(found.session_id, helper, found.fork, found.bad_lines, dict(found.hints), input=found.input, **lists)
 
 
 def check_session(session, kind):
