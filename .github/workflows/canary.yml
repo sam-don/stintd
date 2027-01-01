@@ -56,10 +56,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      # The versions are in canary/hooks.py. To skip an agent, add it to the variable HOOKS_SKIP.
-      - if: ${{ !contains(vars.HOOKS_SKIP, matrix.agent) }}
+      # The versions are in canary/pinned. To skip agents, name them in the variable HOOKS_SKIP, such as codex,claude.
+      - if: ${{ !contains(format(',{0},', vars.HOOKS_SKIP), format(',{0},', matrix.agent)) }}
         run: python canary/hooks.py --install "$RUNNER_TEMP/agents" ${{ matrix.agent }}
-      - if: ${{ !contains(vars.HOOKS_SKIP, matrix.agent) }}
+      - if: ${{ !contains(format(',{0},', vars.HOOKS_SKIP), format(',{0},', matrix.agent)) }}
         run: python canary/hooks.py --bin "$RUNNER_TEMP/agents" ${{ matrix.agent }}
   backends:
     name: ${{ matrix.versions }} backends

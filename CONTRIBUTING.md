@@ -18,7 +18,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   at an empty one, so no test reads your own sessions or history.
 - The snippets in [docs/hooks.md](docs/hooks.md) come from an agent's official documentation. `tests/test_hook.py`
   runs each of them with made-up input, and `canary/hooks.py` in the real agents. When you change one, run
-  both. To test a newer agent, change its version in `canary/hooks.py` and in the docs.
+  both. To test a newer agent, change its version in the docs and in
+  `canary/pinned/<command>/package.json`, and run `npm install --package-lock-only --ignore-scripts` there.
 - To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
 - To change the Claude, Antigravity ACP, or Grok Build SDK parser, change
   `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
@@ -121,8 +122,8 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
   turn, tokens, tool, project folder and live state that stintd reads.
 - `hooks.py` puts each snippet in an empty home folder, and checks what the hooks say, in which order, for
   which process, and what `stintd status` shows while the agent waits for a permission. It uses pinned
-  versions, so that it fails when a snippet is wrong and not when an agent is new. To run those, without
-  installing them for yourself:
+  versions, so that it fails when a snippet is wrong and not when an agent is new. It also fails when an agent
+  connects to another computer. To run the pinned versions, without installing them for yourself:
 
   ```bash
   python3 canary/hooks.py --install /tmp/agents
@@ -130,7 +131,8 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
   ```
 
   A fake model cannot show what an account changes, such as rules of a company or a model that decides about
-  permissions. To skip an agent on GitHub, add its name to the repository variable `HOOKS_SKIP`.
+  permissions. To skip an agent on GitHub, add its name to the repository variable `HOOKS_SKIP`, with
+  commas and no spaces between names, such as `codex,claude`.
 - `backends.py` needs Docker. It sends a made-up turn, runs every dashboard query, and opens
   every dashboard in Chrome or Chromium.
 - `recipes.py` needs Docker too. It sends the same turn to the OpenTelemetry Collector, Jaeger,

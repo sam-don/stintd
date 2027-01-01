@@ -1,11 +1,16 @@
 """The canary must test what docs/backends.md tells people to do. It is not run here."""
 
+import contextlib
+import http.client
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -77,44 +82,200 @@ class Hooks(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "canary.yml").read_text(encoding="utf-8")
         self.assertIn(f"agent: [{', '.join(hooks.AGENTS)}]", workflow)
 
-    def test_no_agent_gets_out(self):
-        for name in hooks.AGENTS:
-            with self.subTest(agent=name), tempfile.TemporaryDirectory() as home:
-                run = hooks.Run(name, "permission", "agent", Path(home))
-                _, environment = run.prepare("http://127.0.0.1:1")
-                for variable in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-                    self.assertEqual(environment[variable], "http://127.0.0.1:1")
-                self.assertEqual(environment["HOME"], home)
-                ssh = shutil.which("ssh", path=environment["PATH"])
-                self.assertEqual(Path(ssh).parent, Path(home) / "bin")
-                self.assertEqual(subprocess.run([ssh, "git@agent.invalid"], timeout=10).returncode, 255)
-                self.assertEqual((run.home / "ssh.log").read_text(), "ssh git@agent.invalid\n")
+    def test_every_package_is_pinned(self):
+        for name, agent in hooks.AGENTS.items():
+            with self.subTest(agent=name):
+                about, lock = (json.loads((hooks.PINNED / agent.command / file).read_text())
+                               for file in ("package.json", "package-lock.json"))
+                self.assertEqual(lock["packages"][""]["dependencies"], about["dependencies"])
+                [(package, version)] = about["dependencies"].items()
+                self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+                self.assertEqual(lock["packages"][f"node_modules/{package}"]["version"], version)
+                for path, needed in lock["packages"].items():
+                    if path:
+                        self.assertTrue(needed["resolved"].startswith("https://registry.npmjs.org/"), path)
+                        self.assertTrue(needed["integrity"].startswith("sha512-"), path)
 
-    def run_with(self, *states, way="permission", status=hooks.ASKS, **more):
-        """What the canary says about made-up calls of the hooks of Codex."""
+    def test_installing_uses_nothing_of_yours(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(hooks.subprocess, "run") as run, \
+                mock.patch.dict("os.environ", {"NPM_TOKEN": "made-up"}):
+            hooks.install(hooks.AGENTS, Path(folder))
+            self.assertTrue((Path(folder) / "codex" / "package-lock.json").exists())
+        npm = [call for call in run.call_args_list if call.args[0][0] == "npm"]
+        self.assertEqual(len(npm), len(hooks.AGENTS))
+        for call in npm:
+            self.assertEqual(call.args[0][:3], ["npm", "ci", "--ignore-scripts"])
+        for call in run.call_args_list:
+            self.assertEqual(set(call.kwargs["env"]), {"PATH", "HOME", "TERM", "LANG", "NPM_CONFIG_GLOBALCONFIG"})
+            self.assertNotEqual(call.kwargs["env"]["HOME"], os.environ["HOME"])
+
+    def test_no_agent_gets_out(self):
+        url = "http://127.0.0.1:1"
+        for name in hooks.AGENTS:
+            with self.subTest(agent=name), tempfile.TemporaryDirectory() as folder:
+                # A quote in the name must not break the scripts.
+                home = Path(folder).resolve() / "it's"
+                home.mkdir()
+                run = hooks.Run(name, "permission", "agent", home)
+                _, environment = run.prepare(url)
+                for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                    self.assertEqual(environment[variable], url)
+                self.assertEqual((environment["HOME"], environment["NODE_USE_ENV_PROXY"]), (str(home), "1"))
+                ssh = shutil.which("ssh", path=environment["PATH"])
+                self.assertEqual(Path(ssh).parent, home / "bin")
+                self.assertEqual(subprocess.run([ssh, "git@agent.invalid"], timeout=10).returncode, 255)
+                git = subprocess.run(["git", "ls-remote", "git@agent.invalid:a/b"], env=environment, cwd=run.work,
+                                     capture_output=True, timeout=10)
+                self.assertNotEqual(git.returncode, 0)
+                refused = (home / "ssh.log").read_text().splitlines()
+                self.assertEqual((refused[0], len(refused)), ("ssh git@agent.invalid", 2))
+                # The work folder is a repository, and nothing around it is.
+                top = lambda folder: subprocess.run(["git", "rev-parse", "--show-toplevel"], env=environment, cwd=folder,
+                                                    capture_output=True, text=True, timeout=10).stdout.strip()
+                self.assertEqual((top(run.work), top(home / "bin")), (str(run.work), ""))
+
+    def test_asking_for_the_version_is_isolated_too(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent, seen = Path(folder) / "agent", Path(folder) / "seen"
+            agent.write_text(f"#!/bin/sh\nenv > '{seen}'\nsleep 60 > /dev/null 2>&1 &\necho v1.2.3\n")
+            agent.chmod(0o755)
+            self.assertEqual(hooks.version_of(agent), "1.2.3")
+            environment = dict(line.split("=", 1) for line in seen.read_text().splitlines())
+        self.assertIn("HTTPS_PROXY", environment)
+        self.assertEqual(environment["NODE_USE_ENV_PROXY"], "1")
+        # What it left behind was stopped.
+        self.assertEqual(hooks.running_in(environment["HOME"]), [])
+
+    def test_a_connection_to_another_computer_is_seen(self):
+        # Connecting a UDP socket sends nothing. The address is one that is only for documentation.
+        code = ("import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 9));"
+                "print(flush=True); input()")
+        for address, found in (("192.0.2.1", 1), ("127.0.0.1", 0)):
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as home, hooks.Watch(home) as watch:
+                process = subprocess.Popen([sys.executable, "-c", code, address], env={"HOME": home}, stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                with process:
+                    if not process.stdout.readline():
+                        self.skipTest("this computer has no network")
+                    deadline = time.monotonic() + (10 if found else 0.3)
+                    while not watch.found and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    process.stdin.write(b"\n")
+                self.assertEqual(len(watch.found), found)
+                self.assertEqual([one for one in watch.found if not one.endswith(" to 192.0.2.1:9")], [])
+
+    def test_the_stand_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            run = hooks.Run("codex", "headless", "agent", home)
+            _, environment = run.prepare("http://127.0.0.1:1")
+            def say(given, *arguments, **more):
+                return subprocess.Popen([home / "bin" / "stintd", "hook", "--agent", "codex", *arguments],
+                                        env={**environment, **more}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL), given
+            def wait(*started):
+                for process, given in started:
+                    process.communicate(given, timeout=30)
+                return [process.returncode for process, _ in started]
+            given = json.dumps({"session_id": "s1", "cwd": str(run.work), "hook_event_name": "Stop"}).encode()
+            me = str(os.getpid())
+            self.assertEqual(wait(say(given, "--state", "idle", "--stdin", "--pid", me)), [0])
+            [call] = run.calls()
+            self.assertEqual((call["code"], call["event"], call["lost"], call["parents"][0]), (0, "Stop", [], os.getpid()))
+            self.assertEqual([(s["state"], s["pid"]) for s in call["live"]], [("idle", os.getpid())])
+            self.assertLess(call["began"], call["ended"])
+            # Every call is noted, also when something is wrong with it, or when several come at once.
+            wrong = [(b"[]", me), (b"no json", me), (given, "4194305"), (given, "none")]
+            self.assertEqual(wait(*(say(text, "--state", "idle", "--stdin", "--pid", pid) for text, pid in wrong)), [1] * 4)
+            self.assertEqual([call["code"] for call in run.calls()], [0, 1, 1, 1, 1])
+            # Nothing is said when the agent hides where to save it, because that could be your own folder.
+            self.assertEqual(wait(say(given, "--end", "--stdin", HOME="/nonexistent")), [1])
+            self.assertEqual((run.calls()[-1]["lost"], run.calls()[-1]["code"]), (["HOME"], None))
+            self.assertEqual([state for state, _ in run.look()], ["idle"])
+
+    def test_a_question_that_comes_in_pieces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            terminal = hooks.Terminal(["true"], folder, {"PATH": os.environ["PATH"]})
+            self.addCleanup(terminal.close)
+            terminal.process.wait(10)
+            with mock.patch.object(terminal, "press") as press:
+                for piece in (b"text\x1b", b"[6", b"n\x1b[c", b"more", b"\x1b]11;", b"?\x07"):
+                    terminal.take(piece)
+            self.assertEqual([call.args[0][:4] for call in press.call_args_list], [b"\x1b[1;", b"\x1b[?6", b"\x1b]11"])
+
+    def test_a_program_that_cannot_start_leaves_nothing_open(self):
+        before = len(os.listdir("/proc/self/fd"))
+        with self.assertRaises(OSError):
+            hooks.Terminal(["true"], "/nonexistent", {})
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_an_unknown_way_is_a_mistake(self):
+        for arguments, code in ((["--way", "nonsense"], 2), (["--way", "error", "codex"], None)):
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()) as shown, mock.patch.object(hooks, "find", return_value="codex"), \
+                    mock.patch.object(hooks, "version_of", return_value="1.2.3"):
+                if code:
+                    with self.assertRaises(SystemExit) as caught:
+                        hooks.main(arguments)
+                    self.assertEqual(caught.exception.code, code)
+                else:
+                    self.assertEqual(hooks.main(arguments), 1)
+                    self.assertIn("nothing was run", shown.getvalue())
+
+    def calls(self, work, *states, **more):
+        """Made-up calls of hooks that run one after the other."""
+        for number, said in enumerate(states):
+            state, _, reason = said.partition(":")
+            end = said == hooks.END
+            live = {"state": state, "reason": reason or None, "session_id": "s1", "cwd": str(work), "pid": 10}
+            arguments = ["--end"] if end else ["--state", state, *(["--reason", reason] if reason else []), "--pid", "10"]
+            yield {"began": 10 * number, "ended": 10 * number + 5, "arguments": arguments, "code": 0, "output": "", "lost": [],
+                   "event": "Made up", "session": "s1", "parents": [] if end else [10, 9], "live": [] if end else [live], **more}
+
+    def run_with(self, *states, name="codex", status=(hooks.ASKS, "hook"), change=lambda calls: None, **more):
+        """What the canary says about made-up calls."""
         with tempfile.TemporaryDirectory() as home:
-            run = hooks.Run("codex", way, "codex", Path(home))
+            run = hooks.Run(name, "permission", "agent", Path(home))
             run.work.mkdir()
             (run.work / hooks.MADE).touch()
             run.pid, run.status = 10, [status]
-            calls = []
-            for said in states:
-                state, _, reason = said.partition(":")
-                end = said == hooks.END
-                live = {"state": state, "reason": reason or None, "session_id": "s1", "cwd": str(run.work), "pid": 10}
-                calls.append({"arguments": ["--end"] if end else ["--state", state, *(["--reason", reason] if reason else [])],
-                              "code": 0, "output": "", "event": "Made up", "session": "s1", "parents": [] if end else [10, 9],
-                              "live": [] if end else [live], **more})
+            calls = list(self.calls(run.work, *states, **more))
+            change(calls)
             return run.problems_with(calls)
 
     def test_what_the_canary_finds(self):
         self.assertEqual(self.run_with(*hooks.ALLOWED), [])
-        self.assertEqual(self.run_with(*hooks.ALLOWED, hooks.END), [])
         self.assertIn("expected the hooks to say", self.run_with(*hooks.TURN)[0])
-        self.assertIn("showed ['working']", self.run_with(*hooks.ALLOWED, status="working")[0])
+        self.assertIn("showed [('working', 'hook')]", self.run_with(*hooks.ALLOWED, status=("working", "hook"))[0])
+        self.assertIn("showed [('blocked:permission', 'native')]", self.run_with(*hooks.ALLOWED, status=(hooks.ASKS, "native"))[0])
         self.assertIn("is not the agent", self.run_with(*hooks.ALLOWED, parents=[11])[-1])
+        self.assertIn("is not the agent", self.run_with(*hooks.ALLOWED, parents=[])[-1])
         self.assertIn("the live state is []", self.run_with(*hooks.ALLOWED, live=[])[0])
         self.assertIn("ended with 1", self.run_with(*hooks.ALLOWED, code=1)[0])
+        self.assertIn("does not give its hooks HOME", self.run_with(*hooks.ALLOWED, lost=["HOME"])[0])
+
+    def test_only_gemini_may_say_the_end_again(self):
+        twice = [*hooks.ALLOWED, hooks.END]
+        self.assertIn("expected the hooks to say", self.run_with(*twice)[0])
+        self.assertEqual(self.run_with(*twice, name="gemini-cli"), [])
+        self.assertEqual(self.run_with(*twice, hooks.END, name="gemini-cli"), [])
+        self.assertIn("expected the hooks to say", self.run_with(*twice, hooks.END, hooks.END, name="gemini-cli")[0])
+        # Each of them is checked too.
+        [problem] = self.run_with(*twice, name="gemini-cli", change=lambda calls: calls[-1].update(code=1, output="late"))
+        self.assertIn("ended with 1: late", problem)
+
+    def test_hooks_side_by_side(self):
+        def overlap(calls):
+            calls[0].update(ended=15, live=calls[1]["live"])
+        self.assertEqual(self.run_with(*hooks.ALLOWED, change=overlap), [])
+        # Not when the other one began after it ended, or when the later one is hidden.
+        def apart(calls):
+            calls[0].update(live=calls[1]["live"])
+        self.assertIn("the live state is", self.run_with(*hooks.ALLOWED, change=apart)[0])
+        def hidden(calls):
+            calls[0].update(ended=15)
+            calls[1].update(live=calls[0]["live"])
+        self.assertIn("the live state is", self.run_with(*hooks.ALLOWED, change=hidden)[0])
 
 
 class FakeModel(unittest.TestCase):
@@ -153,6 +314,29 @@ class FakeModel(unittest.TestCase):
             "response.created", "response.output_item.added", "response.output_item.done", "response.completed"])
         self.assertEqual(json.loads(events[2]["item"]["arguments"]), {"cmd": "touch it", "sandbox_permissions": "require_escalated"})
         self.assertEqual(events[3]["response"]["usage"]["total_tokens"], fake_model.INPUT + fake_model.CACHED + fake_model.OUTPUT)
+
+    def test_a_request_in_chunks_and_the_next_one(self):
+        request = json.dumps({"model": "m", "input": ["hello"]}).encode()
+        with fake_model.running() as (url, _):
+            connection = http.client.HTTPConnection(url.removeprefix("http://"), timeout=10)
+            self.addCleanup(connection.close)
+            # The second one only arrives if the first was read to its end.
+            for _ in range(2):
+                connection.request("POST", "/v1/responses", iter([request[:9], request[9:]]), encode_chunked=True,
+                                   headers={"Transfer-Encoding": "chunked"})
+                answer = json.loads(connection.getresponse().read())
+                self.assertEqual(answer["output"][0]["content"][0]["text"], fake_model.REPLY)
+
+    def test_only_known_paths_are_a_model(self):
+        with fake_model.running() as (url, _):
+            _, answer = self.ask(url, "/v1/completions", model="m")
+        self.assertNotIn("choices", json.loads(answer))
+
+    def test_a_tool_runs_in_the_folder_that_was_given(self):
+        schema = {"properties": {"Cwd": {"type": "string"}, "CommandLine": {"type": "string"}}, "required": ["Cwd", "CommandLine"]}
+        with fake_model.running("touch it", cwd="/work/demo") as (url, _):
+            _, answer = self.ask(url, "/v1/responses", model="m", input=[], tools=[{"name": "run_command", "parameters": schema}])
+        self.assertEqual(json.loads(json.loads(answer)["output"][0]["arguments"]), {"Cwd": "/work/demo", "CommandLine": "touch it"})
 
     def test_it_fails_when_told_to_and_refuses_other_servers(self):
         with fake_model.running(fails=True) as (url, requests):

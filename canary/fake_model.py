@@ -31,7 +31,7 @@ def _tools(request):
     return found
 
 
-def _arguments(schema, command, asks):
+def _arguments(schema, command, asks, cwd):
     """Fill in what the tool requires, whatever the agent calls it."""
     values = {}
     for name, about in (schema.get("properties") or {}).items():
@@ -50,7 +50,7 @@ def _arguments(schema, command, asks):
         elif kind == "boolean":
             values[name] = False
         else:
-            values[name] = "/tmp" if "cwd" in name.lower() else "canary"
+            values[name] = cwd if "cwd" in name.lower() else "canary"
     return values
 
 
@@ -58,6 +58,8 @@ def _has_result(request):
     """Whether the conversation holds the result of a tool."""
     messages = request.get("messages") or request.get("contents") or request.get("input")
     for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict):
+            continue
         if message.get("role") == "tool" or message.get("type") == "function_call_output":
             return True
         parts = message.get("content") or message.get("parts")
@@ -147,6 +149,10 @@ def _gemini(number, model, call):
     }
 
 
+# How each path answers, as a stream or as one object.
+FORMATS = {"/messages": _anthropic, "/chat/completions": _openai, "/responses": _responses}
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -181,13 +187,24 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.requests.append(f"CONNECT {self.path}")
         self.refuse()
 
+    def body(self):
+        if "chunked" not in (self.headers.get("Transfer-Encoding") or "").lower():
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        pieces = []
+        while size := int(self.rfile.readline().split(b";")[0], 16):
+            pieces.append(self.rfile.read(size))
+            self.rfile.readline()
+        # Headers can follow, up to an empty line.
+        while self.rfile.readline().strip():
+            pass
+        return b"".join(pieces)
+
     def do_POST(self):
         self.server.requests.append(f"POST {self.path}")
         if not self.path.startswith("/"):
             return self.refuse()
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         try:
-            request = json.loads(body)
+            request = json.loads(self.body())
         except ValueError:
             request = None
         path = self.path.partition("?")[0]
@@ -195,10 +212,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self.answer({})
         tools = _tools(request)
         shell = next((name for name in tools if str(name).lower() in SHELLS), None)
-        call = (shell, _arguments(tools[shell], self.server.command, self.server.asks)) if shell and not _has_result(request) else None
+        call = (shell, _arguments(tools[shell], self.server.command, self.server.asks, self.server.cwd)) if shell and not _has_result(request) else None
         number, model = next(self.server.numbers), request.get("model") or path.rpartition("/")[2].partition(":")[0]
-        formats = {"messages": _anthropic, "completions": _openai, "responses": _responses}
-        speak = formats.get(path.rpartition("/")[2])
+        speak = next((speak for end, speak in FORMATS.items() if path.endswith(end)), None)
         if self.server.fails and (speak or "enerateContent" in path):
             # Not a code that agents try again after.
             self.answer({"type": "error", "error": {"type": "invalid_request_error", "message": "The canary fails."}}, 400)
@@ -213,14 +229,15 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def running(command=COMMAND, fails=False, asks=False):
+def running(command=COMMAND, fails=False, asks=False, cwd="/tmp"):
     """Yield (address, list of requests so far).
 
     With `fails`, the model only answers with errors. With `asks`, it wants to leave the sandbox of the agent.
+    `cwd` is the folder for a tool that must have one.
     """
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     server.requests, server.numbers, server.command = [], count(1), command
-    server.fails, server.asks = fails, asks
+    server.fails, server.asks, server.cwd = fails, asks, cwd
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_port}", server.requests
