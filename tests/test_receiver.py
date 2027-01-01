@@ -955,6 +955,28 @@ class Periods(unittest.TestCase):
         self.assertEqual(inputs.changed({"codex": [[0, "logs"], [20, "files"]]}, {"codex": "logs"}, 21)["codex"],
                          [[0, "logs"], [20, "files"], [21, "logs"]])
 
+    def test_telemetry_from_before_stintd_read_the_files_itself_keeps_its_time(self):
+        """An update can make files the default of an agent. What was received until then is saved already."""
+        kept = [[0, "files"], [10, "logs"], [20, "files"]]
+        for built_in in (False, True):
+            files = mock.patch.object(inputs, "file_agents", lambda: {"codex", "claude"} if built_in else {"claude"})
+            with self.subTest(built_in=built_in), files:
+                since = {"codex": 10}.get
+                periods = inputs.with_readers({}, {"codex", "claude"}, 20, since)
+                self.assertEqual(periods, {"codex": kept})
+                self.assertEqual(inputs.changed({}, {}, 20, {"codex"}, since), {"codex": kept})
+                # It stays so at every later look, and for someone who wants the logs, they never stopped.
+                self.assertEqual(inputs.changed(periods, {}, 30, {"codex"}, since), {"codex": kept})
+                self.assertEqual(inputs.changed({}, {"codex": "logs"}, 20, {"codex"}, since), {"codex": kept[:2]})
+                for start, end, expected in ((5, 9, ["files"]), (12, 15, ["logs"]), (15, 25, []), (20, 25, ["files"])):
+                    event = Turn("codex", "s", "t", "human", start, end)
+                    self.assertEqual([name for name in inputs.INPUTS if inputs.counts_from(event, name, periods)], expected)
+
+    def test_an_agent_that_never_sent_anything_counts_from_its_files(self):
+        with mock.patch.object(inputs, "file_agents", lambda: {"codex"}):
+            self.assertEqual(inputs.with_readers({}, {"codex"}, 20, lambda agent: None), {})
+            self.assertEqual(inputs.changed({}, {}, 20, {"codex"}), {})
+
     def test_an_event_belongs_to_one_period_at_most(self):
         periods = {"claude": [[0, "files"], [100, "traces"], [200, "files"]]}
 

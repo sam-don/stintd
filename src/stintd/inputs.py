@@ -52,18 +52,20 @@ def current_input(agent, chosen, readable=()):
 
 
 def with_readers(periods, readable, now_ns, received_since):
-    """The periods with the agents whose files another package began to read.
+    """The periods with the agents whose files this stintd, or another package, began to read.
 
     Until now these were counted from telemetry, if `received_since(agent)` knows of any. That time
     keeps its input, and what the files say about it does not count again.
     """
     updated = dict(periods)
     for agent in sorted(set(readable) - periods.keys()):
-        if (before := default_input(agent)) != "files":
-            first = received_since(agent)
+        # An agent without periods never left its default. Not default_input(), because that is "files"
+        # as soon as stintd itself reads the agent.
+        before, first = DEFAULTS.get(agent, "traces"), received_since(agent)
+        if first is not None:
+            updated[agent] = [[0, "files"], [first, before], [max(now_ns, first), "files"]]
+        elif default_input(agent) != "files":
             updated[agent] = [[0, "files"]]
-            if first is not None:
-                updated[agent] += [[first, before], [max(now_ns, first), "files"]]
     return updated
 
 
