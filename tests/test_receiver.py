@@ -404,17 +404,26 @@ class ServiceCase(HomeCase):
 
     def tokens(self):
         """What the counters, the days, and the local history each say."""
-        day = store.local_day(self.now)
         counted = sum(c.value for c in self.service.store.counters() if c.name == "stintd.tokens")
-        days = sum(row["tokens"] for row in store.day_usage(self.directory / sync.STATE, day).values())
         calls = self.service.store.db.execute("SELECT count(*) FROM model_calls").fetchone()[0]
-        self.assertEqual({counted, days, self.in_history()}, {counted})
+        days = self.days()
+        # Each day, and not only today, because midnight can be anywhere in between.
+        self.assertEqual(days, self.days_in_history())
+        self.assertEqual(sum(days.values()), counted)
         return calls, counted
 
+    def days(self):
+        """The saved totals, as {day: tokens}."""
+        return dict(self.service.store.db.execute("SELECT day, sum(tokens) FROM days GROUP BY day HAVING sum(tokens)"))
+
     def in_history(self):
+        return sum(self.days_in_history().values())
+
+    def days_in_history(self):
         with history.open_history([Claude(self.home / "home" / ".claude"), OtlpSource(clock=lambda: self.now)], self.now, self.directory) as report:
-            rows = history.usage_rows(report, history.parse_range(), ["agent"])
-        return sum(row["tokens"][kind] for row in rows for kind in ("input", "output"))
+            rows = history.usage_rows(report, history.parse_range(), ["day"])
+        days = {row["day"]: row["tokens"]["input"] + row["tokens"]["output"] for row in rows}
+        return {day: tokens for day, tokens in days.items() if tokens}
 
 
 class Once(ServiceCase):
@@ -720,6 +729,29 @@ class Halves(ServiceCase):
         self.send(self.ASKED, wait=3600)
         self.later(601)
         self.assertEqual(self.tokens(), (1, 111))
+
+
+class HalvesAtMidnight(Halves):
+    """The same where a period ends just before midnight, and what comes later is on the next day."""
+
+    def setUp(self):
+        zone = mock.patch.dict(os.environ, {"TZ": "Australia/Melbourne"})
+        zone.start()
+        # After the variable is back. Cleanups run last in, first out.
+        self.addCleanup(time.tzset)
+        self.addCleanup(zone.stop)
+        time.tzset()
+        super().setUp()
+
+    def test_the_rest_is_added_to_the_day_of_the_period(self):
+        self.send(self.ASKED, wait=3600)
+        self.later(601)
+        self.assertEqual(self.days(), {"2026-01-02": 111})
+        self.send(self.ANSWERED, wait=30)
+        self.look()
+        self.assertEqual(store.local_day(self.now), "2026-01-03")
+        self.assertEqual(self.days(), {"2026-01-02": 171})
+        self.assertEqual(self.days_in_history(), {"2026-01-02": 171})
 
 
 class Periods(unittest.TestCase):
