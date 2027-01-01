@@ -76,6 +76,10 @@ source does not turn off hooks.
 stintd reads from Codex's own files whether it works. These hooks add `blocked`, for a permission. Use all of them,
 because the later ones say that it no longer waits.
 
+> **After an import, look at `~/.codex/hooks.json`.** When the Codex desktop app imports from Claude Code, it copies
+> Claude Code's hooks there too. If the [snippet for Claude Code](#claude-code) was among them, Codex now says
+> `--agent claude`, and its sessions can also show up as `claude`. Replace those lines with the ones below, or remove them.
+
 In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`. Until then it skips them, and
 `codex exec` does not say so.
 ([Documentation](https://developers.openai.com/codex/hooks))

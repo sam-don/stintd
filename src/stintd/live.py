@@ -21,7 +21,7 @@ from urllib.parse import quote, unquote, urlsplit
 from stintd import claude_state, grok_app, hook, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
-from stintd.codex import BEGAN, LOCKS, THREAD, Codex, client_of, first_row, helper_of, last_turn, session_of
+from stintd.codex import BEGAN, LOCKS, THREAD, Codex, client_of, first_row, helper_of, last_turn, session_of, went_on
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
@@ -405,6 +405,9 @@ def codex(home=None, proc=PROC):
         about, state, since, folder = {}, "idle", None, None
         try:
             if thread in paths:
+                if source.imported(paths[thread]) and not went_on(paths[thread]):
+                    # Codex is only writing down what another agent did.
+                    continue
                 about = first_row(paths[thread])
                 state, since, folder = _codex_state(paths[thread], pid, proc)
             elif paths.keys() & {other for other, holder in held.items() if holder == pid}:

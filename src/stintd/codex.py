@@ -24,6 +24,9 @@ from stintd.transcript import Subagent, Tail, Transcript, as_count, as_dict, as_
 AGENT = "codex"
 SECOND = 1_000_000_000
 SESSIONS, ARCHIVED, LOCKS, TITLES = "sessions", "archived_sessions", "thread-writer-locks", "session_index.jsonl"
+# The desktop app can copy the sessions of other agents into files of its own. stintd reads those agents itself. This
+# lists the copies, and their turns have such ids.
+IMPORTS, IMPORTED_TURN = "external_agent_session_imports.json", "external-import-turn-"
 ROLLOUT = re.compile(r"rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_.+)?\.jsonl")
 THREAD = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 T3_CODE = "T3 Code"
@@ -299,7 +302,8 @@ class _Parser:
 
     def asked(self, where, texts):
         turn = self.turn
-        if turn is None:
+        if turn is None or turn.id.startswith(IMPORTED_TURN):
+            # A fork of an imported session has such turns too.
             return
         self.requests.add(turn.id)
         if texts and turn.prompts_from in (None, where):
@@ -422,6 +426,9 @@ class _Parser:
         if self.turn and self.turn.copied and self.out.subagent:
             # Of the thread that launched it.
             return
+        if self.turn and self.turn.id.startswith(IMPORTED_TURN):
+            # An estimate of what another agent read.
+            return
         used = [now - then for now, then in zip(total, before)]
         if min(used) < 0:
             # It began again. Only a first call is as large as the total.
@@ -494,8 +501,8 @@ class Follower:
 
     keep = False
 
-    def __init__(self, path, content=DEFAULT_CONTENT, title=lambda thread: None):
-        self.path, self.content, self.title = Path(path), content, title
+    def __init__(self, path, content=DEFAULT_CONTENT, title=lambda thread: None, imported=lambda path: False):
+        self.path, self.content, self.title, self.imported = Path(path), content, title, imported
         self.tail = Tail(path)
         self._restart()
 
@@ -503,6 +510,8 @@ class Follower:
         self.parser = _Parser(thread_of(self.path) or self.path.stem, self.content)
 
     def update(self):
+        if self.imported(self.path):
+            return Transcript(self.parser.thread)
         self.tail.read(self._restart, lambda line: self.parser.line(line))
         return self.parser.snapshot(self.title(self.parser.thread) if self.parser.keep_messages else None)
 
@@ -515,6 +524,12 @@ def first_row(path):
     with open(path, "rb") as handle:
         row = as_dict(load(handle.readline()))
     return as_dict(row.get("payload")) if row.get("type") == "session_meta" else {}
+
+
+def went_on(path):
+    """Whether Codex itself ran a turn of this thread. What it imports has no settings."""
+    with open(path, "rb") as handle:
+        return any(b'"turn_context"' in line and as_dict(load(line)).get("type") == "turn_context" for line in handle)
 
 
 BLOCK, FAR_ENOUGH = 64 * 1024, 32 * 1024 * 1024
@@ -572,6 +587,7 @@ class Codex(Source):
     def __init__(self, directory=None):
         super().__init__(directory)
         self._titles = None, {}
+        self._imports = None, set()
 
     def watches(self, parts):
         return parts[0] in (SESSIONS, ARCHIVED)
@@ -592,7 +608,39 @@ class Codex(Source):
         return f"{packed} compressed session{'s' if packed > 1 else ''} cannot be read" if packed else None
 
     def follow(self, path, content=DEFAULT_CONTENT):
-        return Follower(path, content, self.title)
+        return Follower(path, content, self.title, self.imported)
+
+    def _listed(self):
+        """The threads that Codex says it imported. Never forgotten, because it does not replace the list in one step."""
+        path = self.root / IMPORTS
+        try:
+            stat = path.stat()
+            changed = stat.st_ino, stat.st_size, stat.st_mtime_ns
+            if self._imports[0] != changed and isinstance(about := load(path.read_bytes()), dict):
+                records = about.get("records")
+                found = {as_text(as_dict(row).get("imported_thread_id")) for row in (records if isinstance(records, list) else [])}
+                self._imports = changed, self._imports[1] | found - {None}
+        except OSError:
+            pass
+        return self._imports[1]
+
+    def imported(self, path):
+        """Whether this is a copy of a session of another agent, which would count twice."""
+        if thread_of(path) in self._listed():
+            return True
+        # Codex lists them only after it has written all of them, and the list can be damaged or gone.
+        return first_row(path).get("history_mode") == "legacy" and not went_on(path)
+
+    def copies(self):
+        """{path: whether it went on in Codex} of the imported sessions, for `stintd doctor`."""
+        found = {}
+        for path in self.find():
+            try:
+                if self.imported(path):
+                    found[path] = went_on(path)
+            except FileNotFoundError:
+                continue
+        return found
 
     def title(self, thread):
         """The newest name of a thread."""

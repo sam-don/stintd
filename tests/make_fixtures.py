@@ -448,7 +448,7 @@ def codex_thread(number):
     return f"00000000-0000-7000-8000-{number:012}"
 
 
-DEMO, CODE, BRANCH, HELPER, REVIEW, EARLIER, DESKTOP = map(codex_thread, range(1, 8))
+DEMO, CODE, BRANCH, HELPER, REVIEW, EARLIER, DESKTOP, APP, IMPORTED, UNLISTED = map(codex_thread, range(1, 11))
 EPOCH_SECONDS = parse_time(at(0)) // 1_000_000_000
 
 
@@ -545,6 +545,33 @@ class Rollout:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lines = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows or self.rows)
         self.path.write_text("".join(lines) + tail, encoding="utf-8")
+
+
+def codex_import(home, thread, when, turns=2, **about):
+    """A session of another agent, as the desktop app copies it. All of it has the time of the import."""
+    copy = Rollout(home, thread, when, **{"originator": "Codex Desktop", "source": "vscode", "history_mode": "legacy", **about})
+    for number in range(1, turns + 1):
+        turn, began = f"external-import-turn-{number}", EPOCH_SECONDS - 9000 + 60 * number
+        copy.event(when, "task_started", turn_id=turn, started_at=began)
+        copy.event(when, "user_message", message="SECRET question for another agent")
+        copy.item(when, "message", role="user", content=[{"type": "input_text", "text": "SECRET question for another agent"}])
+        copy.event(when, "agent_message", message="SECRET answer")
+        copy.says(when, "SECRET answer")
+        if number == turns:
+            copy.event(when, "agent_message", message="<EXTERNAL SESSION IMPORTED>")
+            # Codex guesses it from the length of the text.
+            guess = {**codex_usage(0, 0, 0, 0), "total_tokens": 77}
+            copy.event(when, "token_count", info={"total_token_usage": guess, "last_token_usage": guess}, rate_limits=None)
+        copy.event(when, "task_complete", turn_id=turn, last_agent_message=None, started_at=began)
+    return copy
+
+
+def codex_imports(home, *threads):
+    """The list that the app keeps of them."""
+    (Path(home) / "external_agent_session_imports.json").write_text(json.dumps({"records": [{
+        "source_path": f"/SECRET/{thread}.jsonl", "content_sha256": "0" * 64, "imported_thread_id": thread,
+        "imported_at": EPOCH_SECONDS * 1000, "source_modified_at": EPOCH_SECONDS, "connector_names": [], "title": "SECRET title"}
+        for thread in threads], "detected_connector_records": []}, indent=2), encoding="utf-8")
 
 
 def make_codex(home):
@@ -664,7 +691,23 @@ def make_codex(home):
     old.end(309)
     old.write()
 
-    # The desktop app. Nobody has checked a real one.
+    # The desktop app says that its source is an editor.
+    luna = Rollout(home, APP, 500, originator="Codex Desktop", source="vscode", cwd="/work/app", model="gpt-6-luna")
+    luna.begin(501, "turn-l", "Hello, app")
+    luna.calls(503, "call_l")
+    luna.used(503, "resp_l1", codex_usage(1000, 0, 200, 50, 20))
+    luna.gives(504, "call_l", "ok")
+    luna.says(506, "Hello.")
+    luna.used(506, "resp_l2", codex_usage(1300, 1000, 0, 10))
+    luna.end(507)
+    luna.write()
+
+    # It also copies sessions of other agents, and lists them when all are written. Neither of these may give anything.
+    codex_import(home, IMPORTED, 600).write()
+    codex_import(home, UNLISTED, 601).write()
+    codex_imports(home, IMPORTED)
+
+    # An answer that says nothing about its tokens, from another provider.
     app = Rollout(home, DESKTOP, 400, originator="Codex Desktop", source="vscode", provider="made-up-provider", cwd="relative")
     app.begin(401, "turn-k", "Hello")
     app.says(402, "Hi.")

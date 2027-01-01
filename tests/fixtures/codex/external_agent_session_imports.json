@@ -1,0 +1,14 @@
+{
+  "records": [
+    {
+      "source_path": "/SECRET/00000000-0000-7000-8000-000000000009.jsonl",
+      "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "imported_thread_id": "00000000-0000-7000-8000-000000000009",
+      "imported_at": 1767322800000,
+      "source_modified_at": 1767322800,
+      "connector_names": [],
+      "title": "SECRET title"
+    }
+  ],
+  "detected_connector_records": []
+}

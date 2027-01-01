@@ -95,15 +95,23 @@ def _check_sessions(source, now_ns, enabled, explicit):
         return result("fail", problem)
     found = []
     try:
+        copies = getattr(source, "copies", dict)()
         for path in source.find():
+            if path in copies:
+                continue
             try:
                 found.append((source.stat(path)[1], path))
             except FileNotFoundError:
                 continue
     except OSError as error:
         return result("fail", f"cannot read its folder: {error.strerror}")
+    skipped = ""
+    if copies:
+        skipped = f", {len(copies)} imported session{'s' if len(copies) > 1 else ''} not counted"
+        if later := sum(copies.values()):
+            skipped += f" ({later} went on in Codex)"
     if not found:
-        return result("off", "no sessions yet")
+        return result("off", f"no sessions yet{skipped}")
     found.sort(reverse=True)
     events, problems = 0, []
     for _, path in found[:SAMPLE]:
@@ -117,7 +125,7 @@ def _check_sessions(source, now_ns, enabled, explicit):
             problems.append(str(error))
     if problems:
         return result("fail", problems[0])
-    changed = f"last change {ago(found[0][0], now_ns)}"
+    changed = f"last change {ago(found[0][0], now_ns)}{skipped}"
     if not events:
         package = "the package that reads it" if is_external(source) else "stintd"
         return result("warn", f"nothing recognised in the newest sessions, {changed}",
