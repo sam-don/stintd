@@ -19,16 +19,18 @@ turns, tools, project, and tokens of every model call.
   extension in an editor. It is not `app`, because the desktop app is another program. A program that is not in
   the list is `null`, because anyone can write a name there. `source` is never used: the desktop app and the
   extension both write `vscode`.
-- **Sessions that the desktop app imported from other agents are left out.** They are copies of what stintd reads
-  where it came from, so they would count twice, and every row has the time of the import. The app's own list,
-  `external_agent_session_imports.json`, decides. It is read again when it changes, only the ids of the threads
-  are used, and an id is not forgotten when the list cannot be read, because the app does not replace it in one step.
-- The app writes that list after all the files. So a file that is not listed is left out as well, as long as its
-  `history_mode` is `legacy` and it has no `turn_context`. An event that is saved once cannot be taken back,
-  while a real session from an older version gets that row with its first turn, and counts from then on. Turns whose
-  id says that they were imported never count, so a fork of an imported session only gives what is its own.
-- A listed session stays left out when the user goes on with it in Codex. It is the simple rule, and `stintd doctor`
-  says how many sessions were left out and how many of them went on.
+- **What the desktop app imported from other agents is left out, turn by turn.** It is a copy of what stintd reads
+  where it came from, so it would count twice, and every row has the time of the import. The user can go on with such a
+  session, which adds to the same file, so leaving out whole files would lose what Codex did.
+- A turn in an imported thread counts when it began after `imported_at` in the app's own list,
+  `external_agent_session_imports.json`, **and** Codex wrote its `turn_context` or a `token_usage_record`. Neither is in
+  a copy. The time alone is not enough, because the app writes the files first and the list after them, also when it
+  adds to a copy, and an event that is saved once cannot be taken back. For the same reason the second rule holds for
+  every thread whose `history_mode` is `legacy`, listed or not.
+- From the list only the ids of the threads and the times are used. It is read again when it changes, and what it
+  said is not forgotten when it cannot be read, because the app does not replace it in one step.
+- Codex goes on counting from the total of the copy. So that total is where its own turns start, if a call is not
+  written down by itself.
 - `T3 Code` as `originator` gives `client` `sdk` and a hint for the orchestrator `t3code`, as the entrypoint of Claude
   does in [decision 12](0012-claude-sdk-client-and-entrypoint-orchestrator.md). It names who made the
   session and not who runs it now, so what is seen live or saved by T3 Code wins.
@@ -49,7 +51,6 @@ turns, tools, project, and tokens of every model call.
 - *Asking Codex's own server.* It would have to be started, and it can change what Codex saves.
 
 **Cost:** if the receiver was off for a part of the time before the update, the usage of that part is not counted.
-What the user does in an imported session is not counted. The format is undocumented and can change, which the
-canary notices for the CLI only. Real sessions of the CLI and of the desktop app for Linux were checked, but none of the
-editor extension, the SDK, or T3 Code. Codex can compress old files, which stintd cannot read, so their usage is missing if
-it was not saved before.
+The format is undocumented and can change, which the canary notices for the CLI only. Real sessions of the CLI and
+of the desktop app for Linux were checked, but none of the editor extension, the SDK, or T3 Code. Codex can compress
+old files, which stintd cannot read, so their usage is missing if it was not saved before.

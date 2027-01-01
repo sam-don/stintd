@@ -448,7 +448,7 @@ def codex_thread(number):
     return f"00000000-0000-7000-8000-{number:012}"
 
 
-DEMO, CODE, BRANCH, HELPER, REVIEW, EARLIER, DESKTOP, APP, IMPORTED, UNLISTED = map(codex_thread, range(1, 11))
+DEMO, CODE, BRANCH, HELPER, REVIEW, EARLIER, DESKTOP, APP, IMPORTED, UNLISTED, CONTINUED = map(codex_thread, range(1, 12))
 EPOCH_SECONDS = parse_time(at(0)) // 1_000_000_000
 
 
@@ -559,18 +559,33 @@ def codex_import(home, thread, when, turns=2, **about):
         copy.says(when, "SECRET answer")
         if number == turns:
             copy.event(when, "agent_message", message="<EXTERNAL SESSION IMPORTED>")
-            # Codex guesses it from the length of the text.
+            # Codex guesses it from the length of the text. What follows is added to it.
             guess = {**codex_usage(0, 0, 0, 0), "total_tokens": 77}
             copy.event(when, "token_count", info={"total_token_usage": guess, "last_token_usage": guess}, rate_limits=None)
         copy.event(when, "task_complete", turn_id=turn, last_agent_message=None, started_at=began)
     return copy
 
 
-def codex_imports(home, *threads):
+def codex_goes_on(copy, when, turn="turn-own", usage=None, records=True):
+    """The user goes on with a copied session in the app, which adds to the same file."""
+    usage, copy.records = usage or codex_usage(10, 0, 0, 1), records
+    copy.begin(when, turn, trigger=None)
+    # The first row once more.
+    copy.rows.append({**copy.rows[0], "timestamp": at(when), "ordinal": len(copy.rows)})
+    copy.event(when, "user_message", message="Go on")
+    copy.settings(when, "default")
+    copy.item(when, "additional_tools", role="developer", tools=[{"name": "SECRET"}])
+    copy.add(when, "world_state", {"state": "SECRET"})
+    copy.says(when + 1, "Went on.")
+    copy.used(when + 2, f"resp_{turn}", usage)
+    copy.end(when + 3)
+
+
+def codex_imports(home, *threads, when=0, unit=1000):
     """The list that the app keeps of them."""
     (Path(home) / "external_agent_session_imports.json").write_text(json.dumps({"records": [{
         "source_path": f"/SECRET/{thread}.jsonl", "content_sha256": "0" * 64, "imported_thread_id": thread,
-        "imported_at": EPOCH_SECONDS * 1000, "source_modified_at": EPOCH_SECONDS, "connector_names": [], "title": "SECRET title"}
+        "imported_at": (EPOCH_SECONDS + when) * unit, "source_modified_at": EPOCH_SECONDS, "connector_names": [], "title": "SECRET title"}
         for thread in threads], "detected_connector_records": []}, indent=2), encoding="utf-8")
 
 
@@ -705,7 +720,11 @@ def make_codex(home):
     # It also copies sessions of other agents, and lists them when all are written. Neither of these may give anything.
     codex_import(home, IMPORTED, 600).write()
     codex_import(home, UNLISTED, 601).write()
-    codex_imports(home, IMPORTED)
+    # Only the turn after the copy may.
+    went_on = codex_import(home, CONTINUED, 602, model="gpt-6-luna")
+    codex_goes_on(went_on, 700, "turn-m", codex_usage(2000, 500, 0, 30, 5))
+    went_on.write()
+    codex_imports(home, IMPORTED, CONTINUED, when=605)
 
     # An answer that says nothing about its tokens, from another provider.
     app = Rollout(home, DESKTOP, 400, originator="Codex Desktop", source="vscode", provider="made-up-provider", cwd="relative")

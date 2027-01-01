@@ -97,7 +97,8 @@ def _check_sessions(source, now_ns, enabled, explicit):
     try:
         copies = getattr(source, "copies", dict)()
         for path in source.find():
-            if path in copies:
+            if not copies.get(path, (0, True))[1]:
+                # It says nothing about the format.
                 continue
             try:
                 found.append((source.stat(path)[1], path))
@@ -106,10 +107,9 @@ def _check_sessions(source, now_ns, enabled, explicit):
     except OSError as error:
         return result("fail", f"cannot read its folder: {error.strerror}")
     skipped = ""
-    if copies:
-        skipped = f", {len(copies)} imported session{'s' if len(copies) > 1 else ''} not counted"
-        if later := sum(copies.values()):
-            skipped += f" ({later} went on in Codex)"
+    if turns := sum(copied for copied, _ in copies.values()):
+        skipped = f", not counting {turns} turn{'s' if turns > 1 else ''} copied from other agents" \
+                  f" in {len(copies)} session{'s' if len(copies) > 1 else ''}"
     if not found:
         return result("off", f"no sessions yet{skipped}")
     found.sort(reverse=True)

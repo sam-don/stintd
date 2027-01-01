@@ -152,13 +152,13 @@ read from Codex 0.180.0 and its source.
 
 - `originator` names who made the session. It stays the same when another program goes on with it. The field
   `source` is not used: the desktop app writes `vscode` there, like the extension.
-- **Sessions that the desktop app imported do not count.** It can copy the sessions of other agents, such as Claude
-  Code, into files of its own, and keeps them in step. stintd reads those agents itself. The app lists the copies in
-  `external_agent_session_imports.json`, of which stintd only uses the ids of the threads. The app writes that list
-  last, so a file that is not in it is left out too while its `history_mode` is `legacy` and it has no
-  `turn_context`, which Codex writes for each turn of its own. `stintd doctor` says how many there are.
-- If you go on with an imported session in Codex, what you do there **is not counted either**. `stintd doctor` says
-  how many sessions that concerns. `stintd status` does show them.
+- **What the desktop app imported does not count.** It can copy the sessions of other agents, such as Claude Code, into
+  threads of its own, and keeps them in step. stintd reads those agents itself. If you go on with such a session in
+  Codex, that is added to the same file, and **counts from there**. A turn is a copy when it began no later than the
+  time of the import in `external_agent_session_imports.json`, or when Codex did not write down its settings
+  (`turn_context`) or its tokens (`token_usage_record`), which it does for every turn of its own. So the file is also
+  understood before the app lists it. From that list stintd uses only the ids of the threads and the times.
+  `stintd doctor` says how many turns were left out.
 - A user's request or a review is a turn. Summarising the conversation and a shell command that the user
   runs are not. The model call of a summary counts, without a turn.
 - `origin` is `human` for a request in the CLI, and `system` for one that Codex makes itself, for a
@@ -170,8 +170,8 @@ read from Codex 0.180.0 and its source.
 - A fork can begin with a copy of the other session. What was copied keeps its ids and counts once.
 - Checked with real files: the CLI and `codex exec` in version 0.180.0, and the desktop app for Linux, 26.1218.102019
   with Codex 0.180.0-alpha.5.1. Of the app that is who made a session, its turns, models, and tokens, and what an
-  import looks like, but not its live state. The editor extension, the SDK, T3 Code, subagents, forks, reviews, older
-  versions, and going on with an imported session are known from source code only.
+  imported session looks like, also when the user goes on with it, but not its live state. The editor extension, the
+  SDK, T3 Code, subagents, forks, reviews, and older versions are known from source code only.
 - The cost is an estimate at OpenAI's public API price, not what a subscription charges. There is none for
   a model without a published price, such as `codex-auto-review`, for Flex, for a cache write when OpenAI does not
   publish its price, as with `gpt-5.5` and `gpt-5.4`, and for a review in a session that uses Fast.

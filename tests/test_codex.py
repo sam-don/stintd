@@ -13,8 +13,8 @@ from unittest import mock
 
 import isolated  # noqa: F401
 from make_fixtures import (
-    APP, BRANCH, CODE, CODEX, DEMO, DESKTOP, EARLIER, EPOCH_SECONDS, HELPER, IMPORTED, REVIEW, UNLISTED, Rollout, at, codex_events,
-    codex_import, codex_imports, codex_thread, codex_usage, make_codex)
+    APP, BRANCH, CODE, CODEX, CONTINUED, DEMO, DESKTOP, EARLIER, EPOCH_SECONDS, HELPER, IMPORTED, REVIEW, UNLISTED, Rollout, at, codex_events,
+    codex_goes_on, codex_import, codex_imports, codex_thread, codex_usage, make_codex)
 from stintd import cli, codex, doctor, inputs, live, orchestrator
 from stintd.codex import Codex, last_turn
 from stintd.events import Tokens
@@ -87,7 +87,8 @@ class Fixtures(Case):
             # A fork says that it was cut off, but it goes on in the thread that it belongs to.
             "turn-e": (DEMO, "human", None, "cli"), "turn-f": (CODE, "unknown", "completed", "sdk"),
             "turn-g": (BRANCH, "human", "completed", "cli"), "turn-j": (EARLIER, "unknown", "completed", "ide"),
-            "turn-k": (DESKTOP, "human", None, "app"), "turn-l": (APP, "human", "completed", "app")})
+            "turn-k": (DESKTOP, "human", None, "app"), "turn-l": (APP, "human", "completed", "app"),
+            "turn-m": (CONTINUED, "unknown", "completed", "app")})
         self.assertEqual((self.turns["turn-a"].prompt, self.turns["turn-a"].title), ("Größe prüfen ✓", "Größe"))
         self.assertEqual({t.project for t in self.turns.values()}, {"/work/demo", "/work/api", "/work/old", "/work/app", None})
 
@@ -416,7 +417,7 @@ class Reading(Case):
     def test_the_folders(self):
         make_codex(self.source.directory)
         found = self.source.find()
-        self.assertEqual(len(found), 10)
+        self.assertEqual(len(found), 11)
         for path in found:
             self.assertEqual(self.source.source_of(path), path)
         sessions = self.source.root / "sessions"
@@ -464,87 +465,165 @@ class Imports(Case):
         rollout.write()
         return rollout
 
-    def go_on(self, rollout):
-        rollout.records, rollout.turn = True, None
-        rollout.begin(10, "turn-own", "Go on")
-        rollout.used(11, "resp_own", codex_usage(10, 0, 0, 1))
-        rollout.end(12)
-        rollout.write()
+    def index(self):
+        return self.source.root / "external_agent_session_imports.json"
 
-    def test_neither_a_listed_nor_an_unlisted_copy_gives_anything(self):
-        source = Codex(CODEX)
-        for thread in (IMPORTED, UNLISTED):
+    def ids(self, transcript):
+        return [event.id for event in transcript.events()]
+
+    def test_only_what_codex_did_itself_counts(self):
+        source, found = Codex(CODEX), {}
+        for thread in (IMPORTED, UNLISTED, CONTINUED):
             path, = (path for path in source.find() if thread in path.name)
-            self.assertEqual(source.read(path, content="full").events(), [])
-        self.assertEqual([went for _, went in sorted(source.copies().items())], [False, False])
+            found[thread] = source.read(path, content="full")
+        self.assertEqual((found[IMPORTED].events(), found[UNLISTED].events()), ([], []))
+        (turn,), (call,) = found[CONTINUED].turns, found[CONTINUED].model_calls
+        self.assertEqual((turn.id, turn.session_id, turn.client, turn.prompt, turn.outcome), ("turn-m", CONTINUED, "app", "Go on", "completed"))
+        self.assertEqual((turn.start_ns, turn.end_ns), (START + 700 * SECOND, START + 703 * SECOND))
+        self.assertEqual((call.turn_id, call.tokens, call.output), ("turn-m", Tokens(1500, 500, 0, 0, 30, 5), "Went on."))
+        self.assertEqual(call.cost_nano_usd, 1500 * 100 + 500 * 10 + 30 * 500)
+        self.assertEqual(sorted(source.copies().values()), [(2, False), (2, False), (2, True)])
 
-    def test_it_is_known_before_the_app_lists_it_and_when_the_list_is_damaged(self):
-        """The app writes the list last, and not in one step."""
+    def test_the_total_goes_on_from_that_of_the_copy(self):
+        """When calls are not written down one by one, the total includes what the other agent used."""
+        for listed in (False, True):
+            copy = self.copy(51 + listed)
+            guess = codex_usage(7000, 0, 0, 700)
+            copy.rows[-2]["payload"]["info"] = {"total_token_usage": guess, "last_token_usage": guess}
+            copy.total = [7000, 0, 0, 700, 0]
+            codex_goes_on(copy, 10, records=False)
+            codex_goes_on(copy, 20, "turn-2", codex_usage(30, 20, 0, 3), records=False)
+            copy.write()
+            if listed:
+                codex_imports(self.source.root, copy.thread)
+            calls = self.source.read(copy.path).model_calls
+            self.assertEqual([(call.turn_id, call.tokens) for call in calls],
+                             [("turn-own", Tokens(10, 0, 0, 0, 1, 0)), ("turn-2", Tokens(10, 20, 0, 0, 3, 0))])
+
+    def test_a_turn_from_before_the_import_is_part_of_it(self):
+        """Codex's source has seconds in its list, and real ones had milliseconds. All of that second belongs to it."""
+        for unit in (1, 1000):
+            copy = self.copy()
+            codex_goes_on(copy, 10, "turn-1")
+            codex_goes_on(copy, 20, "turn-2")
+            copy.write()
+            codex_imports(self.source.root, copy.thread, when=10, unit=unit)
+            self.source = Codex(self.source.directory)
+            self.assertEqual(self.ids(self.source.read(copy.path)), ["turn-2", f"{copy.thread}:resp_turn-2"])
+        copy.rows = [{**row, "timestamp": row["timestamp"].replace(".000Z", ".900Z")} for row in copy.rows]
+        copy.write()
+        codex_imports(self.source.root, copy.thread, when=10, unit=1)
+        self.assertEqual(self.ids(self.source.read(copy.path)), ["turn-2", f"{copy.thread}:resp_turn-2"])
+
+    def test_the_list_can_be_late_damaged_or_gone(self):
+        """The app writes it last, and not in one step."""
         listed, later = self.copy(51), self.copy(52)
-        index = self.source.root / "external_agent_session_imports.json"
         own = self.rollout()
         own.begin(1, "turn-1", "Go")
         own.end(2)
-        for write in (lambda: None, lambda: codex_imports(self.source.root, listed.thread), lambda: index.write_text('{"records": [{"impor'),
-                      lambda: index.write_text('{"records": 5}'), lambda: index.write_text("[]"),
-                      lambda: index.write_text('{"records": [null, {"imported_thread_id": 5}]}'), index.unlink):
+        for write in (lambda: None, lambda: codex_imports(self.source.root, listed.thread), lambda: self.index().write_text('{"records": [{"impor'),
+                      lambda: self.index().write_text('{"records": 5}'), lambda: self.index().write_text("[]"),
+                      lambda: self.index().write_text('{"records": [null, {"imported_thread_id": 5}, {"imported_thread_id": "x"}]}'),
+                      self.index().unlink):
             write()
             self.assertEqual([turn.id for turn in self.of("turn", own)], ["turn-1"])
-            self.assertEqual({path.name for path in self.source.copies()}, {listed.path.name, later.path.name})
+            self.assertEqual({path.name: about for path, about in self.source.copies().items()},
+                             {listed.path.name: (2, False), later.path.name: (2, False)})
 
     def test_the_list_is_read_again_and_not_forgotten(self):
-        """A listed session does not count, also when it went on in Codex. An open file notices that too."""
-        copy = self.copy(history_mode="paginated")
-        self.go_on(copy)
-        follower = self.source.follow(copy.path, "full")
-        self.assertEqual([turn.id for turn in follower.update().turns], ["turn-own"])
-        codex_imports(self.source.root, codex_thread(99))
-        self.assertEqual(len(follower.update().events()), 2)
-        codex_imports(self.source.root, codex_thread(99), copy.thread)
-        self.assertEqual(follower.update().events(), [])
-        for text in ("{", "{}"):
-            (self.source.root / "external_agent_session_imports.json").write_text(text)
-            self.assertEqual((follower.update().events(), self.read()), ([], []))
-
-    def test_what_follows_an_unlisted_copy_counts(self):
-        """It is a session of an older version, or one that the app never listed. What was imported still does not count."""
+        """Something that only the list says: when a thread was copied last."""
         copy = self.copy()
+        codex_goes_on(copy, 10)
+        copy.write()
+        mine = ["turn-own", f"{copy.thread}:resp_turn-own"]
+        codex_imports(self.source.root, codex_thread(99))
+        self.assertEqual(self.ids(self.source.read(copy.path)), mine)
+        codex_imports(self.source.root, codex_thread(99), copy.thread, when=10)
+        self.assertEqual(self.ids(self.source.read(copy.path)), [])
+        for text in ("{", "{}"):
+            self.index().write_text(text)
+            self.assertEqual(self.ids(self.source.read(copy.path)), [])
+        codex_imports(self.source.root, copy.thread, when=5)
+        self.assertEqual(self.ids(self.source.read(copy.path)), mine)
+
+    def test_codex_can_store_a_copy_in_its_newer_way(self):
+        """Then only the list tells."""
+        copy = self.copy(history_mode="paginated")
+        codex_goes_on(copy, 10)
+        copy.write()
+        codex_imports(self.source.root, copy.thread)
+        self.assertEqual(self.ids(self.source.read(copy.path)), ["turn-own", f"{copy.thread}:resp_turn-own"])
+        self.assertEqual(self.source.copies(), {copy.path: (2, True)})
+
+    def test_an_open_file(self):
+        """It is read as it grows: the app adds to the copy and lists that later, and then the user goes on with it."""
+        copy = self.copy()
+        codex_imports(self.source.root, copy.thread)
         follower = self.source.follow(copy.path, "full")
         self.assertEqual(follower.update().events(), [])
-        self.go_on(copy)
-        self.assertEqual([event.id for event in follower.update().events()], ["turn-own", f"{copy.thread}:resp_own"])
+        copy.rows += codex_import(self.temp, copy.thread, 20, turns=3).rows[1:]
+        copy.write()
+        self.assertEqual(follower.update().events(), [])
+        codex_imports(self.source.root, copy.thread, when=21)
+        codex_goes_on(copy, 30)
+        # Nothing says yet whose turn it is.
+        rows, copy.rows = copy.rows, copy.rows[:-10]
+        copy.write()
+        self.assertEqual(follower.update().events(), [])
+        copy.rows = rows
+        copy.write()
+        self.assertEqual(self.ids(follower.update()), ["turn-own", f"{copy.thread}:resp_turn-own"])
         self.assertNotIn("SECRET", repr(follower.update()))
+        self.assertEqual(repr(follower.update()), repr(self.source.read(copy.path, content="full")))
+
+    def test_settings_from_before_the_first_turn_count(self):
+        """Fast is twice the price."""
+        costs = []
+        for tier in (None, "priority"):
+            copy = self.copy()
+            copy.settings(5, tier)
+            copy.begin(10, "turn-own", "Go on")
+            copy.used(11, "resp_own", codex_usage(10, 0, 0, 1))
+            copy.end(12)
+            costs += [call.cost_nano_usd for call in self.of("model_call", copy)]
+        self.assertEqual(costs, [30_000, 60_000])
+
+    def test_a_summary_before_the_first_turn(self):
+        """It has tokens, but no settings of its own."""
+        copy = self.copy()
+        copy.begin(10, "turn-compact", trigger=None)
+        del copy.rows[-1]
+        copy.used(11, "resp_s", codex_usage(10, 0, 0, 1))
+        copy.end(12)
+        event, = self.read(copy)
+        self.assertEqual((event.type, event.turn_id, event.tokens.total), ("model_call", None, 11))
 
     def test_a_fork_of_a_copy(self):
-        """It begins with the turns of the other agent. An older version only has the total."""
         fork = self.copy(53, forked_from_id=codex_thread(51))
-        guess = codex_usage(70, 0, 0, 7)
-        fork.rows[-2]["payload"]["info"] = {"total_token_usage": guess, "last_token_usage": guess}
-        fork.total, fork.records = [70, 0, 0, 7, 0], False
-        fork.begin(10, "turn-own", "Go on")
-        fork.used(11, None, codex_usage(10, 0, 0, 1))
-        fork.end(12)
+        codex_goes_on(fork, 10)
         codex_imports(self.source.root, codex_thread(51))
-        turn, call = self.read(fork)
-        self.assertEqual((turn.id, call.turn_id, call.tokens), ("turn-own", "turn-own", Tokens(10, 0, 0, 0, 1, 0)))
+        self.assertEqual([event.id for event in self.read(fork)], ["turn-own", f"{fork.thread}:resp_turn-own"])
 
-    def test_the_service_saves_nothing_of_them(self):
+    def test_the_service_saves_each_event_once(self):
         store = Store(self.temp / "state.db", "host", START - SECOND)
         self.addCleanup(store.close)
-        collector = Collector(store, [self.source], origins=lambda _: {})
         copy = self.copy()
-        self.assertEqual(collector.collect(LATER), (0, []))
+        collect = lambda seconds: Collector(store, [self.source], origins=lambda _: {}).collect(LATER + seconds * SECOND)
+        self.assertEqual(collect(0), (0, []))
+        codex_goes_on(copy, 10)
+        copy.write()
+        self.assertEqual(collect(1), (2, []))
         codex_imports(self.source.root, copy.thread)
-        self.assertEqual(collector.collect(LATER + SECOND), (0, []))
-        # The app adds to the copy when the other agent goes on.
-        codex_import(self.source.directory, copy.thread, 20, turns=3).write()
-        self.assertEqual(collector.collect(LATER + 2 * SECOND, paths=[copy.path]), (0, []))
-        self.assertEqual(list(store.counters()), [])
+        self.assertEqual(collect(2), (0, []))
+        codex_goes_on(copy, 20, "turn-2")
+        copy.write()
+        self.assertEqual(collect(3), (2, []))
+        self.assertEqual(sum(c.value for c in store.counters() if c.name == "stintd.tokens" and c.labels["type"] != "reasoning"), 22)
 
     def test_doctor_only_gives_numbers(self):
         check = lambda: doctor.check_agent(self.source, LATER)
-        copies = [self.copy(number) for number in (51, 52, 53, 54)]
-        self.assertEqual((check().status, check().message), ("off", "no sessions yet, 4 imported sessions not counted"))
+        copies = [self.copy(number) for number in range(51, 57)]
+        self.assertEqual((check().status, check().message), ("off", "no sessions yet, not counting 12 turns copied from other agents in 6 sessions"))
         own = self.rollout()
         own.begin(1, "turn-1", "Go")
         own.end(2)
@@ -552,13 +631,16 @@ class Imports(Case):
         # The newest files are all copies, and say nothing about the format.
         os.utime(own.path, (1, 1))
         codex_imports(self.source.root, *(copy.thread for copy in copies))
-        self.go_on(copies[0])
         self.assertEqual(check().status, "ok")
-        self.assertTrue(check().message.endswith(", 4 imported sessions not counted (1 went on in Codex)"), check().message)
+        codex_goes_on(copies[0], 10)
+        copies[0].write()
+        self.assertEqual(check().status, "ok")
+        self.assertTrue(check().message.endswith(", not counting 12 turns copied from other agents in 6 sessions"), check().message)
         self.assertNotIn("SECRET", repr(check()))
-        for copy in copies[1:]:
+        for copy in copies:
             copy.path.unlink()
-        self.assertIn(", 1 imported session not counted", check().message)
+        self.copy(turns=1)
+        self.assertTrue(check().message.endswith(", not counting 1 turn copied from other agents in 1 session"), check().message)
 
 
 class Prices(unittest.TestCase):
