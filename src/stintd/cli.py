@@ -30,7 +30,7 @@ from stintd.sources import (
 from stintd.store import better
 from stintd.settings import (
     SIGNALS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
-    check_source, settings_dir, settings_stamp,
+    check_source, new_receiver_token, settings_dir, settings_stamp,
 )
 from stintd.sync import STATE, state_dir, sync
 from stintd.transcript import read_only
@@ -39,13 +39,19 @@ from stintd.transcript import read_only
 _HEADER_PARSE_ERROR = (
     "invalid header command. A value is read from a prompt or stdin, or given with --public"
 )
+_TOKEN_PARSE_ERROR = (
+    "use `token set` or `token clear`. A token of your own is read from a prompt or stdin, with --own"
+)
+# By what follows `stintd config`. Someone may have tried to give a secret there.
+_PARSE_ERRORS = {"header": _HEADER_PARSE_ERROR, "otlp-receiver": _TOKEN_PARSE_ERROR}
+RECEIVER_HELP = "https://github.com/sam-don/stintd/blob/main/docs/receiver.md"
 
 
-def _hide_header_errors(parser):
-    """Keep user-supplied header arguments out of parsing errors."""
+def _hide_errors(parser, shown):
+    """Keep what the user typed out of parsing errors."""
 
     def error(message):
-        parser.exit(2, f"{parser.prog}: error: {_HEADER_PARSE_ERROR}\n")
+        parser.exit(2, f"{parser.prog}: error: {shown}\n")
 
     parser.error = error
 
@@ -57,8 +63,8 @@ class _Parser(argparse.ArgumentParser):
 
     def error(self, message):
         argv = getattr(self, "_argv", [])
-        if len(argv) >= 2 and argv[0] == "config" and argv[1] == "header":
-            self.exit(2, f"{self.prog}: error: {_HEADER_PARSE_ERROR}\n")
+        if len(argv) >= 2 and argv[0] == "config" and argv[1] in _PARSE_ERRORS:
+            self.exit(2, f"{self.prog}: error: {_PARSE_ERRORS[argv[1]]}\n")
         if argv[:1] == ["init"] and message.startswith("unrecognized arguments"):
             # Not repeated, because someone may have tried to give a token.
             self.exit(2, f"{self.prog}: error: unknown option for init. A secret is read from a prompt or stdin\n")
@@ -554,7 +560,8 @@ def show_config(args):
     receiving, port = settings.receiver()
     chosen = settings.inputs()
     if receiving:
-        print(f"otlp-receiver  http://127.0.0.1:{port}")
+        token = "  (with a token)" if settings.receiver_token() else ""
+        print(f"otlp-receiver  http://127.0.0.1:{port}{token}")
     for agent, name in sorted(chosen.items()):
         print(f"input        {agent}: {name}{'' if receiving else ' (when otlp-receiver is on)'}")
     return 0
@@ -740,6 +747,27 @@ def set_receiver(settings, name, value):
     receiving, port = settings.receiver()
     if receiving:
         print(f"Programs on this computer can send OTLP over HTTP to http://127.0.0.1:{port}.")
+        if settings.receiver_token():
+            print("They must send the saved token.")
+    return 0
+
+
+def receiver_token(args):
+    settings = Settings()
+    if args.verb == "clear":
+        settings.set_receiver_token(None)
+        print("Programs no longer need a token to send.", file=sys.stderr)
+        return 0
+    token = _read_secret("Token: ") if args.own else new_receiver_token()
+    settings.set_receiver_token(token)
+    if not args.own:
+        # Alone on stdout, so that a script can take it.
+        print(token, flush=True)
+        print("This is the only time the token is shown.", file=sys.stderr)
+    print("Programs must now send it with every request. An older token no longer works.\n"
+          f"{RECEIVER_HELP}#a-token says how.", file=sys.stderr)
+    if not settings.receiver()[0]:
+        print("This applies once the receiver is on: `stintd config set otlp-receiver on`.", file=sys.stderr)
     return 0
 
 
@@ -1232,7 +1260,18 @@ def main(argv=None):
     header_unset.add_argument("name")
     header_unset.set_defaults(run=unset_header)
     for item in (header, header_set, header_unset):
-        _hide_header_errors(item)
+        _hide_errors(item, _HEADER_PARSE_ERROR)
+    receiving = changes.add_parser("otlp-receiver", help="choose whether programs need a token to send to stintd")
+    receiving_verbs = receiving.add_subparsers(dest="what", required=True)
+    token = receiving_verbs.add_parser("token", help="the token that programs must send")
+    token_verbs = token.add_subparsers(dest="verb", required=True)
+    token_set = token_verbs.add_parser("set", help="make a new token, and show it once")
+    token_set.add_argument("--own", action="store_true", help="use a token of your own. It asks, or reads stdin")
+    token_set.set_defaults(run=receiver_token)
+    token_clear = token_verbs.add_parser("clear", help="let every program on this computer send")
+    token_clear.set_defaults(run=receiver_token)
+    for item in (receiving, token, token_set, token_clear):
+        _hide_errors(item, _TOKEN_PARSE_ERROR)
 
     commands.add_parser("run", help="run in the foreground until stopped").set_defaults(run=run_service)
     unit = commands.add_parser("service", help="run in the background with systemd")

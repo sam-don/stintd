@@ -54,6 +54,7 @@ class SecretMasking(unittest.TestCase):
             "hvs.1234567890abcdefghij1234",
             "dop_v1_" + "a" * 64,
             "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQ",
+            "stintd_otlp_" + "a1-_" * 11,
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345",
         ]
         for secret in secrets:
@@ -76,6 +77,8 @@ class SecretMasking(unittest.TestCase):
         # Normal URLs with ports are left alone.
         self.assertEqual(mask.mask("http://localhost:4318/v1/traces"), "http://localhost:4318/v1/traces")
         self.assertEqual(mask.mask("Authorization: Bearer my-secret-bearer-token-1234"), "Authorization: Bearer [REDACTED]")
+        self.assertEqual(mask.mask("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20my-token"),
+                         "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20[REDACTED]")
         self.assertEqual(mask.mask("Authorization: Basic dXNlcjpwYXNzMTIzNA=="), "Authorization: Basic [REDACTED]")
         self.assertEqual(mask.mask("X-API-Key: mysecretapikey99"), "X-API-Key: [REDACTED]")
         # JSON stays valid JSON after masking.

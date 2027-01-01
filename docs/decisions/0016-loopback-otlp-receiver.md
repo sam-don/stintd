@@ -12,6 +12,21 @@ span, a log event, and metrics, and Gemini CLI even as two log records.
 - The service has an optional OTLP/HTTP receiver, off by default. It binds to `127.0.0.1` and
   `::1`, and the address cannot be changed. It takes protobuf and JSON, with or without gzip,
   and uses only the standard library.
+- **A token is optional, and off until it is set.** With one, a request without
+  `Authorization: Bearer TOKEN` gets status 401 before its body is read. It is for computers with
+  several users, and a program of the same user can read it where the agent does. stintd saves only
+  its SHA-256 hash, with the other logins, and shows a token it made once. So its own
+  output and logs cannot have it later. Should an agent's prompt or tool data hold such a token,
+  masking knows it by its first letters. Hashes are compared in constant time. A fast hash is enough, because a token
+  has 256 random bits, or is at least 16 characters that the user chose. A damaged one is an error,
+  and never means no token.
+- `stintd doctor` looks without the token and expects status 401. Another program may have the port,
+  and would get the token otherwise.
+- **`stintd init` asks whether to turn the receiver on, and the default is no.** Most agents are read
+  from files, and the receiver needs a setting in the other program as well. After a yes it offers a
+  token, and there the default is yes: no program sends yet, so none has to change, and adding it
+  later would stop those that do. Without questions nothing is turned on, and `--otlp-receiver on`
+  makes no token, because nobody may be there to read it.
 - **Each agent has one input: `files`, `traces`, `logs`, `metrics`, or `off`.** A signal is an
   input of its own, because "files or OTLP" would still count a request three times. An agent
   with a file parser uses `files` until the user says otherwise. Codex and Gemini CLI use
@@ -60,13 +75,15 @@ span, a log event, and metrics, and Gemini CLI even as two log records.
   history, and locks between threads. It would also lose what arrives while a long history is
   read.
 - *Port 4318.* The Compose example and a local Collector use it.
-- *A token.* Many exporters can send a header, but any program that can read the agent's
-  settings could read it too. It can be added without breaking anything.
+- *A token that is always needed.* Each program would need one more setting, also on a computer with
+  one user, where it protects nothing.
+- *Keeping the token itself.* It could be shown again, but nothing in stintd needs it.
 - *Cumulative metrics.* The first value after a start covers an unknown time, and a missed
   reset counts twice.
 - *gRPC.* It needs HTTP/2, which the standard library does not have.
 
-**Cost:** other users of the same computer can send made-up usage. A request that runs while
+**Cost:** without a token, other users of the same computer can send made-up usage. A lost token
+cannot be looked up, only replaced. A request that runs while
 the input changes is not counted. A program that describes Claude's requests under its own
 name is still a second agent, and the user has to turn one off. Several requests of an agent
 below one caller's trace are one turn. Received rows use up to 256 MB for a day. The names in

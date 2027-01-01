@@ -8,14 +8,53 @@ stintd config set otlp-receiver on
 stintd config set otlp-receiver-port 4319   # optional, 4319 is the default
 ```
 
-`stintd init --otlp-receiver on` does the same. A running service notices the change by
-itself, and `stintd doctor` shows whether the receiver works.
+`stintd init` asks about it too, and Enter leaves it off. Without questions, `--otlp-receiver on`
+turns it on. A running service notices the change by itself, and `stintd doctor` shows whether the
+receiver works, and whether it needs a token.
 
 The receiver listens on `127.0.0.1` and `::1`, for OTLP over HTTP: protobuf or JSON, plain or
 gzip, at `/v1/traces`, `/v1/logs`, and `/v1/metrics`. There is no gRPC. The port is not 4318,
 because an OpenTelemetry Collector or the Compose example may already use that one. What
 arrives goes the same way as everything else: into the local history, `stintd usage`, prices,
 and, if you set a backend, its traces and metrics.
+
+## A token
+
+Without a token, any user of this computer can send. That is fine on a computer of your own. On
+one you share, let only programs with a token send:
+
+```bash
+stintd config otlp-receiver token set          # makes a new token, and shows it once
+stintd config otlp-receiver token set --own    # asks for one of yours, or reads stdin
+stintd config otlp-receiver token clear        # back to no token
+```
+
+`stintd init` offers one when you turn the receiver on. Every request then needs the header
+`Authorization: Bearer TOKEN`. Anything else is refused with status 401, and nothing of it is saved.
+Exporters do not send it again, so give the token to your programs soon after you set it.
+
+| Program | Setting, with your token for `TOKEN` |
+|---|---|
+| OpenTelemetry SDKs | `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20TOKEN"` |
+| Claude Code | `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer TOKEN"` |
+| Codex | `headers = { "Authorization" = "Bearer TOKEN" }` inside `otlp-http`, beside `endpoint` |
+| Gemini CLI | `GEMINI_TELEMETRY_OTLP_HEADERS='{"Authorization": "Bearer TOKEN"}'` |
+| `curl` | `-H 'Authorization: Bearer TOKEN'` |
+
+The [OpenTelemetry
+specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/protocol/exporter.md#specifying-headers-via-environment-variables)
+takes the format of W3C Baggage, where a space is `%20`. Claude Code documents the same variable
+with a plain space. The rows for the three agents are from the documentation linked in their
+sections below. Apart from `curl`, none has been tried here with a token.
+
+- stintd saves only a hash of the token, in `credentials.json`, which only you can read. So nobody
+  can look the token up, and if you lose it, you set a new one. Deleting that file removes it.
+- A new token replaces the old one at once, also for programs that are connected.
+- The token keeps out other users. It does not keep out your own programs, because they can read
+  the settings where you put it. Anyone who can see the variables or the command line of the
+  sending program has it too, so prefer a settings file or a variable to `curl -H`.
+- A token that stintd made starts with `stintd_otlp_`, and is masked if it appears in a prompt or in
+  tool data. Masking cannot know one of your own everywhere.
 
 ## One input per agent
 
@@ -183,8 +222,8 @@ the older names `gen_ai.system` and `gen_ai.usage.cache_creation.input_tokens`.
   masked first. The account, email address, and error texts that some agents send are never
   kept.
 - Requests from another computer, from a web page, or with a `Host` that is not this computer
-  are refused. There is no password: **any program and any user of this computer can send**.
-  On a computer you share, someone else could add made-up usage. They cannot read anything
+  are refused. Without [a token](#a-token), **any program and any user of this computer can send**,
+  and on a computer you share, someone else could add made-up usage. They cannot read anything
   back.
 - A request can be 8 MB, also after decompression. Larger, damaged, or unknown ones are
   refused with a reason. When requests that are still arriving take 32 MB together, stintd asks

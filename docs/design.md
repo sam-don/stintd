@@ -261,7 +261,8 @@ paths when two projects share a name. JSON and CSV keep the full path.
 - Incoming telemetry is off by default and accepted from this machine only, never from a web
   page. Of what arrives, only known names and numbers are saved. Content is dropped before it
   reaches the disk unless the mode allows it, and masked first. A stricter mode also removes
-  it from what was received earlier. Any user of this machine can send, but not read.
+  it from what was received earlier. Any user of this machine can send, unless a
+  token is set, but not read. Of that token only a hash is saved.
 - Passwords, tokens, and secret headers are kept in their own file that only the user
   can read. They are never logged or accepted as a command argument, and are sent only
   to the server they were saved for. A public header is kept in `config.json`, also

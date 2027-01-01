@@ -151,14 +151,20 @@ def check_receiver(config, directory, now_ns):
         return Check("service", "otlp receiver", status, message, hint)
 
     address = f"http://127.0.0.1:{config.otlp_receiver_port}"
+    token = "with a token" if config.otlp_receiver_token else "without a token"
     if not is_running(directory):
-        return result("off", f"{address} works while the service runs")
+        return result("off", f"{address} works {token} while the service runs")
     try:
-        # Empty, so nothing is saved.
+        # Empty, so nothing is saved. The token is not sent, because another program may use this port.
         post(Backend(f"{address}/v1/traces"), EMPTY["traces"])
+        if config.otlp_receiver_token:
+            return result("fail", f"{address} takes data without the token",
+                          "The service may not have seen the change yet. If this stays, another program uses this port.")
     except (Refused, Unavailable, ValueError) as error:
-        return result("fail", f"{address}: {error}",
-                      "Another program may use this port. Choose one with `stintd config set otlp-receiver-port PORT`.")
+        refused = config.otlp_receiver_token and getattr(error, "status", None) == 401
+        if not refused:
+            return result("fail", f"{address}: {error}",
+                          "Another program may use this port. Choose one with `stintd config set otlp-receiver-port PORT`.")
     source, newest = OtlpSource(directory / FOLDER), 0
     try:
         for path in source.find():
@@ -167,7 +173,7 @@ def check_receiver(config, directory, now_ns):
                 newest = max(newest, source.stat(path)[1])
     except OSError as error:
         return result("fail", f"cannot read {source.directory}: {error.strerror}")
-    return result("ok", f"{address} works, " + (f"last data {ago(newest, now_ns)}" if newest else "nothing received yet"))
+    return result("ok", f"{address} works {token}, " + (f"last data {ago(newest, now_ns)}" if newest else "nothing received yet"))
 
 
 def read_state(directory):

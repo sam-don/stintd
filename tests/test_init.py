@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -393,7 +394,7 @@ class NonInteractive(InitCase):
                 self.assertEqual(self.quiet(*GRAFANA[:4]), 1)
                 self.assertIn("--instance-id", self.err)
         # Asked for a new login at once, without an offer to keep that one.
-        self.assertEqual(self.answer("", "", "grafana-cloud", "", "12345", "", "", "y", "n", secrets=[TOKEN]),
+        self.assertEqual(self.answer("", "", "grafana-cloud", "", "12345", "", "", "", "y", "n", secrets=[TOKEN]),
                          0, self.out + self.err)
         self.assertEqual(self.saved("credentials.json"), {"traces": basic, "metrics": basic})
 
@@ -469,30 +470,30 @@ class Interactive(InitCase):
         self.assertEqual(self.files(), {})
 
     def test_first_time_local(self):
-        self.assertEqual(self.answer("", "", "", "", "y"), 0, self.err)
+        self.assertEqual(self.answer("", "", "", "", "", "y"), 0, self.err)
         self.assertEqual(self.files(), {})
         self.install.assert_called_once()
 
     def test_first_time_compose(self):
-        self.assertEqual(self.answer("", "otlp", "1", "", "", "y", "n"), 0, self.err)
+        self.assertEqual(self.answer("", "otlp", "1", "", "", "", "y", "n"), 0, self.err)
         self.assertEqual(self.saved(), {f"{signal}_url": url for signal, url in COMPOSE.items()})
         self.install.assert_not_called()
 
     def test_grafana_then_accept_everything(self):
         self.assertEqual(self.answer(
-            "", "otlp", "grafana-cloud", "Bad Region", REGION, "not-a-number", "12345", "", "", "y", "n",
+            "", "otlp", "grafana-cloud", "Bad Region", REGION, "not-a-number", "12345", "", "", "", "y", "n",
             secrets=["", TOKEN]), 0, self.err)
         self.assertEqual(self.saved()["traces_url"], f"{GATEWAY}/traces")
         self.assertNotIn(TOKEN, self.out + self.err)
         with self.unchanged():
-            self.assertEqual(self.answer("", "", "", "", "", "n"), 0, self.err)
+            self.assertEqual(self.answer("", "", "", "", "", "", "n"), 0, self.err)
             # Choosing it again shows the saved region, and keeps the login.
-            self.assertEqual(self.answer("", "", "grafana-cloud", "", "", "", "", "n"), 0, self.err)
+            self.assertEqual(self.answer("", "", "grafana-cloud", "", "", "", "", "", "n"), 0, self.err)
         self.assertIn(REGION, self.out)
 
     def test_custom_with_a_login_and_a_header(self):
         self.assertEqual(self.answer(
-            "", "otlp", "custom", TRACES, "", "protobuf", "", "", "token", "x-made-up", "", "", "", "y", "n",
+            "", "otlp", "custom", TRACES, "", "protobuf", "", "", "token", "x-made-up", "", "", "", "", "y", "n",
             secrets=[TOKEN, "hidden-value"]), 0, self.err)
         self.assertEqual(self.saved(), {"traces_url": TRACES, "traces_encoding": "protobuf"})
         self.assertEqual(self.saved("credentials.json"), {"traces": {
@@ -501,52 +502,52 @@ class Interactive(InitCase):
         self.assertNotIn(TOKEN, self.out + self.err)
         self.assertNotIn("hidden-value", self.out + self.err)
         with self.unchanged():
-            self.assertEqual(self.answer("", "", "custom", *[""] * 7, "", "", "n"), 0, self.err)
+            self.assertEqual(self.answer("", "", "custom", *[""] * 7, "", "", "", "n"), 0, self.err)
 
     def test_one_login_for_both_signals(self):
         self.assertEqual(self.answer(
             "", "otlp", "custom", TRACES, "https://traces.example.invalid/v1/metrics", *[""] * 6,
-            "password", "made-up-user", "", "y", "", "", "", "y", "n", secrets=[TOKEN]), 0, self.err)
+            "password", "made-up-user", "", "y", "", "", "", "", "y", "n", secrets=[TOKEN]), 0, self.err)
         saved = self.saved("credentials.json")
         self.assertEqual(saved["traces"], saved["metrics"])
 
     def test_sources(self):
         self.write(sources={"grok": {"enabled": False}})
         with self.unchanged():
-            self.assertEqual(self.answer("", "", "", "", "n"), 0, self.err)
+            self.assertEqual(self.answer("", "", "", "", "", "n"), 0, self.err)
         self.assertRegex(self.out, r"grok +disabled")
-        self.assertEqual(self.answer("nonsense", "grok", "opencode", "", "", "", "", "y", "n"), 0, self.err)
+        self.assertEqual(self.answer("nonsense", "grok", "opencode", "", "", "", "", "", "y", "n"), 0, self.err)
         self.assertEqual(self.saved(), {"sources": {"opencode": {"enabled": False}}})
 
     def test_two_sources_cannot_share_a_folder(self):
         self.write(sources={"claude": {"directories": ["/made/up"]}, "claude-cowork": {"directories": ["/made/up/projects"]}})
         self.assertIsNotNone(init.Wizard(mock.Mock(), init.Draft()).conflict())
-        self.assertEqual(self.answer("", "claude-cowork", "", "", "", "", "y", "n"), 0, self.err)
+        self.assertEqual(self.answer("", "claude-cowork", "", "", "", "", "", "y", "n"), 0, self.err)
         self.assertFalse(self.saved()["sources"]["claude-cowork"]["enabled"])
 
     def test_removing_a_backend_is_confirmed(self):
         self.quiet("--mode", "otlp", "--preset", "compose")
         with self.unchanged():
-            self.assertEqual(self.answer("", "local", "", "", "", "n"), 0, self.err)
+            self.assertEqual(self.answer("", "local", "", "", "", "", "n"), 0, self.err)
         self.assertIn("backend is kept", self.out)
-        self.assertEqual(self.answer("", "local", "y", "", "", "y", "n"), 0, self.err)
+        self.assertEqual(self.answer("", "local", "y", "", "", "", "y", "n"), 0, self.err)
         self.assertEqual(self.saved(), {})
 
     def test_content_is_confirmed_after_the_destination(self):
         self.quiet("--mode", "otlp", "--preset", "compose")
         with self.unchanged():
-            self.assertEqual(self.answer("", "", "", "full", "", "folder", "", "n"), 0, self.err)
+            self.assertEqual(self.answer("", "", "", "full", "", "folder", "", "", "n"), 0, self.err)
         self.assertLess(self.out.index(f"will be sent to {COMPOSE['traces']}"), self.out.index("Turn on content full"))
-        self.assertEqual(self.answer("", "", "", "full", "y", "folder", "y", "y", "n"), 0, self.err)
+        self.assertEqual(self.answer("", "", "", "full", "y", "folder", "y", "", "y", "n"), 0, self.err)
         self.assertEqual((self.saved()["content"], self.saved()["project_path"]), ("full", "folder"))
         # A new server needs a new yes. Without one, content goes back to private.
-        self.assertEqual(self.answer("", "", "custom", TRACES, *[""] * 10, "", "", "", "", "y", "n"),
+        self.assertEqual(self.answer("", "", "custom", TRACES, *[""] * 10, "", "", "", "", "", "y", "n"),
                          0, self.out + self.err)
         self.assertEqual(Settings().load().content, "metadata_only")
         self.assertEqual(Settings().load().project_path, "none")
 
     def test_local_content_stays_here(self):
-        self.answer("", "local", "full", "y", "", "y", "n")
+        self.answer("", "local", "full", "y", "", "", "y", "n")
         self.assertIn("kept on this machine only", self.out)
         self.assertEqual(self.saved(), {"content": "full"})
 
@@ -554,7 +555,7 @@ class Interactive(InitCase):
         self.write(traces_url=TRACES)
         self.write("credentials.json", traces={"server": "https://traces.example.invalid:443",
                                                "authorization": "Bearer made-up"})
-        answers = ["grok", "", "otlp", "compose", "full", "y", "folder", "y"]
+        answers = ["grok", "", "otlp", "compose", "full", "y", "folder", "y", "y", ""]
         for count in range(len(answers) + 1):
             with self.subTest(count=count), self.unchanged():
                 self.assertEqual(self.answer(*answers[:count]), 1)
@@ -597,7 +598,7 @@ class Interactive(InitCase):
     def test_a_new_http_address_drops_the_ca_file(self):
         ca = self.secure()
         plain = TRACES.replace("https:", "http:")
-        self.assertEqual(self.answer("", "", "custom", plain, "", "", "", "", "", "", "", "y", "n"),
+        self.assertEqual(self.answer("", "", "custom", plain, "", "", "", "", "", "", "", "", "y", "n"),
                          0, self.out + self.err)
         self.assertNotIn("traces_ca_file", self.saved())
         self.assertIn(f"CA file {ca} will be removed", self.out)
@@ -607,7 +608,7 @@ class Interactive(InitCase):
         self.write(traces_url=TRACES)
         self.write("credentials.json", traces={"server": here, "authorization": "Bearer made-up",
                                                "headers": {"x-made-up": "hidden-value"}})
-        self.assertEqual(self.answer("", "", "custom", *[""] * 5, "none", "", "", "", "y", "n"),
+        self.assertEqual(self.answer("", "", "custom", *[""] * 5, "none", "", "", "", "", "y", "n"),
                          0, self.out + self.err)
         self.assertEqual(self.saved("credentials.json"),
                          {"traces": {"server": here, "headers": {"x-made-up": "hidden-value"}}})
@@ -617,23 +618,78 @@ class Interactive(InitCase):
         self.write("credentials.json", traces={"server": "https://other.example.invalid:443",
                                                "authorization": "Bearer made-up"})
         with self.unchanged():
-            self.assertEqual(self.answer("", "", "custom", *[""] * 5, "none", "", "", "", "n"),
+            self.assertEqual(self.answer("", "", "custom", *[""] * 5, "none", "", "", "", "", "n"),
                              0, self.out + self.err)
         self.assertRegex(self.out, "the login.*stays saved")
 
     def test_a_wrong_token_is_asked_again(self):
         self.assertEqual(self.answer(
-            "", "otlp", "custom", TRACES, *[""] * 4, "token", "", "", "", "y", "n",
+            "", "otlp", "custom", TRACES, *[""] * 4, "token", "", "", "", "", "y", "n",
             secrets=["made-up-t\u00f6ken", TOKEN]), 0, self.out + self.err)
         self.assertIn("plain text", self.out)
         self.assertNotIn("made-up-t", self.out + self.err)
         self.assertEqual(self.saved("credentials.json")["traces"]["authorization"], f"Bearer {TOKEN}")
 
     def test_stopping_at_the_service_question_says_what_was_saved(self):
-        self.assertEqual(self.answer("", "otlp", "compose", "", "", "y"), 1)
+        self.assertEqual(self.answer("", "otlp", "compose", "", "", "", "y"), 1)
         self.assertIn("settings are saved", self.err)
         self.assertNotIn("nothing was changed", self.err)
         self.assertEqual(self.saved()["traces_url"], COMPOSE["traces"])
+
+    def token_shown(self):
+        return re.findall(r"stintd_otlp_[\w-]{43}", self.out + self.err)
+
+    def test_the_receiver_stays_off_by_default(self):
+        for flags in ((), ("--otlp-receiver-port", "4319")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.answer("", "", "", "", "", "y", "n", flags=flags), 0, self.err)
+                self.assertRegex(self.out, r"Turn on the receiver\? \[y/N\]")
+                self.assertNotIn("Create a token", self.out)
+                self.assertFalse(Settings().load().otlp_receiver)
+                self.assertIsNone(self.saved("credentials.json"))
+
+    def test_the_receiver_with_a_token(self):
+        # Enter takes the token.
+        self.assertEqual(self.answer("", "", "", "", "y", "", "y", "n"), 0, self.err)
+        self.assertRegex(self.out, r"Create a token\? \[Y/n\]")
+        config, (token,) = Settings().load(), self.token_shown()
+        self.assertEqual((config.otlp_receiver, config.otlp_receiver_token), (True, settings.receiver_hash(token)))
+        self.assertRegex(self.out, r"receiver +http://127.0.0.1:4319 \(with a token\)")
+        self.assertLess(self.out.index("Saved in"), self.out.index(token))
+        # Enter keeps the receiver and its token, and no other one is offered.
+        with self.unchanged():
+            self.assertEqual(self.answer("", "", "", "", "", "n"), 0, self.err)
+        self.assertEqual(self.token_shown(), [])
+        # The token outlives the receiver.
+        self.assertEqual(self.answer("", "", "", "", "n", "y", "n"), 0, self.err)
+        self.assertFalse(Settings().load().otlp_receiver)
+        self.assertEqual(self.answer("", "", "", "", "y", "y", "n"), 0, self.err)
+        self.assertIn("already saved", self.out)
+        self.assertEqual(Settings().load(), config)
+
+    def test_the_receiver_without_a_token(self):
+        self.assertEqual(self.answer("", "", "", "", "n", "y", "n", flags=("--otlp-receiver", "on")), 0, self.err)
+        self.assertNotIn("Turn on the receiver", self.out)
+        self.assertRegex(self.out, r"\(without a token\)")
+        self.assertEqual((self.saved(), self.saved("credentials.json")), ({"otlp_receiver": True}, None))
+
+    def test_a_token_that_is_not_saved_is_not_shown(self):
+        with self.unchanged():
+            self.assertEqual(self.answer("", "", "", "", "y", "y", "n"), 1)
+        self.assertEqual(self.token_shown(), [])
+
+    def test_the_receiver_cannot_use_the_port_of_a_backend(self):
+        self.write(traces_url="http://127.0.0.1:4319/v1/traces")
+        with self.unchanged():
+            self.assertEqual(self.answer("", "", "", "", "", "y", "n"), 0, self.err)
+        self.assertIn("The receiver stays off: the traces address is stintd's own OTLP receiver.", self.out)
+
+    def test_nothing_about_the_receiver_without_questions(self):
+        self.assertEqual(self.quiet("--mode", "local"), 0, self.err)
+        self.assertEqual(self.files(), {})
+        # Nobody may be there to read a token.
+        self.assertEqual(self.quiet("--mode", "local", "--otlp-receiver", "on"), 0, self.err)
+        self.assertEqual((self.saved("credentials.json"), self.token_shown()), (None, []))
 
 
 if __name__ == "__main__":

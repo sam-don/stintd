@@ -30,6 +30,7 @@ from stintd.wire import fields, message, whole
 
 PROTOBUF, JSON = "application/x-protobuf", "application/json"
 TRACES = traces(chat(2, 1), agent(1))
+TOKEN = "made-up-token-of-a-test"
 
 
 def free_port():
@@ -322,6 +323,57 @@ class Http(HomeCase):
             self.refused(503, TRACES)
         with mock.patch("stintd.otlp_source._append", side_effect=OSError(28, "No space left on device")):
             self.assertIn(b"No space left", self.refused(503, TRACES))
+
+    def test_without_a_token_nothing_is_asked(self):
+        for headers in ({}, {"Authorization": "Bearer anything"}, {"Authorization": "Basic b3RoZXI6bWFkZS11cA=="}):
+            self.assertEqual(self.post(TRACES, **headers), (200, b"{}"), headers)
+
+    def test_with_a_token_only_those_who_send_it(self):
+        self.settings.set_receiver_token(TOKEN)
+        self.assertIsNone(self.receiver.configure(self.settings.load()))
+        for given in (None, "", TOKEN, "Bearer", "Bearer ", f"Basic {TOKEN}", f"Bearer {TOKEN}x", f"Bearer {TOKEN[:-1]}",
+                      f"Bearer {TOKEN.upper()}", "Bearer t\u00f6ken", f"Bearer {settings.receiver_hash(TOKEN)}"):
+            for kind, path in ((JSON, "/v1/traces"), (PROTOBUF, "/v1/traces"), (JSON, "/v1/logs"), (JSON, "/v1/metrics")):
+                with self.subTest(given=given, kind=kind, path=path):
+                    headers = {} if given is None else {"Authorization": given}
+                    answer = self.refused(401, TRACES, kind=kind, path=path, **headers)
+                    self.assertIn(b"Authorization: Bearer", answer)
+                    self.assertNotIn(TOKEN.encode(), answer)
+        for scheme in ("Bearer", "bearer"):
+            self.assertEqual(self.post(TRACES, Authorization=f"{scheme} {TOKEN}"), (200, b"{}"))
+            self.assertEqual(len(self.events()), 2)
+            self.source.find()[0].unlink()
+        # Not in what was saved, and not in what was logged.
+        self.assertEqual(self.post(TRACES, Authorization=f"Bearer {TOKEN}")[0], 200)
+        self.assertNotIn(TOKEN, "".join(path.read_text() for path in self.source.find()) + "".join(self.logged))
+
+    def test_a_refusal_says_what_is_missing(self):
+        self.settings.set_receiver_token(TOKEN)
+        self.receiver.configure(self.settings.load())
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("POST", "/v1/traces", to_json(TRACES), {"Content-Type": JSON})
+        response = connection.getresponse()
+        self.assertEqual((response.status, response.headers["WWW-Authenticate"]), (401, "Bearer"))
+
+    def test_a_new_token_applies_to_open_connections(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+
+        def send(**headers):
+            connection.request("POST", "/v1/traces", to_json(TRACES), {"Content-Type": JSON, **headers})
+            response = connection.getresponse()
+            response.read()
+            return response.status
+
+        self.assertEqual(send(), 200)
+        self.settings.set_receiver_token(TOKEN)
+        self.receiver.configure(self.settings.load())
+        self.assertEqual(send(), 401)
+        self.assertEqual(send(Authorization=f"Bearer {TOKEN}"), 200)
+        self.settings.set_receiver_token(None)
+        self.receiver.configure(self.settings.load())
+        self.assertEqual(send(), 200)
 
     def test_changing_the_settings(self):
         old, self.port = self.port, free_port()
@@ -620,6 +672,52 @@ class Whole(ServiceCase):
         self.assertNotIn("otlp", self.cli("config")[1])
 
 
+class Token(ServiceCase):
+    """The token is in no file, no output, and nothing that is sent."""
+
+    def test_a_running_service_notices_it(self):
+        self.configure()
+        self.start()
+        self.assertEqual(self.post(TRACES)[0], 200)
+        self.assertEqual(self.cli("config", "otlp-receiver", "token", "set")[0], 0)
+        self.look()
+        self.assertEqual(self.post(TRACES)[0], 401)
+        # A damaged file does not open the receiver.
+        (self.settings.directory / "credentials.json").write_text('{"otlp_receiver": {}}')
+        self.look()
+        self.assertEqual(self.post(TRACES)[0], 401)
+        self.assertEqual(self.cli("config", "otlp-receiver", "token", "clear")[0], 0)
+        self.look()
+        self.assertEqual(self.post(TRACES)[0], 200)
+
+    def test_it_stays_secret(self):
+        self.configure(content="full")
+        _, out, error = self.cli("config", "otlp-receiver", "token", "set")
+        token = out.strip()
+        self.assertNotIn(token, error)
+        self.start()
+        self.assertEqual(self.post(TRACES, Authorization=f"Bearer {token}")[0], 200)
+        # An agent may run the command itself, or set the variable, and its telemetry has the text.
+        words = f"{token} OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20{token}"
+        prompt = json.dumps([{"role": "user", "parts": [{"type": "text", "content": words}]}])
+        private = traces(agent(3, gen_ai__input__messages=prompt))
+        self.assertEqual(self.post(private, Authorization=f"Bearer {token}")[0], 200)
+        spooled = "".join(path.read_text() for path in OtlpSource().find())
+        self.assertIn("[REDACTED] OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20[REDACTED]", spooled)
+        self.look()
+        shown = [*self.cli("config"), *self.cli("config", "set", "otlp-receiver", "on"), *self.cli("usage", "--json"),
+                 repr(self.settings.load()), *self.logged]
+        with sync.only_one(self.directory):
+            shown += [*self.cli("doctor"), *self.cli("doctor", "--json")]
+        self.assertIn("works with a token", shown[-5])
+        for text in shown:
+            self.assertNotIn(token, str(text))
+        files = [path for path in self.home.rglob("*") if path.is_file()]
+        self.assertTrue({"credentials.json", "config.json", "state.db"} <= {path.name for path in files})
+        for path in files:
+            self.assertNotIn(token.encode(), path.read_bytes(), path)
+
+
 class Halves(ServiceCase):
     """Input and output of one period, sent apart."""
 
@@ -822,6 +920,65 @@ class Configuring(HomeCase):
             self.assertEqual(self.cli("config", "set", name, value)[0], 1, value)
         self.assertEqual(self.settings.receiver(), (False, settings.DEFAULT_RECEIVER_PORT))
 
+    def test_a_token(self):
+        self.cli("config", "set", "otlp-receiver", "on")
+        self.assertNotIn("token", "".join(self.cli("config")[1:]))
+        code, out, error = self.cli("config", "otlp-receiver", "token", "set")
+        token, = out.splitlines()
+        self.assertEqual((code, self.settings.load().otlp_receiver_token), (0, settings.receiver_hash(token)))
+        self.assertGreaterEqual(len(token), 43)
+        self.assertIn("only time", error)
+        self.assertRegex(self.cli("config")[1], r"http://127.0.0.1:4319  \(with a token\)")
+        self.assertIn("must send the saved token", self.cli("config", "set", "otlp-receiver", "on")[1])
+        # A second one replaces it, also over a file that others could read.
+        path = self.settings.directory / "credentials.json"
+        path.chmod(0o644)
+        self.assertNotEqual(self.cli("config", "otlp-receiver", "token", "set")[1], out)
+        self.assertNotEqual(self.settings.receiver_token(), settings.receiver_hash(token))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(token, path.read_text())
+        self.assertEqual(self.cli("config", "otlp-receiver", "token", "clear")[0], 0)
+        self.assertIsNone(self.settings.load().otlp_receiver_token)
+        self.assertNotIn("token", "".join(self.cli("config")[1:]))
+
+    def test_a_token_of_your_own(self):
+        with mock.patch("sys.stdin", io.StringIO(f"{TOKEN}\n")):
+            code, out, error = self.cli("config", "otlp-receiver", "token", "set", "--own")
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("once the receiver is on", error)
+        self.assertNotIn(TOKEN, error)
+        self.assertEqual(self.settings.receiver_token(), settings.receiver_hash(TOKEN))
+        for wrong in ("", "too-short", "made up with spaces", "made-up,with=others", "made-up-t\u00f6ken-and-more"):
+            with self.subTest(wrong), mock.patch("sys.stdin", io.StringIO(f"{wrong}\n")):
+                code, out, error = self.cli("config", "otlp-receiver", "token", "set", "--own")
+                self.assertEqual((code, out, bool(wrong) and wrong in error), (1, "", False))
+        self.assertEqual(self.settings.receiver_token(), settings.receiver_hash(TOKEN))
+
+    def test_a_token_on_the_command_line_is_not_repeated(self):
+        for args in (("token", TOKEN), ("token", "set", TOKEN), ("token", "set", f"--own={TOKEN}"), (TOKEN,),
+                     ("token", "clear", TOKEN)):
+            err = io.StringIO()
+            with self.subTest(args), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                cli.main(["config", "otlp-receiver", *args])
+            self.assertNotIn(TOKEN, err.getvalue())
+        self.assertFalse((self.settings.directory / "credentials.json").exists())
+
+    def test_the_token_lives_beside_other_logins(self):
+        self.cli("config", "set", "traces-url", "https://traces.example.invalid/v1/traces")
+        self.settings.set_authorization("traces", "Bearer made-up")
+        self.settings.set_receiver_token(TOKEN)
+        self.settings.set_authorization("traces", None)
+        self.assertEqual(self.settings.receiver_token(), settings.receiver_hash(TOKEN))
+        self.settings.set_authorization("traces", "Bearer made-up")
+        self.settings.set_receiver_token(None)
+        self.assertEqual(self.settings.backend("traces").authorization, "Bearer made-up")
+
+    def test_a_damaged_token_is_not_no_token(self):
+        for saved in (None, {}, TOKEN, {"token_sha256": None}, {"token_sha256": TOKEN}, {"token_sha256": "A" * 64}):
+            with self.subTest(saved), self.assertRaisesRegex(ValueError, "not valid") as caught:
+                settings.parse_config({}, {"otlp_receiver": saved}, {})
+            self.assertNotIn(TOKEN, str(caught.exception))
+
     def test_inputs(self):
         self.assertIn("once the receiver is on", self.cli("config", "input", "set", "claude", "traces")[2])
         self.assertEqual(self.settings.load().active_inputs, {})
@@ -883,6 +1040,16 @@ class Configuring(HomeCase):
             # It looks where it is told, and not where the variables of this shell point.
             with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.home / "another")}):
                 self.assertIn("last data", check().message)
+            # It says whether there is a token, and does not need it to look.
+            self.assertIn("works without a token", check().message)
+            self.settings.set_receiver_token(TOKEN)
+            self.assertEqual((check().status, "without the token" in check().message), ("fail", True))
+            running.configure(self.settings.load())
+            self.assertEqual((check().status, "works with a token" in check().message), ("ok", True))
+            self.assertNotIn(TOKEN, str(check()))
+            self.settings.set_receiver_token(None)
+            self.assertEqual((check().status, "401" in check().message), ("fail", True))
+        self.assertIn("without a token while the service runs", check().message)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ other. Nothing here touches the database.
 """
 
 import errno
+import hmac
 import json
 import re
 import select
@@ -20,7 +21,7 @@ from stintd import otlp_in
 from stintd.events import DEFAULT_CONTENT
 from stintd.otlp_rows import Batch
 from stintd.otlp_source import Full, Spool, spool_dir
-from stintd.settings import is_loopback
+from stintd.settings import is_loopback, receiver_hash
 
 ADDRESSES = ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1"))
 PATHS = {f"/v1/{signal}": signal for signal in ("traces", "logs", "metrics")}
@@ -88,6 +89,7 @@ class _Handler(BaseHTTPRequestHandler):
             if kind not in (JSON, PROTOBUF):
                 raise Refused(415, f"the content type must be {PROTOBUF} or {JSON}")
             is_json = kind == JSON
+            self._check_token()
             encoding = self.headers.get("Content-Encoding", "identity").strip().lower()
             if encoding not in ("", "identity", "gzip"):
                 raise Refused(415, "the content encoding must be gzip or none")
@@ -113,6 +115,16 @@ class _Handler(BaseHTTPRequestHandler):
             raise Refused(403, "the Host header must name this computer")
         if self.headers.get("Origin") is not None:
             raise Refused(403, "web pages may not send")
+
+    def _check_token(self):
+        """Refuse a sender without the token, if there is one. The body is not read."""
+        wanted = self.server.receiver.token
+        if wanted is None:
+            return
+        scheme, _, given = self.headers.get("Authorization", "").strip().partition(" ")
+        right = hmac.compare_digest(receiver_hash(given.strip()), wanted)
+        if scheme.lower() != "bearer" or not right:
+            raise Refused(401, "stintd needs its token, in the header Authorization: Bearer TOKEN")
 
     def _body(self):
         """The body as sent. What it takes from the room is in `held`."""
@@ -166,6 +178,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             if status == 503:
                 self.send_header("Retry-After", str(retry_seconds))
+            if status == 401:
+                self.send_header("WWW-Authenticate", "Bearer")
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.end_headers()
@@ -273,6 +287,8 @@ class Receiver:
         self.servers, self.port, self.thread = [], None, None
         # (inputs, content mode), replaced as a whole because other threads read it.
         self.rules = {}, DEFAULT_CONTENT
+        # The hash of the token that senders need, or None.
+        self.token = None
         # One request is decompressed and decoded at a time, so that many large ones cannot fill the memory together.
         self.lock = threading.Lock()
 
@@ -281,6 +297,7 @@ class Receiver:
 
         `inputs` is what the store says is in use, which also knows the agents that packages read.
         """
+        self.token = config.otlp_receiver_token
         with self.lock:
             changed = config.content != self.rules[1]
             self.rules = dict(config.active_inputs if inputs is None else inputs), config.content

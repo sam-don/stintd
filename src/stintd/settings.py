@@ -1,6 +1,7 @@
 """Where to send data. Passwords are kept in a file of their own."""
 
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -10,6 +11,7 @@ import ssl
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
@@ -26,6 +28,11 @@ PRICES = "prices.json"
 SOURCE_KEYS = {"enabled", "directories"}
 # 4317 and 4318 are what an OpenTelemetry Collector on the same computer uses.
 DEFAULT_RECEIVER_PORT = 4319
+# Under this name in credentials.json. Only a hash is saved, because nothing needs the token itself.
+RECEIVER_LOGIN = "otlp_receiver"
+# These characters mean the same in a header, in a shell, and percent-encoded.
+_RECEIVER_TOKEN = re.compile(r"[A-Za-z0-9._~-]{16,512}")
+_RECEIVER_HASH = re.compile(r"[0-9a-f]{64}")
 KNOWN_TOP = {
     "content", "host_name", "inputs", "metrics_url", "otlp_receiver", "otlp_receiver_port",
     "project_path", "resource_attributes", "sources", "traces_url",
@@ -107,6 +114,8 @@ class Config:
     otlp_receiver_port: int = DEFAULT_RECEIVER_PORT
     # {agent: input} for agents that do not use their default. See inputs.py.
     inputs: dict = field(default_factory=dict)
+    # The hash of the token that senders need, or None.
+    otlp_receiver_token: str | None = field(default=None, repr=False)
 
     @property
     def active_inputs(self):
@@ -151,6 +160,27 @@ def check_receiver_port(value):
     if type(value) is not int or not 1024 <= value <= 65535:
         raise ValueError("otlp-receiver-port must be a number from 1024 to 65535")
     return value
+
+
+def new_receiver_token():
+    """A token for the OTLP receiver. mask.py knows it by its first letters."""
+    return f"stintd_otlp_{token_urlsafe(32)}"
+
+
+def receiver_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _receiver_token(credentials):
+    """The saved hash, or None. A damaged one is an error, because None would let everyone in."""
+    if RECEIVER_LOGIN not in credentials:
+        return None
+    saved = credentials[RECEIVER_LOGIN]
+    found = saved.get("token_sha256") if isinstance(saved, dict) else None
+    if not isinstance(found, str) or not _RECEIVER_HASH.fullmatch(found):
+        raise ValueError("the saved token of the OTLP receiver is not valid. "
+                         "Replace it with `stintd config otlp-receiver token set`")
+    return found
 
 
 def check_inputs(value):
@@ -454,6 +484,7 @@ def parse_config(data, credentials, prices, price_warnings=()):
     return Config(
         backends, content, project_path, host, attributes, sources, unknown_sources, prices,
         tuple(price_warnings), tuple(warnings), data, receiver, port, check_inputs(data.get("inputs")),
+        _receiver_token(credentials),
     )
 
 
@@ -609,6 +640,20 @@ class Settings:
 
     def set_receiver_port(self, port):
         self._set_receiver("otlp_receiver_port", None if port is None else check_receiver_port(port))
+
+    def receiver_token(self):
+        """The hash of the token that the OTLP receiver asks for, or None."""
+        return _receiver_token(self._read(CREDENTIALS))
+
+    def set_receiver_token(self, token):
+        """Let only programs with this token send. None lets every program on this computer send."""
+        data = self._read(CREDENTIALS)
+        data.pop(RECEIVER_LOGIN, None)
+        if token is not None:
+            if not _RECEIVER_TOKEN.fullmatch(token):
+                raise ValueError("the token must be 16 to 512 letters, digits, or any of . _ ~ -")
+            data[RECEIVER_LOGIN] = {"token_sha256": receiver_hash(token)}
+        self._write(CREDENTIALS, data)
 
     def inputs(self):
         return check_inputs(self._read(SETTINGS).get("inputs"))

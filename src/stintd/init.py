@@ -20,7 +20,7 @@ from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
 from stintd.settings import (
     COMPRESSIONS, CREDENTIALS, DEFAULT_RECEIVER_PORT, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
-    check_ca_file, check_header_name, check_signal, server,
+    check_ca_file, check_header_name, check_signal, new_receiver_token, server,
 )
 from stintd.registry import source_ids
 from stintd.sources import folder_problem, open_sources, resolved_directories
@@ -179,6 +179,8 @@ class Wizard:
         self.args, self.draft = args, draft
         self.asks = not args.non_interactive
         self.old_urls = {signal: draft.url(signal) for signal in SIGNALS}
+        # A new token for the receiver, to show once it is saved.
+        self.token = None
 
     # Questions
 
@@ -524,11 +526,48 @@ class Wizard:
                       draft.project_path(), draft.set_project_path, moved, destination)
 
     def receiver(self):
-        """Not a question, because it needs a setting in the other program too."""
-        if self.args.otlp_receiver_port is not None:
-            self.draft.set_receiver_port(self.args.otlp_receiver_port)
-        if self.args.otlp_receiver is not None:
-            self.draft.set_receiver(self.args.otlp_receiver == "on")
+        """Whether programs on this computer may send to stintd. Only a yes turns it on."""
+        args, draft = self.args, self.draft
+        if args.otlp_receiver_port is not None:
+            draft.set_receiver_port(args.otlp_receiver_port)
+        was_on, port = draft.receiver()
+        on = was_on
+        if args.otlp_receiver is not None:
+            on = args.otlp_receiver == "on"
+        elif self.asks:
+            say()
+            say("Receiver\nPrograms on this computer can send their own OpenTelemetry data to stintd, at "
+                f"http://127.0.0.1:{port}. Only agents whose files stintd cannot read, and scripts, need this.")
+            on = self.confirm("Turn on the receiver?" if not was_on else "Keep the receiver on?", was_on)
+        if on == was_on:
+            return
+        try:
+            draft.set_receiver(on)
+        except ValueError as error:
+            if args.otlp_receiver is not None:
+                raise
+            say(f"The receiver stays off: {error}.")
+            return
+        if on and self.asks:
+            self.receiver_token()
+
+    def receiver_token(self):
+        """Offer a token while the receiver is new, because no program has to change for it yet."""
+        if self.draft.receiver_token():
+            say("Programs must send the token that is already saved. "
+                "`stintd config otlp-receiver token set` makes a new one.")
+            return
+        say("Without a token, every user of this computer could send made-up usage. "
+            "With one, each program needs one more setting.")
+        if self.confirm("Create a token?", True):
+            self.token = new_receiver_token()
+            self.draft.set_receiver_token(self.token)
+
+    def show_token(self):
+        """The only time it is shown, so not before it is saved."""
+        if self.token:
+            say(f"\nThe token for the receiver, shown only now:\n  {self.token}\n"
+                f"Programs must send it with every request. {cli.RECEIVER_HELP}#a-token says how.")
 
     def exported(self, option, question, options, private, current, save, moved, destination):
         """Choose one privacy mode. More data, or a new destination for it, must be agreed to."""
@@ -574,7 +613,8 @@ class Wizard:
         say(f"  {'content':<12}  {config.content}")
         say(f"  {'project-path':<12}  {config.project_path}")
         if config.otlp_receiver:
-            say(f"  {'receiver':<12}  http://127.0.0.1:{config.otlp_receiver_port}")
+            token = "with a token" if config.otlp_receiver_token else "without a token"
+            say(f"  {'receiver':<12}  http://127.0.0.1:{config.otlp_receiver_port} ({token})")
         off = [source_id for source_id in source_ids() if not config.sources[source_id].enabled]
         if off:
             say(f"  {'disabled':<12}  {', '.join(off)}")
@@ -708,6 +748,7 @@ def prepare(args):
     else:
         draft.save()
         say(f"Saved in {draft.directory}.")
+        wizard.show_token()
     return wizard
 
 
