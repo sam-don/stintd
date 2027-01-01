@@ -17,7 +17,7 @@ stintd combines three things, from
 
 1. **Live session state.** Show what each agent on this machine is doing.
    Checked by `tests/test_live.py`, `tests/test_status.py`, and
-   `python3 canary/agents.py`
+   `python3 canary/agents.py`, and for the snippets in [docs/hooks.md](docs/hooks.md) `python3 canary/hooks.py`
    ([design](docs/design.md#live-state), [CONTRIBUTING.md](CONTRIBUTING.md#the-canary)).
 2. **Reliable export.** Send traces and metrics over OTLP to the user's own
    Tempo and Prometheus. Stopping the service or the backend loses and
@@ -29,9 +29,10 @@ stintd combines three things, from
    the canary. Made-up files cannot notice that an agent has changed
    ([CONTRIBUTING.md](CONTRIBUTING.md#the-canary)).
 
-The canary does not cover Grok Build's SDK, the desktop apps, sessions that wait for a permission
-or a question, or subagents. Run `python3 canary/agents.py grok` locally for
-Grok CLI 2 ([CONTRIBUTING.md](CONTRIBUTING.md#the-canary)).
+The canary does not cover Grok Build's SDK, the desktop apps, sessions that wait for a question, or
+subagents. Only `canary/hooks.py` covers sessions that wait for a permission. Run
+`python3 canary/agents.py grok` locally for Grok CLI 2
+([CONTRIBUTING.md](CONTRIBUTING.md#the-canary)).
 
 The first live view is an Omarchy bar plugin, kept in its own repository
 (`omarchy-stintd`). The settings app, other desktops and macOS come later

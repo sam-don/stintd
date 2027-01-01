@@ -56,9 +56,11 @@ source does not turn off hooks.
 
 ## Snippets
 
-> **From documentation.** These follow each agent's official documentation, read on 2027-01-01. The
-> tests run every command with made-up input, but none was tried in the real agent. Please
-> [say so](https://github.com/sam-don/stintd/issues) if one does not work.
+> **Tested in canary.** These follow each agent's official documentation, read on 2027-01-01.
+> [`canary/hooks.py`](../canary/hooks.py) runs them in the real agents, at the version in each section, against a fake
+> model and without an account. It covers a turn with a tool, a permission that you allow, and where it says so an
+> interrupted or a failed turn. A question, a dialog, a tool that fails, `/clear`, and resuming are only
+> from documentation. Please [say so](https://github.com/sam-don/stintd/issues) if something does not work.
 
 - They need `stintd` on the `PATH` of the agent. `uvx stintd` works too, but takes longer, and agents wait for their hooks.
 - Put them in your own settings, not in those of a project, so that nobody else needs stintd.
@@ -68,7 +70,10 @@ source does not turn off hooks.
 
 ### Codex
 
-In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`.
+*Tested in canary with Codex 0.180.0, also an interrupted turn.*
+
+In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`. Until then it skips them, and
+`codex exec` does not say so.
 ([Documentation](https://developers.openai.com/codex/hooks))
 
 ```json codex
@@ -86,6 +91,8 @@ In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`.
 ```
 
 ### Gemini CLI
+
+*Tested in canary with Gemini CLI 0.74.1.*
 
 In `~/.gemini/settings.json`. It has no hook for an interrupted turn, so that one shows as `working`
 until the next prompt, or for an hour. It cleans the environment of its hooks, so if you moved
@@ -107,17 +114,19 @@ until the next prompt, or for an hour. It cleans the environment of its hooks, s
 
 ### GitHub Copilot CLI
 
-In `~/.copilot/hooks/stintd.json`. Do not use `preToolUse`: there, any failure of a hook refuses the
-tool. `permissionRequest` also runs when nobody has to answer, so this uses `notification`. It has
-no hook for an interrupted turn. In a sandboxed session, hooks run in the sandbox too, and may
-not reach stintd's folder.
+*Tested in canary with GitHub Copilot CLI 1.0.129.*
+
+In `~/.copilot/hooks/stintd.json`. Do not use `sessionStart`: it only runs with the first prompt, side by side
+with `userPromptSubmitted`, and can then hide that the session is working. So a session shows up with its
+first prompt. Do not use `preToolUse`: there, any failure of a hook refuses the tool. `permissionRequest`
+also runs when nobody has to answer, so this uses `notification`. It has no hook for an interrupted turn.
+In a sandboxed session, hooks run in the sandbox too, and may not reach stintd's folder.
 ([Documentation](https://docs.github.com/en/copilot/reference/hooks-reference))
 
 ```json copilot-cli
 {
   "version": 1,
   "hooks": {
-    "sessionStart": [{"type": "command", "bash": "stintd hook --agent copilot-cli --state idle --stdin --pid $PPID"}],
     "userPromptSubmitted": [{"type": "command", "bash": "stintd hook --agent copilot-cli --state working --stdin --pid $PPID"}],
     "notification": [
       {"type": "command", "matcher": "permission_prompt", "bash": "stintd hook --agent copilot-cli --state blocked --reason permission --stdin --pid $PPID"},
@@ -133,7 +142,11 @@ not reach stintd's folder.
 
 ### Qwen Code
 
-In `~/.qwen/settings.json`. It has no hook for an interrupted turn.
+*Tested in canary with Qwen Code 0.36.0, also a failed turn.*
+
+In `~/.qwen/settings.json`. It has no hook for an interrupted turn. `StopFailure` has no `--pid`, because
+Qwen Code runs it from a process that ends right after. Without a terminal (`-p`), `SessionEnd` does not run, and
+the session is gone with its process.
 ([Documentation](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md))
 
 ```json qwen-code
@@ -145,13 +158,15 @@ In `~/.qwen/settings.json`. It has no hook for an interrupted turn.
     "PostToolUse": [{"hooks": [{"type": "command", "command": "stintd hook --agent qwen-code --state working --stdin --pid $PPID"}]}],
     "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "stintd hook --agent qwen-code --state working --stdin --pid $PPID"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "stintd hook --agent qwen-code --state idle --stdin --pid $PPID"}]}],
-    "StopFailure": [{"hooks": [{"type": "command", "command": "stintd hook --agent qwen-code --state error --stdin --pid $PPID"}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "stintd hook --agent qwen-code --state error --stdin"}]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": "stintd hook --agent qwen-code --end --stdin"}]}]
   }
 }
 ```
 
 ### Claude Code
+
+*Tested in canary with Claude Code 2.1.358, also an interrupted and a failed turn.*
 
 **You do not need this.** stintd reads the state that Claude Code saves itself. It is only useful if
 `stintd status` shows your sessions as `unknown`, for example after an update of Claude Code.

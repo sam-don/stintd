@@ -5,7 +5,7 @@ on:
     - cron: "17 5 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [".github/workflows/canary.yml", "canary/**", "examples/compose/**", "grafana/**", "src/stintd/**"]
+    paths: [".github/workflows/canary.yml", "canary/**", "docs/hooks.md", "examples/compose/**", "grafana/**", "src/stintd/**"]
 permissions:
   contents: read
 jobs:
@@ -38,6 +38,29 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - run: python canary/agents.py ${{ matrix.agent }}
+  hooks:
+    name: hooks of pinned ${{ matrix.agent }}
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [codex, gemini-cli, copilot-cli, claude, qwen-code]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # The versions are in canary/hooks.py. To skip an agent, add it to the variable HOOKS_SKIP.
+      - if: ${{ !contains(vars.HOOKS_SKIP, matrix.agent) }}
+        run: python canary/hooks.py --install "$RUNNER_TEMP/agents" ${{ matrix.agent }}
+      - if: ${{ !contains(vars.HOOKS_SKIP, matrix.agent) }}
+        run: python canary/hooks.py --bin "$RUNNER_TEMP/agents" ${{ matrix.agent }}
   backends:
     name: ${{ matrix.versions }} backends
     strategy:
