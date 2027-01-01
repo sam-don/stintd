@@ -22,6 +22,8 @@ jobs:
             install: curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
           - agent: antigravity
             install: curl -fsSL https://antigravity.google/cli/install.sh | bash
+          - agent: codex
+            install: npm install --global --ignore-scripts --prefix "$HOME/.local" @openai/codex
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
