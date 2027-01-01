@@ -713,23 +713,21 @@ class Command(Shell):
                 hook._input(stream)
 
     def test_input_that_comes_slowly(self):
+        """A little at a time, with always something to read."""
         reader, writer = os.pipe()
-        stop = threading.Event()
+        self.addCleanup(os.close, writer)
+        real = os.read
 
-        def trickle():
-            with open(writer, "wb", buffering=0) as stream:
-                while not stop.wait(0.001):
-                    stream.write(b" ")
+        def read(descriptor, size):
+            piece = real(descriptor, size)
+            time.sleep(0.001)
+            os.write(writer, b" ")
+            return piece
 
-        thread = threading.Thread(target=trickle)
-        with open(reader, "rb") as stream, mock.patch.object(hook, "INPUT_SECONDS", 0.1):
-            thread.start()
-            try:
-                with within(3), self.assertRaisesRegex(ValueError, "in time"):
-                    hook._input(stream)
-            finally:
-                stop.set()
-                thread.join()
+        os.write(writer, b" ")
+        with open(reader, "rb") as stream, mock.patch.object(hook, "INPUT_SECONDS", 0.1), mock.patch.object(os, "read", read):
+            with within(3), self.assertRaisesRegex(ValueError, "in time"):
+                hook._input(stream)
 
     def test_input_with_a_high_number(self):
         """select() refuses descriptors from 1024."""
