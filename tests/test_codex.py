@@ -1008,38 +1008,54 @@ class State(Live):
 
     def test_only_what_is_new_is_read(self):
         """The view looks several times each second, at sessions that can be large."""
-        source, read = Codex(self.home), []
+        source, sessions, spent = Codex(self.home), self.home / "sessions", {"bytes": 0, "folders": 0}
+        # Where the newest turn begins is far from the end, or there is none of Codex at all.
+        self.rollout.begin(5, "turn-1", "Go")
+        for number in range(300):
+            self.rollout.gives(6, f"call_{number}", "x" * 1000)
         copy = codex_import(self.home, codex_thread(2), 0, turns=300)
-        codex_goes_on(copy, 10)
         for rollout in (self.rollout, copy):
             self.open(rollout)
             rollout.write()
-        real_lines, real_folder = codex._lines_from_end, os.scandir
-        listed = []
-
-        def lines(handle, start, end, most):
-            read.append(end - start)
-            return real_lines(handle, start, end, most)
-
-        for folder in (self.home / "sessions").glob("**/"):
+        for folder in sessions.glob("**/"):
             os.utime(folder, (1, 1))
-        with mock.patch.object(codex, "_lines_from_end", lines), \
-                mock.patch.object(os, "scandir", lambda path: listed.append(path) or real_folder(path)):
-            first = source.live(self.proc)
-            self.assertEqual(([s.state for s in first], len(listed)), (["idle", "idle"], 4))
-            self.assertGreater(max(read), 100_000)
-            read.clear(), listed.clear()
-            self.assertEqual(source.live(self.proc), first)
-            self.assertEqual((read, listed), ([0, 0], []))
-            copy.begin(20, "turn-2")
-            copy.write()
-            self.assertEqual([s.state for s in source.live(self.proc)], ["idle", "working"])
-            self.assertLess(sum(read), 1000)
-            # A file that was replaced is another one.
-            copy.path.unlink()
-            copy.rows = copy.rows[:-2]
-            copy.write()
-            self.assertEqual([s.state for s in source.live(self.proc)], ["idle", "idle"])
+
+        class Counted(io.BufferedReader):
+            def read(self, size=-1):
+                data = super().read(size)
+                spent["bytes"] += len(data)
+                return data
+
+            def readline(self, size=-1):
+                data = super().readline(size)
+                spent["bytes"] += len(data)
+                return data
+
+        real = os.scandir
+
+        def scandir(path="."):
+            # Only some versions of Python also come here to look for the locks.
+            spent["folders"] += Path(path).is_relative_to(sessions)
+            return real(path)
+
+        def look():
+            spent.update(bytes=0, folders=0)
+            with mock.patch.object(codex, "open", lambda path, mode: Counted(io.FileIO(path)), create=True), \
+                    mock.patch.object(os, "scandir", scandir):
+                return [s.state for s in source.live(self.proc)]
+
+        size = self.rollout.path.stat().st_size
+        self.assertEqual(look(), ["working"])
+        self.assertGreater(spent["bytes"], 0.9 * (size + copy.path.stat().st_size))
+        self.assertGreater(spent["folders"], 0)
+        self.assertEqual((look(), spent), (["working"], {"bytes": 0, "folders": 0}))
+        self.rollout.end(7)
+        self.rollout.write()
+        added = self.rollout.path.stat().st_size - size
+        self.assertEqual(look(), ["idle"])
+        # Once to find where the last line ends, and once for the lines.
+        self.assertTrue(added <= spent["bytes"] <= 2 * added < size // 100, (spent, added, size))
+        self.assertEqual(spent["folders"], 0)
 
     def test_a_file_that_changes_in_another_way_than_growing(self):
         source, path = Codex(self.home), self.rollout.path
