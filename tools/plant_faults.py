@@ -56,6 +56,7 @@ TARGETS = {
         "otlp_in", "otlp_rows", "otlp_source",
     ),
     "receiver": ("inputs", "receiver"),
+    "hooks": ("hook",),
 }
 TARGET_FILES = tuple(f"src/stintd/{name}.py" for names in TARGETS.values() for name in names)
 

@@ -33,7 +33,7 @@ def folders():
     return [folder for folder in (t3, t3 / t3code.PROCESSES, terminals) if is_dir(folder)]
 
 
-def _own_process(session):
+def own_process(session):
     """Whether the pid is the session's alone. Apps and servers run many sessions in one process."""
     return bool(session.pid) and session.client != "app" and session.agent != "opencode"
 
@@ -83,7 +83,7 @@ class Look:
 
     def _orchestrator(self, session):
         """The orchestrator of a session, "" if it runs in neither, or None when that is not known."""
-        started = self._started_by(session.pid) if _own_process(session) else None
+        started = self._started_by(session.pid) if own_process(session) else None
         # The same session can be opened in a terminal after T3 Code ran it.
         if started == herdr.NAME:
             return started
@@ -95,7 +95,7 @@ class Look:
         return None if started == t3code.NAME else started
 
     def _in_terminals(self, sessions):
-        known = {s.pid: s for s in sessions if _own_process(s)}
+        known = {s.pid: s for s in sessions if own_process(s)}
         return self.herdr.sessions(known) if self.herdr else []
 
     def add_to(self, sessions, sources=None):
@@ -134,7 +134,7 @@ class Look:
         found = {key: Origin(t3code.NAME, began * MILLISECOND) for key, began in (self.ran or {}).items()}
         in_terminals = [session for session, _ in self._in_terminals(sessions)]
         for session in [*sessions, *in_terminals]:
-            if not _own_process(session):
+            if not own_process(session):
                 continue
             key, name = (session.agent, session.session_id), self._orchestrator(session)
             old = found.get(key)

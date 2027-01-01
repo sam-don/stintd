@@ -10,7 +10,7 @@ from pathlib import Path
 
 from urllib.parse import urlsplit
 
-from stintd import feed, sender
+from stintd import feed, hook, sender
 from stintd.pricing import use as use_prices
 from stintd.receiver import Receiver
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS, settings_stamp
@@ -346,6 +346,11 @@ def start_feed(directory, sources=None):
         except sqlite3.Error:
             return None
 
+    try:
+        # Otherwise the first hook would only be noticed at the next look.
+        hook.prepare()
+    except OSError as error:
+        log(f"live view: cannot use {hook.live_dir()}: {error.strerror or error}")
     try:
         if sources is None:
             started = feed.Feed(path, usage, log)

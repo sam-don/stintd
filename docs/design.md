@@ -150,7 +150,7 @@ from transcripts use the current prices, until the service saves them.
 a session in herdr whose agent reports nothing to herdr has `orchestrator` `herdr` and
 `state_source` `native`.
 
-Every agent's own files say what it is doing, so no hooks are installed. None of this is
+stintd reads what these agents do from their own files, and installs no hooks. None of this is
 documented and it may change, so an unrecognised status is `unknown`.
 
 | Agent | A session is open when | It works when | It is blocked when |
@@ -171,6 +171,21 @@ documented and it may change, so an unrecognised status is `unknown`.
   `working`.
 - To ask OpenCode's server, stintd uses the address and password OpenCode saves for its
   own command. It only sends them to this computer, and only reads.
+
+### Hooks
+
+Any other agent or script can [say what it does](hooks.md) with `stintd hook`
+([decision 18](decisions/0018-live-state-from-hooks.md)).
+
+- It writes one file per session in `$XDG_STATE_HOME/stintd/live`, which only the user can open. So it
+  works without the service, and the live view reads and watches that folder like any other.
+- There is one row per agent and session id. The agent's own files win, unless they say `unknown`, or
+  `working` while a newer hook says `blocked`. Then `state_source` is `hook`.
+- A session is gone with its process. Without news, `working` becomes `unknown` after an hour and
+  `blocked` after twelve. Without a process, a session is listed for an hour.
+- `permission` is for the use of a tool, `question` for an answer, `approval` for a yes to a plan, and
+  `dialog` for a form. `background` belongs to `idle`: a command still runs. No reason is unknown.
+- What hooks say is never exported and not in the database.
 
 ### herdr and T3 Code
 
@@ -258,6 +273,7 @@ paths when two projects share a name. JSON and CSV keep the full path.
 - Prompts, replies, and tool data can still contain paths when content is turned
   on. Local logs and the live feed can contain paths. stintd does not export logs.
 - No product telemetry.
+- Of what an agent gives its hook, `stintd hook` keeps only the session id and the project folder.
 - Incoming telemetry is off by default and accepted from this machine only, never from a web
   page. Of what arrives, only known names and numbers are saved. Content is dropped before it
   reaches the disk unless the mode allows it, and masked first. A stricter mode also removes

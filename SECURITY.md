@@ -20,6 +20,8 @@ or email `security@samdon.dev`.
 - Making the state database, credentials file, or Unix socket readable by other
   users.
 - Writing to an agent's own files or databases.
+- `stintd hook` saving anything from its input except the session id and the project folder, or its files being
+  readable by other users.
 - The OTLP receiver accepting a request from another computer or from a web page, listening on
   another address, taking data without the right token when one is set, or saving content that the
   content mode does not allow.

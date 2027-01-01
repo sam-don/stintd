@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from stintd import claude_state, grok_app, orchestrator, t3code
+from stintd import claude_state, grok_app, hook, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
 from stintd.grok import DATABASE, USAGE, Grok
@@ -325,7 +325,7 @@ def _live_one(source, proc=PROC):
 def folders(sources=None):
     """The folders whose files change when the answer of read_all() may change."""
     found = [folder for source in (default_sources() if sources is None else sources) for folder in source.live_folders()]
-    return [folder for folder in found if is_dir(folder)] + orchestrator.folders()
+    return [folder for folder in [*found, hook.live_dir()] if is_dir(folder)] + orchestrator.folders()
 
 
 def origins(sources, look=None):
@@ -356,6 +356,33 @@ def _name_acp(sessions, sources):
         for s in sessions]
 
 
+def _add_pushed(sessions, pushed):
+    """The same sessions with what their hooks add, and those that only hooks know about.
+
+    An agent's own files know best. But some cannot say that the agent waits for the user.
+    """
+    found = list(sessions)
+    # Such a process runs one session, so a hook that names another is old, or of another agent's settings.
+    taken = {s.pid for s in sessions if isinstance(s, Session) and orchestrator.own_process(s)}
+    for push in pushed:
+        said = push.session
+        same = [n for n, s in enumerate(found) if isinstance(s, Session) and (s.agent, s.session_id) == (said.agent, said.session_id)]
+        if not same:
+            if said.pid not in taken:
+                found.append(said)
+            continue
+        if len(same) > 1:
+            # Open twice, so only the process can say which one this is about.
+            same = [n for n in same if said.pid and found[n].pid == said.pid]
+        for n in same:
+            own = found[n]
+            waits = (said.state == "blocked" and own.state == "working"
+                     and (own.since_ms is None or push.at_ms >= own.since_ms))
+            if waits or (own.state == "unknown" and said.state != "unknown"):
+                found[n] = replace(own, state=said.state, state_source="hook", reason=said.reason, since_ms=said.since_ms)
+    return found
+
+
 def read_all(readers=None, sources=None, look=None):
     """Return (sessions, problems). An agent that cannot be read does not hide the others.
 
@@ -383,6 +410,11 @@ def read_all(readers=None, sources=None, look=None):
         if key not in seen:
             seen.add(key)
             unique.append(session)
+    if readers is None:
+        try:
+            unique = _add_pushed(unique, hook.read())
+        except (OSError, ValueError) as error:
+            problems.append(f"cannot read hook sessions: {error}")
     if readers is None or look:
         look = look or orchestrator.Look()
         # Someone who left out an agent's usual folder does not want the sessions in it.
