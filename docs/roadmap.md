@@ -41,6 +41,8 @@ Each step is useful by itself.
   - [x] Titles, prompts, replies and tool details in the timeline panel
 - [x] **Receiving telemetry.** Any program on this computer that sends OpenTelemetry data, such as
   Codex, Gemini CLI, or a script, counted once. See [the receiver](receiver.md).
+- [x] **Live state from hooks.** Any agent or script with hooks can show what it is doing. See
+  [hooks](hooks.md).
 - [ ] **5. Settings app.** *Done when* a new user gets from install to first trace
   without editing a file.
 - [ ] **6. First release.**

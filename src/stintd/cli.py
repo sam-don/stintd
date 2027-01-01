@@ -16,8 +16,7 @@ from pathlib import Path, PurePath
 
 from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
-from stintd import doctor, history, live, service, systemd
-from stintd import doctor, live, service, systemd
+from stintd import doctor, history, hook, live, service, systemd
 from stintd.inputs import DEFAULTS, INPUTS, check_files, current_input, file_agents, had_files, load as load_periods, readers
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
@@ -1092,6 +1091,10 @@ def remove_service(args):
 def main(argv=None):
     from stintd import init
 
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["hook"]:
+        # Its mistakes end with another status. It is added below for `stintd --help`.
+        return hook.main(argv[1:])
     parser = _Parser(prog="stintd", description="Watch your coding agents.")
     parser.add_argument("--version", action="version", version=f"stintd {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1101,6 +1104,8 @@ def main(argv=None):
     status = commands.add_parser("status", help="show running agent sessions")
     status.add_argument("--json", action="store_true", help="print JSON")
     status.set_defaults(run=show_status)
+    pushed = commands.add_parser("hook", help="say what a session is doing, from an agent's hook or a script")
+    hook.add_arguments(pushed)
     watching = commands.add_parser("watch", help="show a live dashboard of running sessions")
     watching.add_argument("--compact", action="store_true", help="use a narrow layout")
     watching.add_argument("--once", action="store_true", help="print one snapshot and exit")

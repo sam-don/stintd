@@ -34,6 +34,15 @@ is not. `--compact` fits a narrow pane, and a narrow terminal uses that layout a
 often it looks at the agents. The interval must be from 0.1 to 3600 seconds. `--once`
 prints one snapshot and exits. Press `q` or Ctrl-C to leave.
 
+An agent that stintd cannot read, such as Codex, Gemini CLI, or a script, can say what it is doing from its own
+hooks. It is then listed like the others, and is gone when its process ends:
+
+```bash
+stintd hook --agent codex --state working --stdin --pid $PPID
+```
+
+[Hooks](https://github.com/sam-don/stintd/blob/main/docs/hooks.md) has the settings to paste for each agent.
+
 The cost shown for today is the known API price. Calls whose price is not known are
 left out of that figure, so it can be lower than the full cost. Without the service,
 usage comes from the last saved totals and is marked as saved usage. If nothing is

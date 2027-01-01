@@ -35,7 +35,7 @@ Repository = "https://github.com/sam-don/stintd"
 Issues = "https://github.com/sam-don/stintd/issues"
 
 [project.scripts]
-stintd = "stintd.cli:main"
+stintd = "stintd.__main__:main"
 
 [tool.hatch.version]
 path = "src/stintd/__init__.py"
