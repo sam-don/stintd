@@ -552,7 +552,7 @@ class Reports(SyncCase):
         cfg.mkdir(parents=True)
         (cfg / "config.json").write_text(json.dumps({
             "sources": {name: {"enabled": name != "claude"} for name in
-                        ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode")}
+                        ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex")}
         }))
         env = self.env()
         with only_one(self.state):

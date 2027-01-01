@@ -149,7 +149,7 @@ class Usage(Case):
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, "Wor")
         agent.run("q1", "CANCELLED", 0, 3)
-        nowhere = dict.fromkeys(("CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), "/nonexistent")
+        nowhere = dict.fromkeys(("CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), "/nonexistent")
         with mock.patch.dict(os.environ, nowhere | {"HOME": str(self.temp)}), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["usage"]), 0)

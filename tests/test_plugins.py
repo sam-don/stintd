@@ -29,6 +29,7 @@ from stintd import (
 )
 from stintd.antigravity import AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude, Cowork
+from stintd.codex import Codex
 from stintd.events import Turn, to_json
 from stintd.otlp_source import OtlpSource, spool_dir
 from stintd.settings import Settings
@@ -40,6 +41,7 @@ from stintd.transcript import parse_time
 from stintd.watcher import Watcher
 import test_agents
 import test_apps
+import test_codex
 import test_grok_sdk
 import test_opencode_cowork
 import test_otlp_in
@@ -233,6 +235,8 @@ class Contract(unittest.TestCase):
             (test_grok_sdk.State, "test_working_and_then_open", lambda c: c.source),
             (test_otlp_in.Traces, "test_one_trace_is_one_turn", lambda c: OtlpSource(c.root)),
             (None, "", lambda c: Claude(FIXTURES / "claude")),
+            (None, "", lambda c: Codex(FIXTURES / "codex")),
+            (test_codex.State, "test_an_editor_or_terminal_owns_its_process", lambda c: Codex(c.home)),
             (None, "", lambda c: AntigravityAcp(FIXTURES / "antigravity-acp" / "providers" / "antigravity")),
         ):
             with self.subTest(case=case, name=name):
@@ -300,6 +304,7 @@ class Contract(unittest.TestCase):
 
     def test_the_guard_keeps_what_the_fixtures_expect(self):
         for kind, folder, expected in ((Claude, FIXTURES / "claude", FIXTURES / "claude"),
+                                       (Codex, FIXTURES / "codex", FIXTURES / "codex"),
                                        (AntigravityAcp, FIXTURES / "antigravity-acp" / "providers" / "antigravity",
                                         FIXTURES / "antigravity-acp")):
             source = guard.Guarded(kind, folder)

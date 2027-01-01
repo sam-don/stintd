@@ -12,6 +12,7 @@ from pathlib import Path
 from stintd import guard, registry
 from stintd.antigravity import LOG, Antigravity, AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude
+from stintd.codex import ARCHIVED, SESSIONS, Codex, thread_of
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
@@ -275,6 +276,10 @@ def source_for(path, sources=None):
     if path.name == GROK_SDK and path.parts[-3:-2] == (STORE,):
         # The folder is only a guess when there are fewer above it.
         return GrokSdk(path.parents[:5][-1]), path
+    if thread_of(path):
+        # Beside its folder of sessions are the titles.
+        above = next((folder for folder in path.parents if folder.name in (SESSIONS, ARCHIVED)), None)
+        return Codex(above and above.parent), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():

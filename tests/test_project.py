@@ -557,7 +557,7 @@ class ProjectCommands(SyncCase):
             "metrics_url": f"{self.backend.url}/v1/metrics",
             "sources": {name: {"enabled": False} for name in
                         ("claude", "claude-cowork", "antigravity", "antigravity-app", "antigravity-acp",
-                         "grok", "grok-app", "grok-sdk", "opencode")},
+                         "grok", "grok-app", "grok-sdk", "opencode", "codex")},
         }))
         state = self.state / "xdg-state" / "stintd"
         saved = open_store(state, AFTER)

@@ -21,10 +21,11 @@ from urllib.parse import quote, unquote, urlsplit
 from stintd import claude_state, grok_app, hook, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
+from stintd.codex import BEGAN, LOCKS, THREAD, Codex, client_of, first_row, helper_of, last_turn, session_of
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
-from stintd.processes import PROC, command, process_start, started_ms
+from stintd.processes import PROC, arguments, command, process_start, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text, parse_time, read_only
@@ -373,6 +374,61 @@ def grok_sdk(home=None, proc=PROC):
             sessions.append(Session("grok", agent_id, state, "native", None, parse_time(since) // MILLISECOND or None,
                                     pid, as_text(cwd), client="sdk"))
     return sessions
+
+
+# Codex. It locks thread-writer-locks/<id>.lock while a thread is open, and writes down when each turn began and
+# ended. A question to the user is never written down, so a session that waits looks like one that works. A
+# subagent is a thread of its own.
+
+def _codex_state(path, pid, proc):
+    """(state, since, folder) of a thread, from its file."""
+    row, folder = last_turn(path)
+    if row is None:
+        return "idle", None, folder
+    about, since = row["payload"], parse_time(row.get("timestamp")) // MILLISECOND or None
+    if about["type"] == BEGAN:
+        # A turn from before the program started was cut off by a crash.
+        return ("working", since, folder) if (since or 0) >= started_ms(pid, proc) // 1000 * 1000 else ("idle", None, folder)
+    return "error" if isinstance(about.get("error"), dict) else "idle", since, folder
+
+
+def codex(home=None, proc=PROC):
+    source, locks, held = Codex(home), lock_holders(proc), {}
+    for lock in sorted((source.root / LOCKS).glob("*.lock")):
+        pid = _holder(lock, locks) if THREAD.fullmatch(lock.stem) else None
+        if pid is not None:
+            held[lock.stem] = pid
+    if not held:
+        return []
+    paths, found, tops = source.open_rollouts(held), {}, {}
+    for thread, pid in held.items():
+        about, state, since, folder = {}, "idle", None, None
+        try:
+            if thread in paths:
+                about = first_row(paths[thread])
+                state, since, folder = _codex_state(paths[thread], pid, proc)
+            elif paths.keys() & {other for other, holder in held.items() if holder == pid}:
+                # Nothing says yet whose thread this is. It can be a subagent of one that is known.
+                continue
+        except (OSError, ValueError):
+            state = "unknown"
+        session_id = session_of(about, thread)
+        session = Session("codex", session_id, state, "native", None, since, pid, folder or as_text(about.get("cwd")),
+                          client=client_of(about))
+        if helper_of(about) is None:
+            tops[session_id] = session
+        elif state == "working":
+            found.setdefault(session_id, session)
+    # A session works as long as one of its subagents does.
+    for session_id, top in tops.items():
+        helper = found.get(session_id)
+        found[session_id] = replace(top, state="working", since_ms=helper.since_ms) if helper and top.state == "idle" else top
+    holders = [session.pid for session in found.values()]
+    for session_id, session in found.items():
+        # Editors and T3 Code use a server that can run many sessions, so it says nothing about what started each.
+        if holders.count(session.pid) > 1 or "app-server" in arguments(session.pid, proc):
+            found[session_id] = replace(session, pid=None)
+    return [found[session_id] for session_id in sorted(found)]
 
 
 def _live_one(source, proc=PROC):

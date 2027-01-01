@@ -402,6 +402,9 @@ class Claude(SpoolCase):
 
 
 class OtherLogs(SpoolCase):
+    # Its files count, unless the user says otherwise.
+    CODEX = {"codex": "logs"}
+
     def test_codex(self):
         self.send(logs(
             log("codex.sse_event", 5, event__kind="response.completed", input_token_count="1000", output_token_count="50",
@@ -410,7 +413,7 @@ class OtherLogs(SpoolCase):
             log("codex.sse_event", 5, event__kind="response.output_text.delta", conversation__id="c1"),
             log("codex.tool_result", 6, tool_name="shell", success="true", duration_ms="1000", conversation__id="c1"),
             service="codex_cli_rs",
-        ))
+        ), self.CODEX)
         used, call = sorted(self.events(), key=lambda e: e.type != "tool_call")
         self.assertEqual((call.agent, call.session_id, call.tokens), ("codex", "c1", Tokens(300, 700, 0, 0, 50, 30)))
         self.assertEqual((used.name, used.end_ns - used.start_ns), ("shell", SECOND))
@@ -446,7 +449,7 @@ class OtherLogs(SpoolCase):
         first = log("codex.sse_event", 5, event__kind="response.completed", input_token_count=1, output_token_count=1)
         later = {**first, "timeUnixNano": str(NOON + 6 * SECOND)}
         for records in ([first], [first], [first, later]):
-            self.send(logs(*records))
+            self.send(logs(*records), self.CODEX)
         self.assertEqual(len(self.events()), 2)
 
 

@@ -935,7 +935,7 @@ class Periods(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual({name: inputs.default_input(name) for name in ("claude", "grok", "opencode", "antigravity", "codex",
                                                                        "gemini-cli", "anything")},
-                         {"claude": "files", "grok": "files", "opencode": "files", "antigravity": "files", "codex": "logs",
+                         {"claude": "files", "grok": "files", "opencode": "files", "antigravity": "files", "codex": "files",
                           "gemini-cli": "logs", "anything": "traces"})
 
     def test_a_change_is_remembered_and_the_same_choice_is_not(self):

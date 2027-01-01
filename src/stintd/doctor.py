@@ -122,6 +122,8 @@ def _check_sessions(source, now_ns, enabled, explicit):
         package = "the package that reads it" if is_external(source) else "stintd"
         return result("warn", f"nothing recognised in the newest sessions, {changed}",
                       f"Its format may have changed. Look for a newer version of {package}.")
+    if (missing := getattr(source, "not_read", lambda: None)()):
+        return result("warn", f"{missing}, {changed}", "stintd reads these sessions only while they are not compressed.")
     return result("ok", changed)
 
 

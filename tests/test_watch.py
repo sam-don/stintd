@@ -598,7 +598,7 @@ class Terminal(Timed):
         empty = tempfile.TemporaryDirectory()
         self.addCleanup(empty.cleanup)
         isolated = dict.fromkeys(
-            ("CLAUDE_CONFIG_DIR", "HOME", "GROK_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"),
+            ("CLAUDE_CONFIG_DIR", "HOME", "GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"),
             empty.name,
         )
         with mock.patch.dict(os.environ, isolated):

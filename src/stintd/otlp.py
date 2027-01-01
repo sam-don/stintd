@@ -20,7 +20,7 @@ SCOPE = {"name": "stintd", "version": __version__}
 # The attributes that hold content.
 MESSAGE_CONTENT = ("stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages")
 TOOL_CONTENT = ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
-# Grok Build is not here, because it also runs models of other makers.
+# Grok Build and Codex are not here, because they also run models of other makers.
 PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai"}
 PROJECT_MODES = ("none", "folder", "full")
 DEFAULT_PROJECT = "none"
@@ -123,6 +123,17 @@ def _provider(agent, model):
     return PROVIDERS.get(agent)
 
 
+def _own_id(event):
+    """The id that the agent itself knows a call by, or None when stintd made it up."""
+    if event.id.startswith("otlp:"):
+        return None
+    if event.agent == "codex":
+        # stintd puts the thread or turn before it, because not every provider gives unique ones. See codex.py.
+        _, mark, own = event.id.partition(":" if event.type == "model_call" else "/")
+        return own.partition("#")[0] or None if mark else None
+    return event.id
+
+
 def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None, homes=None):
     """One span. Its ids depend only on the event, so sending twice is harmless."""
     event = filter_content(event, content)
@@ -170,7 +181,7 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
             "stintd.client": event.client,
             "stintd.orchestrator": event.orchestrator,
             "gen_ai.request.model": event.model,
-            "gen_ai.response.id": None if event.id.startswith("otlp:") else event.id,
+            "gen_ai.response.id": _own_id(event),
             "gen_ai.response.finish_reasons": [event.stop_reason] if event.stop_reason else None,
             **usage,
             # No standard name exists for cost yet.
@@ -189,7 +200,7 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
             "gen_ai.operation.name": "execute_tool",
             **common,
             "gen_ai.tool.name": event.name,
-            "gen_ai.tool.call.id": None if event.id.startswith("otlp:") else event.id,
+            "gen_ai.tool.call.id": _own_id(event),
             "stintd.turn.id": turn_id,
             "gen_ai.tool.call.arguments": prepare_data(event.input),
             "gen_ai.tool.call.result": prepare_data(event.output),

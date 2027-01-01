@@ -16,6 +16,7 @@ from pathlib import Path
 
 from stintd.antigravity import LOG, AntigravityAcp
 from stintd.claude_transcript import find, read, remove_copies
+from stintd.codex import Codex
 from stintd.events import to_json
 from stintd.grok_sdk import GrokSdk, database
 from stintd.pricing import use as use_prices
@@ -28,6 +29,7 @@ ACP = Path(__file__).parent / "fixtures" / "antigravity-acp"
 # The same path as in T3 Code's state, because it shows who made the folder.
 ACP_SOURCE = ACP / "providers" / "antigravity"
 GROK_SDK = Path(__file__).parent / "fixtures" / "grok-sdk"
+CODEX = Path(__file__).parent / "fixtures" / "codex"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
 
 
@@ -439,11 +441,259 @@ def write_sdk():
         (GROK_SDK / "expected.jsonl").write_text(sdk_events(Path(home)), encoding="utf-8")
 
 
+# OpenAI Codex. One file for each thread, and the names of threads in a file beside them.
+
+def codex_thread(number):
+    """An id with the same form as a real one."""
+    return f"00000000-0000-7000-8000-{number:012}"
+
+
+DEMO, CODE, BRANCH, HELPER, REVIEW, EARLIER, DESKTOP = map(codex_thread, range(1, 8))
+EPOCH_SECONDS = parse_time(at(0)) // 1_000_000_000
+
+
+def codex_usage(asked, cached, written, output, reasoning=0):
+    return {"input_tokens": asked, "cached_input_tokens": cached, "cache_write_input_tokens": written, "output_tokens": output,
+            "reasoning_output_tokens": reasoning, "total_tokens": asked + output}
+
+
+class Rollout:
+    """A thread, written the way Codex 0.180.0 does, or an older version when `records` is False."""
+
+    def __init__(self, home, thread, when, folder="sessions/2026/01/02", originator="codex-tui", source="cli", cwd="/work/demo",
+                 model="gpt-6.2-sol", provider="openai", records=True, name=None, **about):
+        self.thread, self.model, self.records, self.turn, self.rows = thread, model, records, None, []
+        self.cwd, self.total, self.written = cwd, [0] * 5, [0] * 5
+        self.path = Path(home) / folder / (name or f"rollout-2026-01-02T03-00-00-{thread}.jsonl")
+        mode = {"history_mode": "paginated"} if records else {}
+        self.add(when, "session_meta", {
+            "id": thread, "session_id": thread, "timestamp": at(when), "cwd": cwd, "originator": originator, "source": source,
+            "cli_version": "0.180.0" if records else "0.150.0", "model_provider": provider, **mode, **about,
+            # None of this may ever be kept.
+            "creator_user_id": "SECRET-user", "base_instructions": {"text": "SECRET instructions"}})
+
+    def add(self, when, kind, payload, millis=0):
+        self.rows.append({"timestamp": at(when, millis), "ordinal": len(self.rows), "type": kind, "payload": payload})
+
+    def event(self, when, kind, **about):
+        self.add(when, "event_msg", {"type": kind, **about})
+
+    def item(self, when, kind, **about):
+        self.add(when, "response_item", {"type": kind, **about})
+
+    def done(self, when, kind, **about):
+        """An entry of the conversation that is shown to the user."""
+        self.event(when, "item_completed", thread_id=self.thread, turn_id=self.turn, item={"type": kind, **about})
+
+    def settings(self, when, tier=None, **about):
+        self.event(when, "thread_settings_applied", thread_id=self.thread, thread_settings={
+            "model": self.model, "model_provider_id": "openai", "service_tier": tier, "cwd": self.cwd, **about})
+
+    def begin(self, when, turn, text=None, trigger="user", root=None, **attribution):
+        self.turn, self.root = turn, root or turn
+        about = {"turn_id": turn, "root_turn_id": self.root, "started_at": EPOCH_SECONDS + when} if self.records else {"turn_id": turn}
+        if trigger and self.records:
+            about["turn_attribution"] = {"turn_id": turn, "turn_trigger": trigger, **attribution}
+        self.event(when, "task_started", **about)
+        self.add(when, "turn_context", {"turn_id": turn, "cwd": self.cwd, "model": self.model, "user_instructions": "SECRET"})
+        if text:
+            # What Codex adds itself has the same role as the prompt.
+            self.item(when, "message", role="user", content=[{"type": "input_text", "text": "<environment_context>SECRET"}])
+            self.item(when, "message", role="user", content=[{"type": "input_text", "text": text}])
+            if self.records:
+                self.done(when, "UserMessage", id=f"item-{turn}", content=[{"type": "text", "text": text}])
+            else:
+                self.event(when, "user_message", message=text)
+
+    def end(self, when, **about):
+        self.event(when, "task_complete", turn_id=self.turn, last_agent_message=None,
+                   **({"completed_at": EPOCH_SECONDS + when} if self.records else {}), **about)
+
+    def abort(self, when, reason="interrupted"):
+        self.event(when, "turn_aborted", turn_id=self.turn, reason=reason, completed_at=EPOCH_SECONDS + when)
+
+    def says(self, when, text):
+        self.item(when, "message", role="assistant", content=[{"type": "output_text", "text": text}])
+
+    def thinks(self, when):
+        self.item(when, "reasoning", summary=[], encrypted_content="SECRET thoughts")
+
+    def calls(self, when, call_id, name="exec_command", arguments='{"cmd":"ls"}', kind="function_call", **about):
+        given = {"arguments": arguments} if kind == "function_call" else {"input": arguments}
+        self.item(when, kind, name=name, call_id=call_id, **given, **about)
+
+    def gives(self, when, call_id, output, kind="function_call_output"):
+        self.item(when, kind, call_id=call_id, output=output)
+
+    def used(self, when, response, usage, model=None, total=None):
+        """A call to the model ended: its own record, and then the running total."""
+        names = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens")
+        self.total = [a + usage[name] for a, name in zip(self.total, names)]
+        if self.records:
+            self.written = [a + usage[name] for a, name in zip(self.written, names)]
+            self.add(when, "token_usage_record", {
+                "thread_id": self.thread, "turn_id": self.turn, "session_id": self.thread, "root_turn_id": self.root,
+                "response_id": response, "model": model or self.model, "usage": usage, "turn_token_usage": usage,
+                "thread_token_usage": codex_usage(*self.written)}, 100)
+        self.counted(when, usage)
+
+    def counted(self, when, last):
+        self.event(when, "token_count", info={"total_token_usage": codex_usage(*self.total), "last_token_usage": last,
+                                              "model_context_window": 272000}, rate_limits=None)
+
+    def write(self, tail="", rows=None):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lines = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows or self.rows)
+        self.path.write_text("".join(lines) + tail, encoding="utf-8")
+
+
+def make_codex(home):
+    demo = Rollout(home, DEMO, 0)
+    demo.settings(0, "default")
+    demo.begin(1, "turn-a", "Größe prüfen ✓")
+    demo.thinks(2)
+    demo.says(2, "Looking.")
+    demo.calls(3, "call_1")
+    demo.calls(3, "call_2", "read", '{"path":"a.txt"}', namespace="mcp__files")
+    demo.used(3, "resp_a1", codex_usage(1200, 1000, 50, 40, 10))
+    demo.done(5, "CommandExecution", id="call_1", status="failed", exit_code=2)
+    demo.gives(5, "call_1", "ls: cannot open")
+    demo.gives(6, "call_2", [{"type": "input_text", "text": "one"}, {"type": "input_image", "image_url": "data:"}])
+    # The reviewer looks at the next command instead of the user. It can end after the turn goes on.
+    demo.event(7, "raw_response_completed", response_id="resp_r1", guardian={"parent_turn_id": "turn-a", "model": "codex-auto-review"},
+               token_usage=codex_usage(300, 100, 0, 5))
+    demo.says(8, "Two files.")
+    demo.used(8, "resp_a2", codex_usage(1400, 1200, 0, 20))
+    # Rate limits change, and the same total is written down again.
+    demo.counted(8, codex_usage(1400, 1200, 0, 20))
+    demo.end(9)
+    # Fast, and more than 272,000 tokens.
+    demo.settings(20, "priority")
+    demo.begin(20, "turn-b", "Read everything")
+    demo.says(25, "A lot.")
+    demo.used(25, "resp_b1", codex_usage(300_000, 200_000, 0, 100))
+    demo.settings(26, "flex")
+    demo.used(30, "resp_b2", codex_usage(1000, 0, 0, 10))
+    demo.settings(30)
+    demo.calls(31, "call_1", arguments='{"cmd":"sleep 9"}')
+    demo.used(31, "resp_b3", codex_usage(1100, 0, 0, 10), "made-up-model")
+    demo.abort(33)
+    # The model failed.
+    demo.begin(40, "turn-c", "Again")
+    demo.end(42, error={"message": "SECRET error", "codex_error_info": "other"})
+    # The user asked for a summary, which is not a turn. Its tokens count.
+    demo.begin(50, "turn-compact", trigger=None)
+    demo.used(53, "resp_s1", codex_usage(2000, 0, 0, 300))
+    demo.add(53, "compacted", {"message": "SECRET summary"})
+    demo.end(53)
+    # A command of the user, without a model.
+    demo.begin(55, "turn-shell", trigger=None)
+    demo.end(56)
+    # Codex went on by itself. This provider gives every answer the same id, and its numbers contradict each other.
+    demo.begin(60, "turn-d", trigger="goal")
+    demo.calls(61, "call_0")
+    demo.used(61, "resp_0", codex_usage(100, 0, 0, 5))
+    demo.gives(62, "call_0", "a")
+    demo.calls(63, "call_0")
+    demo.used(63, "resp_0", codex_usage(110, 0, 0, 5))
+    demo.gives(64, "call_0", "b")
+    demo.used(65, "resp_0", codex_usage(10, 50, 0, 5))
+    demo.end(66)
+    copied = list(demo.rows)
+    demo.begin(90, "turn-e", "And now?")
+    demo.calls(91, "call_9")
+    demo.write('[]\n{"type":"event_msg","payload":null}\n{"timestamp":"2026-01-02T03:01:32.000Z","type":"event_')
+
+    # T3 Code runs it, and the model writes code that calls the tools.
+    code = Rollout(home, CODE, 100, originator="T3 Code", source="vscode", cwd="/work/api")
+    code.begin(101, "turn-f", "Search the web", trigger=None, initiating_agent_path=None)
+    code.item(102, "web_search_call", id="ws_1", status="completed", action={"type": "search", "query": "made up"})
+    code.calls(103, "call_x", "exec", "await tools.exec_command({cmd: 'false'})", "custom_tool_call")
+    code.used(103, "resp_f1", codex_usage(500, 0, 400, 30), "gpt-5.5")
+    code.done(105, "CommandExecution", id="exec-1", status="failed", exit_code=1)
+    code.gives(105, "call_x", "exit 1", "custom_tool_call_output")
+    code.says(107, "Nothing.")
+    code.used(107, "resp_f2", codex_usage(600, 500, 0, 10), "gpt-5.5")
+    code.end(108)
+    code.write()
+
+    # A fork begins with the rows of the other thread, all with the time at which it was made.
+    branch = Rollout(home, BRANCH, 200, records=True, forked_from_id=DEMO, history_mode="legacy", originator="codex_exec", source="exec")
+    branch.rows += [{**row, "timestamp": at(200)} for row in copied
+                    if row["payload"].get("type") != "raw_response_completed"]
+    branch.begin(90, "turn-e", "And now?")
+    branch.rows = [{**row, "timestamp": at(200)} for row in branch.rows]
+    # It cuts off the turn that the other thread still works on.
+    branch.abort(200)
+    branch.begin(201, "turn-g", "Try it another way", trigger="exec")
+    branch.says(203, "Done.")
+    branch.used(203, "resp_g1", codex_usage(700, 0, 0, 7))
+    branch.end(204)
+    branch.write()
+
+    helper = Rollout(home, HELPER, 110, session_id=CODE, parent_thread_id=CODE, agent_role="explorer", thread_source="subagent",
+                     source={"subagent": {"thread_spawn": {"parent_thread_id": CODE, "depth": 1}}}, originator="T3 Code")
+    helper.begin(111, "turn-h", trigger=None, root="turn-f", parent_turn_id="turn-f")
+    helper.calls(112, "call_y")
+    helper.used(112, "resp_h1", codex_usage(800, 0, 0, 8))
+    helper.gives(113, "call_y", "ok")
+    helper.end(114)
+    helper.write()
+
+    # The reviewer has a file too, with the same answer as the thread that asked for it.
+    review = Rollout(home, REVIEW, 6, session_id=DEMO, parent_thread_id=DEMO, thread_source="guardian_review",
+                     source={"subagent": {"other": "guardian"}}, model="codex-auto-review")
+    review.begin(6, "turn-i", trigger="guardian_review", root="turn-a", parent_turn_id="turn-a")
+    review.used(7, "resp_r1", codex_usage(300, 100, 0, 5))
+    review.end(7)
+    review.write()
+
+    # An older version only has the running total.
+    old = Rollout(home, EARLIER, 300, "archived_sessions", "codex_vscode", "vscode", "/work/old", "gpt-5.4", records=False)
+    old.begin(301, "turn-j", "Write a note")
+    old.calls(303, "call_z", "shell", '{"command":["ls"]}')
+    old.used(303, None, codex_usage(1000, 600, 0, 50, 20))
+    old.gives(305, "call_z", "a.txt")
+    old.counted(305, codex_usage(1000, 600, 0, 50, 20))
+    old.says(307, "Noted.")
+    old.used(307, None, codex_usage(1100, 1000, 0, 30))
+    # The prompt was too long. Codex then writes the size of the window as the total, which nobody used.
+    old.total = [0] * 5
+    old.event(308, "token_count", info={"total_token_usage": {**codex_usage(0, 0, 0, 0), "total_tokens": 272000},
+                                        "last_token_usage": {**codex_usage(0, 0, 0, 0), "total_tokens": 1000}})
+    old.end(309)
+    old.write()
+
+    # The desktop app. Nobody has checked a real one.
+    app = Rollout(home, DESKTOP, 400, originator="Codex Desktop", source="vscode", provider="made-up-provider", cwd="relative")
+    app.begin(401, "turn-k", "Hello")
+    app.says(402, "Hi.")
+    app.used(402, "resp_k1", codex_usage(0, 0, 0, 0))
+    app.write()
+
+    names = ((DEMO, "Old name"), (CODE, "Suche im Netz"), (DEMO, "Größe"))
+    (Path(home) / "session_index.jsonl").write_text("".join(
+        json.dumps({"id": thread, "thread_name": name, "updated_at": at(9)}, ensure_ascii=False) + "\n" for thread, name in names),
+        encoding="utf-8")
+
+
+def codex_events(home):
+    source = Codex(home)
+    return "".join(to_json(e) + "\n" for _, t in source.originals([source.read(p) for p in source.find()]) for e in t.events())
+
+
+def write_codex():
+    shutil.rmtree(CODEX, ignore_errors=True)
+    make_codex(CODEX)
+    (CODEX / "expected.jsonl").write_text(codex_events(CODEX), encoding="utf-8")
+
+
 def main_():
     # Never read a developer's prices.json.
     use_prices(None)
     write_acp()
     write_sdk()
+    write_codex()
     project = ROOT / "projects" / "demo"
     shutil.rmtree(ROOT, ignore_errors=True)
     # The last line is still being written.

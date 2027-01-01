@@ -78,6 +78,14 @@ def command(pid, proc=PROC):
         return ""
 
 
+def arguments(pid, proc=PROC):
+    """The command line of a program, or [] if it is gone."""
+    try:
+        return [os.fsdecode(part) for part in (proc / str(pid) / "cmdline").read_bytes().split(b"\0")[:-1]]
+    except OSError:
+        return []
+
+
 def environment(pid, proc=PROC):
     """The environment a process was started with, or None if it cannot be read."""
     try:
