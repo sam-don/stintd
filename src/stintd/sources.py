@@ -15,9 +15,11 @@ from stintd.claude_transcript import Claude
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
+from stintd.grok_sdk import NAME as GROK_SDK
+from stintd.grok_sdk import STORE, GrokSdk
 from stintd.opencode import NAME, OpenCode
 from stintd.settings import SourceConfig
-from stintd.source import SourceError
+from stintd.source import SourceError, home_dir
 
 
 def default_directory(source_id, environ=os.environ):
@@ -42,7 +44,7 @@ def is_external(source):
 def expand_directory(entry, source_id, environ=os.environ):
     if entry == "default":
         return default_directory(source_id, environ)
-    home = Path(environ.get("HOME") or Path.home())
+    home = home_dir(environ)
     if entry == "~":
         return home
     if entry.startswith("~/"):
@@ -270,6 +272,9 @@ def source_for(path, sources=None):
         return GrokApp(path.parents[2]), path
     if path.name == NAME:
         return OpenCode(path.parent), path
+    if path.name == GROK_SDK and path.parts[-3:-2] == (STORE,):
+        # The folder is only a guess when there are fewer above it.
+        return GrokSdk(path.parents[:5][-1]), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():

@@ -22,6 +22,7 @@ Each step is useful by itself.
   - [x] Their live state in `stintd status`
   - [x] T3 Code and herdr
   - [x] Antigravity's ACP server, as T3 Code runs it
+  - [x] Local agents of Grok Build's SDK (`@cursor/sdk`), as T3 Code runs them
 - [x] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.
   - [x] Dashboards

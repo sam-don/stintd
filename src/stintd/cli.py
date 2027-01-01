@@ -305,7 +305,8 @@ def show_usage(args):
         if by is None and not args.csv:
             agents, unknown = history.default_usage(report, span, args.agent, args.project)
             for key, about in ((("grok", "app"), "in the Grok Build app are not included, because it does not record tokens"),
-                               (("grok", "cli"), "that were cut off in the Grok CLI are not included, because it did not record their tokens")):
+                               (("grok", "cli"), "that were cut off in the Grok CLI are not included, because it did not record their tokens"),
+                               (("grok", "sdk"), "that were cut off in Grok Build's SDK are not included, because it did not record their tokens")):
                 if count := unknown.count(key):
                     print(f"stintd: {count:,} turns {about}", file=sys.stderr)
             if args.json:
@@ -1161,7 +1162,7 @@ def main(argv=None):
     unset.add_argument("name")
     unset.set_defaults(run=show_prices)
     events = commands.add_parser("events", help="print the events in transcripts, one per line")
-    events.add_argument("files", nargs="+", help="transcript files, Grok session folders, or an OpenCode database")
+    events.add_argument("files", nargs="+", help="transcript files, Grok session folders, or a database of OpenCode or Grok Build's SDK")
     events.add_argument("--content", action="store_true", help="include session titles, prompts, replies, and tool data")
     events.set_defaults(run=show_events)
     once = commands.add_parser("sync", help="send new activity, then exit")

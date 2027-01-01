@@ -15,7 +15,9 @@ from stintd import cli, live, store
 from stintd.antigravity import AntigravityApp
 from stintd.grok_app import GrokApp
 from stintd.otlp import span
-from stintd.sources import source_for
+from stintd.settings import expanded_directory
+from stintd.source import config_home, home_dir
+from stintd.sources import default_directory, expand_directory, source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from test_agents import BASE, MS, AgyHome, files_under
@@ -266,10 +268,55 @@ class GrokBuild(Live):
         self.message("a", "m", 1)
         self.about("a")
         nowhere = dict.fromkeys(("HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_DATA_HOME"), "/nonexistent")
-        with mock.patch.dict(os.environ, nowhere | {"XDG_CONFIG_HOME": str(self.temp)}), \
+        # The folder for app data has another name on other systems.
+        with mock.patch("sys.platform", "linux"), mock.patch.dict(os.environ, nowhere | {"XDG_CONFIG_HOME": str(self.temp)}), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["usage"]), 0)
         self.assertIn("1 turns in the Grok Build app are not included", err.getvalue())
+
+
+class Folders(unittest.TestCase):
+    def test_where_each_system_keeps_the_data_of_apps(self):
+        for platform, environ, folder in (
+            ("linux", {"HOME": "/h"}, "/h/.config"),
+            ("linux", {"HOME": "/h", "XDG_CONFIG_HOME": "/x", "APPDATA": "/a"}, "/x"),
+            ("darwin", {"HOME": "/h"}, "/h/Library/Application Support"),
+            # Apps on macOS do not look at it.
+            ("darwin", {"HOME": "/h", "XDG_CONFIG_HOME": "/x"}, "/h/Library/Application Support"),
+            ("win32", {"USERPROFILE": "/u", "APPDATA": "/a", "XDG_CONFIG_HOME": "/x"}, "/a"),
+            ("win32", {"USERPROFILE": "/u", "HOME": "/h"}, "/u/AppData/Roaming"),
+            ("win32", {"HOME": "/h"}, "/h/AppData/Roaming"),
+        ):
+            with self.subTest(platform=platform, environ=environ):
+                self.assertEqual(config_home(environ, platform), Path(folder))
+                with mock.patch("sys.platform", platform):
+                    self.assertEqual(config_home(environ), Path(folder))
+
+    def test_the_home_folder(self):
+        for platform, environ, folder in (
+            ("win32", {"USERPROFILE": "/u"}, Path("/u")), ("win32", {"USERPROFILE": "/u", "HOME": "/h"}, Path("/h")),
+            ("linux", {"USERPROFILE": "/u"}, Path.home()),
+        ):
+            with self.subTest(platform=platform, environ=environ):
+                self.assertEqual(home_dir(environ, platform), folder)
+                with mock.patch("sys.platform", platform):
+                    self.assertEqual(expand_directory("~/work", "claude", environ), folder / "work")
+                    self.assertEqual(expanded_directory("~/work", environ), str(folder / "work"))
+
+    def test_the_usual_folder_of_each_source(self):
+        """Made-up environments. Nothing here has been tried on macOS or Windows."""
+        inside = {
+            "claude": ".claude", "antigravity": ".gemini/antigravity-cli", "antigravity-app": ".gemini/antigravity",
+            "antigravity-acp": ".t3/userdata/providers/antigravity", "grok": ".grok", "grok-sdk": ".cursor",
+            "opencode": ".local/share/opencode"}
+        for platform, environ, apps in (
+            ("linux", {"HOME": "/h"}, "/h/.config"), ("darwin", {"HOME": "/h"}, "/h/Library/Application Support"),
+            ("win32", {"USERPROFILE": "/h"}, "/h/AppData/Roaming"), ("win32", {"USERPROFILE": "/h", "APPDATA": "/a"}, "/a"),
+        ):
+            with self.subTest(platform=platform, environ=environ), mock.patch("sys.platform", platform):
+                wanted = {name: Path("/h", path) for name, path in inside.items()} | {
+                    "claude-cowork": Path(apps, "Claude", "local-agent-mode-sessions"), "grok-app": Path(apps, "Cursor")}
+                self.assertEqual({name: default_directory(name, environ) for name in wanted}, wanted)
 
 
 if __name__ == "__main__":

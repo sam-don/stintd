@@ -16,6 +16,7 @@ from pathlib import Path
 
 from stintd.processes import PROC, process_start, started_ms
 from stintd.session import Session
+from stintd.source import home_dir
 from stintd.transcript import as_dict, as_text, parse_time, read_only
 
 NAME = "t3code"
@@ -36,7 +37,7 @@ MILLISECOND = 1_000_000
 
 def state_dir(environ=os.environ):
     home = (environ.get("T3CODE_HOME") or "").strip()
-    return Path(home or Path(environ.get("HOME") or Path.home()) / ".t3") / "userdata"
+    return Path(home or home_dir(environ) / ".t3") / "userdata"
 
 
 def antigravity_dir(environ=os.environ):

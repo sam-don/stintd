@@ -23,6 +23,7 @@ from stintd.mask import _SECRET_FIELD, mask
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.registry import source_ids
 from stintd.sender import authorization_secrets, check_url
+from stintd.source import home_dir
 
 SIGNALS = ("traces", "metrics")
 SETTINGS = "config.json"
@@ -297,7 +298,7 @@ def expanded_directory(entry, environ=os.environ):
     """The path a saved directory entry names, keeping `default` as it is."""
     if entry == "default":
         return entry
-    home = Path(environ.get("HOME") or Path.home())
+    home = home_dir(environ)
     if entry == "~":
         return str(home)
     if entry.startswith("~/"):
