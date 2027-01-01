@@ -11,15 +11,19 @@ import json
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
+import otlp_payloads
 from stintd.antigravity import LOG, AntigravityAcp
 from stintd.claude_transcript import find, read, remove_copies
 from stintd.codex import Codex
 from stintd.events import to_json
 from stintd.gemini_cli import GeminiCli
 from stintd.grok_sdk import GrokSdk, database
+from stintd.otlp_in import decode
+from stintd.otlp_rows import Batch
+from stintd.otlp_source import OtlpSource, Spool
 from stintd.pricing import use as use_prices
 from stintd.transcript import parse_time
 from test_agents import proto
@@ -961,9 +965,101 @@ def gemini_events(home):
     return "".join(to_json(e) + "\n" for _, t in source.originals([source.read(p) for p in source.find()]) for e in t.events())
 
 
+def gemini_record(event, when, **attributes):
+    """A log record, `when` seconds after the first session began. Attribute names have __ for a dot."""
+    time = at(int(when), round(when % 1 * 1000))
+    values = {"event.name": event, "event.timestamp": time, **{name.replace("__", "."): v for name, v in attributes.items()}}
+    return {"timeUnixNano": str(parse_time(time)), "body": {"stringValue": "SECRET body"}, "attributes": otlp_payloads.pairs(values)}
+
+
+def gemini_response(session, when, role, usage, model=G_MODEL, prompt=None, took=1000):
+    """The two records of one request. `usage` is from gemini_usage()."""
+    about = {"session__id": session, "interactive": True, "user__email": "SECRET@example.invalid"}
+    return [
+        gemini_record("gemini_cli.api_response", when, **about, model=model, duration_ms=took, input_token_count=usage["input"],
+                      output_token_count=usage["output"], cached_content_token_count=usage["cached"],
+                      thoughts_token_count=usage["thoughts"], tool_token_count=usage["tool"], total_token_count=usage["total"],
+                      prompt_id=prompt or f"{session}########1", status_code=200, finish_reasons=["stop"], role=role),
+        gemini_record("gen_ai.client.inference.operation.details", when, **about, gen_ai__usage__input_tokens=usage["input"],
+                      gen_ai__usage__output_tokens=usage["output"], gen_ai__request__model=model),
+    ]
+
+
+def gemini_request(*records):
+    return otlp_payloads.logs(*records, service="gemini-cli")
+
+
+def gemini_repeated(home):
+    """The records of the calls that are in the files too."""
+    records = []
+    for path in sorted(home.glob("tmp/*/chats/**/*.jsonl")):
+        rows = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            with suppress(ValueError):
+                rows.append(json.loads(line))
+        header, calls = rows[0], {}
+        for row in rows:
+            # A session that was copied or went on begins with answers from before. Those were not requested again.
+            if isinstance(row, dict) and row.get("model") and row["timestamp"] >= header["startTime"]:
+                calls[row["id"]] = row
+        helper = header["kind"] == "subagent"
+        for row in calls.values():
+            records += gemini_response(
+                path.parent.name if helper else header["sessionId"], (parse_time(row["timestamp"]) - parse_time(at(0))) / otlp_payloads.SECOND,
+                "subagent" if helper else "main", row["tokens"], row["model"], f"{path.stem}#0" if helper else None)
+    return records
+
+
+def gemini_helpers():
+    """The records of calls that are in no file: those that Gemini CLI makes for itself."""
+    return [
+        # It picks a model before it writes the request of the user down.
+        *gemini_response(G_DEMO, 1.5, "utility_router", gemini_usage(400, 0, 6, 20), took=900),
+        *gemini_response(G_DEMO, 11, "utility_tool", gemini_usage(60, 0, 70, 0, 900), "gemini-3-flash-preview"),
+        *gemini_response(G_DEMO, 46, "utility_compressor", gemini_usage(250_100, 1000, 300), took=3000),
+        # The second request checks the summary.
+        *gemini_response(G_DEMO, 49, "utility_compressor", gemini_usage(250_500, 250_000, 310), took=2000, prompt=f"{G_DEMO}-verify"),
+        *gemini_response(G_TEAM, 109, "utility_tool", gemini_usage(50, 0, 5), "gemini-3-flash-preview", f"{G_FIND}#0"),
+        # The check of a command. Its role is wrong, but no subagent ran.
+        *gemini_response(G_TEAM, 103, "subagent", gemini_usage(80, 0, 8), "gemini-2.5-flash", "conseca-policy-generation"),
+    ]
+
+
+def gemini_failed():
+    """An answer that Gemini CLI could not use, so it asked again. It looks like the answer that is in the file."""
+    return [
+        *gemini_response(G_DEMO, 13, "main", gemini_usage(1500, 1200, 3)),
+        gemini_record("gemini_cli.chat.content_retry", 13, session__id=G_DEMO, attempt_number=0, error_type="MALFORMED_FUNCTION_CALL",
+                      retry_delay_ms=500, model=G_MODEL),
+        gemini_record("gemini_cli.api_error", 13.2, session__id=G_DEMO, model=G_MODEL, role="main", error="SECRET", duration_ms=5),
+    ]
+
+
+def received(payload, folder, chosen=None):
+    """Save an OTLP request as the receiver does. Return what it left out, and the source that reads it."""
+    signal = {"resourceLogs": "logs", "resourceSpans": "traces"}[next(iter(payload))]
+    batch = Batch(chosen or {}, "full", parse_time(at(0)) + 3600 * otlp_payloads.SECOND)
+    batch.add(signal, decode(signal, json.dumps(payload).encode(), True))
+    spool = Spool(folder)
+    spool.prepare()
+    spool.add(batch)
+    return batch, OtlpSource(folder)
+
+
+def telemetry_events(payload):
+    with tempfile.TemporaryDirectory() as folder:
+        _, source = received(payload, Path(folder) / "otlp")
+        return "".join(to_json(e) + "\n" for path in source.find() for e in source.read(path, "full").events())
+
+
 def write_gemini():
     shutil.rmtree(GEMINI, ignore_errors=True)
     make_gemini(GEMINI)
+    sent = gemini_request(*gemini_repeated(GEMINI), *gemini_failed(), *gemini_helpers())
+    # One record on each line.
+    text = json.dumps(sent).replace('{"timeUnixNano"', '\n{"timeUnixNano"')
+    (GEMINI / "telemetry.json").write_text(text + "\n", encoding="utf-8")
+    (GEMINI / "expected-telemetry.jsonl").write_text(telemetry_events(sent), encoding="utf-8")
     (GEMINI / "expected.jsonl").write_text(gemini_events(GEMINI), encoding="utf-8")
 
 
