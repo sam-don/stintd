@@ -63,6 +63,13 @@ class SecretMasking(unittest.TestCase):
                 self.assertNotIn(secret, masked)
                 self.assertEqual(masked, "found [REDACTED] here")
 
+    def test_the_receivers_token_after_percent_encoding(self):
+        # Each of these ends in a letter or digit, right before the token.
+        token = "stintd_otlp_" + "a1-_" * 11
+        for before in ("foo%20", "Authorization%3DBearer%20", "token%3D", "token%3A", "%22", "%2C"):
+            with self.subTest(before=before):
+                self.assertEqual(mask.mask(f"{before}{token} here"), f"{before}[REDACTED] here")
+
     def test_pem_private_keys_whole_and_truncated(self):
         pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----"
         self.assertEqual(mask.mask(f"key:\n{pem}\ndone"), "key:\n[REDACTED]\ndone")

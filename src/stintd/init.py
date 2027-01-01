@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,7 +21,7 @@ from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
 from stintd.settings import (
     COMPRESSIONS, CREDENTIALS, DEFAULT_RECEIVER_PORT, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
-    check_ca_file, check_header_name, check_signal, new_receiver_token, server,
+    check_ca_file, check_header_name, check_signal, new_receiver_token, only_writer, server,
 )
 from stintd.registry import source_ids
 from stintd.sources import folder_problem, open_sources, resolved_directories
@@ -91,6 +92,10 @@ class Draft(Settings):
     def _write(self, name, data):
         self.now[name] = copy.deepcopy(data)
 
+    def _alone(self):
+        """Nothing is written before `save`, which checks what others did meanwhile."""
+        return nullcontext()
+
     def changed(self):
         return [name for name in (CREDENTIALS, SETTINGS) if self.now[name] != self.before[name]]
 
@@ -99,10 +104,13 @@ class Draft(Settings):
         changed = self.changed()
         if not changed:
             return
+        with only_writer(self.directory):
+            self._save_files(changed)
+
+    def _save_files(self, changed):
         for name, data in self.before.items():
             if _load(self.directory / name) != data:
                 raise ValueError(f"{name} was changed by something else during the setup, so run it again")
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Only this user can open the folder that holds the backups.
         with tempfile.TemporaryDirectory(dir=self.directory, prefix=".init.") as folder:
             backups = {}
@@ -534,10 +542,11 @@ class Wizard:
         on = was_on
         if args.otlp_receiver is not None:
             on = args.otlp_receiver == "on"
-        elif self.asks:
+        if self.asks and (args.otlp_receiver is None or on and not was_on):
             say()
             say("Receiver\nPrograms on this computer can send their own OpenTelemetry data to stintd, at "
                 f"http://127.0.0.1:{port}. Only agents whose files stintd cannot read, and scripts, need this.")
+        if self.asks and args.otlp_receiver is None:
             on = self.confirm("Turn on the receiver?" if not was_on else "Keep the receiver on?", was_on)
         if on == was_on:
             return

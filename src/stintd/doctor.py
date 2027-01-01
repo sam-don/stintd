@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from stintd.events import DEFAULT_CONTENT
 from stintd.otlp_source import FOLDER, OtlpSource
+from stintd.receiver import NEEDS_TOKEN
 from stintd.sender import Refused, Unavailable, post, traces_key
 from stintd.registry import source_ids
 from stintd.settings import SIGNALS, Backend
@@ -161,8 +162,9 @@ def check_receiver(config, directory, now_ns):
             return result("fail", f"{address} takes data without the token",
                           "The service may not have seen the change yet. If this stays, another program uses this port.")
     except (Refused, Unavailable, ValueError) as error:
-        refused = config.otlp_receiver_token and getattr(error, "status", None) == 401
-        if not refused:
+        # Another program may want a login too, so the status alone is not enough.
+        refused = getattr(error, "status", None) == 401 and NEEDS_TOKEN in str(error)
+        if not (config.otlp_receiver_token and refused):
             return result("fail", f"{address}: {error}",
                           "Another program may use this port. Choose one with `stintd config set otlp-receiver-port PORT`.")
     source, newest = OtlpSource(directory / FOLDER), 0

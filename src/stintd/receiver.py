@@ -34,6 +34,8 @@ MAX_CONNECTIONS = 32
 # For the bodies of all connections together. They are decompressed and decoded one at a time.
 MAX_HELD = 4 * MAX_BODY
 PIECE = 64 * 1024
+# How a refusal without the token starts. `stintd doctor` looks for it.
+NEEDS_TOKEN = "stintd needs its token"
 # How long a sender may be silent.
 TIMEOUT_SECONDS = 10
 _SIZE = re.compile(rb"[0-9A-Fa-f]{1,8}")
@@ -121,10 +123,13 @@ class _Handler(BaseHTTPRequestHandler):
         wanted = self.server.receiver.token
         if wanted is None:
             return
-        scheme, _, given = self.headers.get("Authorization", "").strip().partition(" ")
-        right = hmac.compare_digest(receiver_hash(given.strip()), wanted)
-        if scheme.lower() != "bearer" or not right:
-            raise Refused(401, "stintd needs its token, in the header Authorization: Bearer TOKEN")
+        # With two of them, it is not clear which one counts.
+        headers = self.headers.get_all("Authorization", [])
+        scheme, _, given = (headers[0] if len(headers) == 1 else "").partition(" ")
+        given = given.strip(" \t")
+        right = hmac.compare_digest(receiver_hash(given), wanted)
+        if scheme.lower() != "bearer" or not given or not right:
+            raise Refused(401, f"{NEEDS_TOKEN}, in one header Authorization: Bearer TOKEN")
 
     def _body(self):
         """The body as sent. What it takes from the room is in `held`."""

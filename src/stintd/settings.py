@@ -1,6 +1,8 @@
 """Where to send data. Passwords are kept in a file of their own."""
 
 import base64
+import fcntl
+import functools
 import hashlib
 import ipaddress
 import json
@@ -9,6 +11,7 @@ import re
 import socket
 import ssl
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_urlsafe
@@ -25,6 +28,8 @@ SIGNALS = ("traces", "metrics")
 SETTINGS = "config.json"
 CREDENTIALS = "credentials.json"
 PRICES = "prices.json"
+# Not "lock", which the service holds in the state folder. Both can be the same folder.
+LOCK = ".settings.lock"
 SOURCE_KEYS = {"enabled", "directories"}
 # 4317 and 4318 are what an OpenTelemetry Collector on the same computer uses.
 DEFAULT_RECEIVER_PORT = 4319
@@ -331,6 +336,30 @@ def _save(path, data):
         raise
 
 
+@contextmanager
+def only_writer(directory):
+    """Wait until no other program changes the settings, and keep others waiting until this is done.
+
+    Every change writes a whole file, so without this one of two changes at once would be lost.
+    """
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(os.open(directory / LOCK, os.O_RDWR | os.O_CREAT, 0o600), "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _changes_a_file(method):
+    """For a method of Settings that reads a file, changes it, and writes it back."""
+
+    @functools.wraps(method)
+    def locked(self, *args, **options):
+        with self._alone():
+            return method(self, *args, **options)
+
+    return locked
+
+
 def check_host_name(name):
     if not isinstance(name, str) or not name or name != name.strip():
         raise ValueError("host-name must be 1 to 255 printable characters, with no space at either end")
@@ -560,6 +589,20 @@ def _clean_entry(entry):
 class Settings:
     def __init__(self, directory=None):
         self.directory = directory or settings_dir()
+        self._is_alone = False
+
+    @contextmanager
+    def _alone(self):
+        """Hold the lock. One method that changes the settings may call another."""
+        if self._is_alone:
+            yield
+            return
+        with only_writer(self.directory):
+            self._is_alone = True
+            try:
+                yield
+            finally:
+                self._is_alone = False
 
     def _read(self, name):
         return _load(self.directory / name)
@@ -584,6 +627,7 @@ class Settings:
             raise ValueError(f"{signal}_url must be text")
         return check_url(url)
 
+    @_changes_a_file
     def set_url(self, signal, url):
         data = self._read(SETTINGS)
         data.pop(f"{signal}_url", None)
@@ -598,6 +642,7 @@ class Settings:
         mode = self._read(SETTINGS).get("content")
         return DEFAULT_CONTENT if mode is None else check_content(mode)
 
+    @_changes_a_file
     def set_content(self, mode):
         data = self._read(SETTINGS)
         data.pop("content", None)
@@ -609,6 +654,7 @@ class Settings:
         mode = self._read(SETTINGS).get("project_path")
         return DEFAULT_PROJECT if mode is None else check_project_path(mode)
 
+    @_changes_a_file
     def set_project_path(self, mode):
         data = self._read(SETTINGS)
         data.pop("project_path", None)
@@ -625,6 +671,7 @@ class Settings:
             DEFAULT_RECEIVER_PORT if port is None else check_receiver_port(port),
         )
 
+    @_changes_a_file
     def _set_receiver(self, key, value):
         data = self._read(SETTINGS)
         data.pop(key, None)
@@ -632,6 +679,9 @@ class Settings:
             data[key] = value
         # Checks it together with the addresses to send to.
         parse_config(data, {}, {})
+        if data.get("otlp_receiver"):
+            # The service would refuse the settings.
+            self.receiver_token()
         self._write(SETTINGS, data)
 
     def set_receiver(self, on):
@@ -645,6 +695,7 @@ class Settings:
         """The hash of the token that the OTLP receiver asks for, or None."""
         return _receiver_token(self._read(CREDENTIALS))
 
+    @_changes_a_file
     def set_receiver_token(self, token):
         """Let only programs with this token send. None lets every program on this computer send."""
         data = self._read(CREDENTIALS)
@@ -658,6 +709,7 @@ class Settings:
     def inputs(self):
         return check_inputs(self._read(SETTINGS).get("inputs"))
 
+    @_changes_a_file
     def set_input(self, agent, name):
         """Choose where an agent is counted from. None goes back to its default."""
         data = self._read(SETTINGS)
@@ -673,6 +725,7 @@ class Settings:
         name = self._read(SETTINGS).get("host_name")
         return default_host() if name is None else check_host_name(name)
 
+    @_changes_a_file
     def set_host_name(self, name):
         data = self._read(SETTINGS)
         data.pop("host_name", None)
@@ -683,6 +736,7 @@ class Settings:
     def attributes(self):
         return check_attributes(self._read(SETTINGS).get("resource_attributes"))
 
+    @_changes_a_file
     def set_attribute(self, key, value):
         data = self._read(SETTINGS)
         attributes = dict(data.get("resource_attributes") or {})
@@ -710,6 +764,7 @@ class Settings:
             data.pop("sources", None)
         self._write(SETTINGS, data)
 
+    @_changes_a_file
     def _edit_source(self, source_id, change):
         data = self._read(SETTINGS)
         sources = dict(data.get("sources") or {})
@@ -759,6 +814,7 @@ class Settings:
 
         self._edit_source(source_id, change)
 
+    @_changes_a_file
     def add_source_directory(self, source_id, directory):
         if source_id not in source_ids():
             raise ValueError(f"unknown source {source_id}")
@@ -772,6 +828,7 @@ class Settings:
             directories.append(directory)
         self.set_source_directories(source_id, directories)
 
+    @_changes_a_file
     def remove_source_directory(self, source_id, directory):
         directory = check_directory(directory) if source_id in source_ids() else directory
         current = self.source_entry(source_id)
@@ -804,6 +861,7 @@ class Settings:
         directories.remove(match)
         self.set_source_directories(source_id, directories)
 
+    @_changes_a_file
     def reset_source(self, source_id):
         data = self._read(SETTINGS)
         sources = dict(data.get("sources") or {})
@@ -815,6 +873,7 @@ class Settings:
         value = self._read(SETTINGS).get(f"{signal}_encoding")
         return "json" if value is None else check_encoding(value)
 
+    @_changes_a_file
     def set_encoding(self, signal, value):
         data = self._read(SETTINGS)
         data.pop(f"{signal}_encoding", None)
@@ -826,6 +885,7 @@ class Settings:
         value = self._read(SETTINGS).get(f"{signal}_compression")
         return "none" if value is None else check_compression(value)
 
+    @_changes_a_file
     def set_compression(self, signal, value):
         data = self._read(SETTINGS)
         data.pop(f"{signal}_compression", None)
@@ -841,6 +901,7 @@ class Settings:
             raise ValueError(f"{signal}_ca_file must be a path")
         return value
 
+    @_changes_a_file
     def set_ca_file(self, signal, path):
         data = self._read(SETTINGS)
         data.pop(f"{signal}_ca_file", None)
@@ -871,6 +932,7 @@ class Settings:
                 listed.append((name, None, name in secret, True))
         return listed
 
+    @_changes_a_file
     def set_header(self, signal, name, value, public=False):
         """Save a header for the configured server. Return a warning, or None."""
         name = check_header_name(name)
@@ -920,6 +982,7 @@ class Settings:
             self._write(SETTINGS, config)
         return warning
 
+    @_changes_a_file
     def unset_header(self, signal, name):
         name = check_header_name(name)
         config = self._read(SETTINGS)
@@ -942,6 +1005,7 @@ class Settings:
         self._write(SETTINGS, config)
         self._write(CREDENTIALS, credentials)
 
+    @_changes_a_file
     def set_authorization(self, signal, authorization):
         """Save a password for the server now configured, or forget it with None."""
         data = self._read(CREDENTIALS)

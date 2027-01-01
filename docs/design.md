@@ -267,5 +267,6 @@ paths when two projects share a name. JSON and CSV keep the full path.
   can read. They are never logged or accepted as a command argument, and are sent only
   to the server they were saved for. A public header is kept in `config.json`, also
   tied to that server. Redirects are not followed.
+- A change to the settings files holds a lock, `.settings.lock`, so two commands at once lose nothing.
 - Each signal can use a custom CA file. Certificates and host names are always
   verified.

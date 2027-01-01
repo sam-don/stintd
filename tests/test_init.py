@@ -95,7 +95,8 @@ class InitCase(unittest.TestCase):
     def files(self):
         if not self.directory.exists():
             return {}
-        return {p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns) for p in self.directory.iterdir()}
+        return {p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns) for p in self.directory.iterdir()
+                if p.name != settings.LOCK}
 
     def ca(self):
         with mock.patch.dict(os.environ, PATH=REAL_PATH):
@@ -306,6 +307,48 @@ class NonInteractive(InitCase):
         self.write(content="full")
         with self.unchanged(), self.assertRaises(ValueError):
             draft.save()
+
+    def test_two_changes_at_once_are_both_kept(self):
+        """One writer stops right before it writes. The other must not get in between."""
+        here = {"server": "https://traces.example.invalid:443", "authorization": "Bearer made-up"}
+
+        def with_draft():
+            draft = init.Draft()
+            draft.set_receiver_token(TOKEN)
+            draft.save()
+
+        def token():
+            Settings().set_receiver_token(TOKEN)
+
+        def login():
+            Settings().set_authorization("traces", "Bearer made-up")
+
+        for first, second in ((login, token), (token, login), (with_draft, login)):
+            with self.subTest(first=first.__name__):
+                self.write(traces_url=TRACES)
+                self.write("credentials.json")
+                real, writing, done = settings._save, threading.Event(), threading.Event()
+
+                def save(path, data):
+                    if threading.current_thread() is one and not writing.is_set():
+                        writing.set()
+                        # Without a lock the other one is done long before.
+                        done.wait(0.5)
+                    real(path, data)
+
+                def other():
+                    second()
+                    done.set()
+
+                one, two = threading.Thread(target=first), threading.Thread(target=other)
+                with mock.patch.object(settings, "_save", save), mock.patch.object(init, "_save", save):
+                    one.start()
+                    self.assertTrue(writing.wait(5))
+                    two.start()
+                    one.join(5)
+                    two.join(5)
+                self.assertEqual(self.saved("credentials.json"), {
+                    "traces": here, "otlp_receiver": {"token_sha256": settings.receiver_hash(TOKEN)}})
 
     def test_failed_checks_keep_the_settings(self):
         self.examine.return_value = BAD
@@ -670,6 +713,8 @@ class Interactive(InitCase):
     def test_the_receiver_without_a_token(self):
         self.assertEqual(self.answer("", "", "", "", "n", "y", "n", flags=("--otlp-receiver", "on")), 0, self.err)
         self.assertNotIn("Turn on the receiver", self.out)
+        self.assertEqual(self.out.count("\nReceiver\n"), 1)
+        self.assertLess(self.out.index("\nReceiver\n"), self.out.index("Create a token?"))
         self.assertRegex(self.out, r"\(without a token\)")
         self.assertEqual((self.saved(), self.saved("credentials.json")), ({"otlp_receiver": True}, None))
 

@@ -14,6 +14,7 @@ import time
 import tracemalloc
 import unittest
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -31,6 +32,20 @@ from stintd.wire import fields, message, whole
 PROTOBUF, JSON = "application/x-protobuf", "application/json"
 TRACES = traces(chat(2, 1), agent(1))
 TOKEN = "made-up-token-of-a-test"
+
+
+class Locked(BaseHTTPRequestHandler):
+    """Another program that wants a login."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(401)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"log in first")
+
+    def log_message(self, *args):
+        pass
 
 
 def free_port():
@@ -346,6 +361,53 @@ class Http(HomeCase):
         # Not in what was saved, and not in what was logged.
         self.assertEqual(self.post(TRACES, Authorization=f"Bearer {TOKEN}")[0], 200)
         self.assertNotIn(TOKEN, "".join(path.read_text() for path in self.source.find()) + "".join(self.logged))
+
+    def test_a_missing_token_is_refused_before_the_body_is_read(self):
+        self.settings.set_receiver_token(TOKEN)
+        self.receiver.configure(self.settings.load())
+        for given in ("", "Authorization: Bearer made-up-wrong-token\r\n"):
+            # Larger than allowed, announced and not sent, and in chunks that do not come.
+            for body in (f"Content-Length: {receiver.MAX_BODY + 1}", "Content-Length: 1000", "Transfer-Encoding: chunked"):
+                with self.subTest(given=given, body=body):
+                    raw = self.stall(f"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: {JSON}\r\n"
+                                     f"{given}{body}\r\n\r\n".encode())
+                    # Well before the receiver gives up on a silent sender.
+                    raw.settimeout(receiver.TIMEOUT_SECONDS / 4)
+                    answer = http.client.HTTPResponse(raw)
+                    answer.begin()
+                    self.assertEqual((answer.status, answer.headers["Connection"]), (401, "close"))
+                    answer.read()
+                    self.assertEqual(raw.recv(1), b"")
+                    self.assertEqual(self.receiver.room.held, 0)
+        self.assertEqual(self.source.find(), [])
+
+    def test_only_one_plain_authorization_header(self):
+        def send(*values):
+            headers = b"".join(b"Authorization: " + value + b"\r\n" for value in values)
+            raw = self.stall(b"POST /v1/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                             b"Content-Length: 2\r\n" + headers + b"\r\n{}")
+            answer = http.client.HTTPResponse(raw)
+            answer.begin()
+            answer.read()
+            return answer.status
+
+        self.settings.set_receiver_token(TOKEN)
+        self.receiver.configure(self.settings.load())
+        right = f"Bearer {TOKEN}".encode()
+        for values, status in (
+            ((right,), 200), ((right + b" \t",), 200), ((b"Bearer  " + TOKEN.encode(),), 200),
+            ((right, right), 401), ((right, b"Bearer other"), 401), ((b"Bearer other", right), 401),
+            ((right + b"\xa0",), 401), ((b"Bearer \xa0" + TOKEN.encode(),), 401), ((right + b"\x1f",), 401),
+        ):
+            with self.subTest(values=values):
+                self.assertEqual(send(*values), status)
+        # Even if the saved hash is that of nothing.
+        (self.settings.directory / "credentials.json").write_text(
+            json.dumps({"otlp_receiver": {"token_sha256": settings.receiver_hash("")}}))
+        self.receiver.configure(self.settings.load())
+        for value in (b"Bearer", b"Bearer ", b"Bearer \t"):
+            with self.subTest(value=value):
+                self.assertEqual(send(value), 401)
 
     def test_a_refusal_says_what_is_missing(self):
         self.settings.set_receiver_token(TOKEN)
@@ -973,6 +1035,21 @@ class Configuring(HomeCase):
         self.settings.set_receiver_token(None)
         self.assertEqual(self.settings.backend("traces").authorization, "Bearer made-up")
 
+    def test_a_damaged_token_stops_turning_it_on(self):
+        self.settings.directory.mkdir(parents=True)
+        (self.settings.directory / "credentials.json").write_text('{"otlp_receiver": {}}')
+        code, out, error = self.cli("config", "set", "otlp-receiver", "on")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("token set", error)
+        self.assertFalse((self.settings.directory / "config.json").exists())
+        # What the message says repairs it.
+        self.assertEqual(self.cli("config", "otlp-receiver", "token", "set")[0], 0)
+        self.assertEqual(self.cli("config", "set", "otlp-receiver", "on")[0], 0)
+        # It can always be turned off.
+        (self.settings.directory / "credentials.json").write_text('{"otlp_receiver": {}}')
+        self.assertEqual(self.cli("config", "set", "otlp-receiver", "off")[0], 0)
+        self.assertEqual(self.settings.receiver()[0], False)
+
     def test_a_damaged_token_is_not_no_token(self):
         for saved in (None, {}, TOKEN, {"token_sha256": None}, {"token_sha256": TOKEN}, {"token_sha256": "A" * 64}):
             with self.subTest(saved), self.assertRaisesRegex(ValueError, "not valid") as caught:
@@ -1049,6 +1126,15 @@ class Configuring(HomeCase):
             self.assertNotIn(TOKEN, str(check()))
             self.settings.set_receiver_token(None)
             self.assertEqual((check().status, "401" in check().message), ("fail", True))
+            # Another program may want a login too.
+            running.stop()
+            self.settings.set_receiver_token(TOKEN)
+            other = HTTPServer(("127.0.0.1", self.port), Locked)
+            self.addCleanup(other.server_close)
+            self.addCleanup(other.shutdown)
+            threading.Thread(target=other.serve_forever, daemon=True).start()
+            self.assertEqual((check().status, "Another program" in (check().hint or "")), ("fail", True))
+            self.settings.set_receiver_token(None)
         self.assertIn("without a token while the service runs", check().message)
 
 

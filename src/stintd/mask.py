@@ -52,8 +52,8 @@ _TOKENS = (
     re.compile(r"(?<![A-Za-z0-9])hvs\.[A-Za-z0-9_-]{20,}"),
     re.compile(r"(?<![A-Za-z0-9])do[por]_v1_[a-f0-9]{64}\b"),
     re.compile(r"(?<![A-Za-z0-9])age-secret-key-1[a-z0-9]{20,}", re.IGNORECASE),
-    # The token of stintd's own receiver, see settings.new_receiver_token()
-    re.compile(r"(?<![A-Za-z0-9])stintd_otlp_[A-Za-z0-9_-]{40,}"),
+    # The token of stintd's own receiver, see settings.new_receiver_token(). It may follow a %20.
+    re.compile(r"stintd_otlp_[A-Za-z0-9_-]{40,}"),
     # JWTs
     re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
 )
