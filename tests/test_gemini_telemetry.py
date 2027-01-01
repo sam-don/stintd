@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import gemini_telemetry, init, settings
+from stintd import gemini_telemetry, init, settings, systemd
 from stintd.gemini_telemetry import BACKUP, FILE, GeminiSettings
 from stintd.settings import Settings
 from test_init import InitCase
@@ -273,9 +273,17 @@ class Asking(InitCase):
     def test_no(self):
         # Then the receiver has its own question, as before.
         self.assertEqual(self.answer("", "", "", "", "n", "", "n"), 0, self.err)
-        self.assertIn("Turn on the receiver?", self.out)
+        self.assertLess(self.out.index("\nReceiver\n"), self.out.index("Turn on the receiver?"))
+        self.assertNotIn("still sends", self.out)
         self.assertUntouched()
         self.assertEqual(self.files(), {})
+
+    def test_a_receiver_that_a_flag_leaves_as_it_is_needs_no_words(self):
+        for now in ("off", "on"):
+            with self.subTest(now):
+                Settings().set_receiver(now == "on")
+                self.assertEqual(self.answer("", "", "", "", *["n"] * (now == "on"), "n", flags=("--otlp-receiver", now)), 0, self.err)
+                self.assertNotIn("\nReceiver\n", self.out)
 
     def test_a_later_no_undoes_it(self):
         self.turn_on()
@@ -298,6 +306,7 @@ class Asking(InitCase):
         self.assertUntouched()
         self.turn_on()
         self.assertEqual((Settings().load().otlp_receiver, self.block()["logPrompts"], self.token_shown()), (True, False, []))
+        self.assertIn("Until stintd runs", self.out)
         self.assertEqual(self.quiet("--mode", "local"), 0, self.err)
         self.assertTrue(self.block()["enabled"])
         self.assertEqual(self.quiet("--mode", "local", "--gemini-telemetry", "off"), 0, self.err)
@@ -453,6 +462,20 @@ class Asking(InitCase):
     def test_with_the_service_there_is_no_warning(self):
         self.turn_on("--install-service")
         self.install.assert_called_once()
+        self.assertNotIn("Until stintd runs", self.out)
+        # It could not be started.
+        self.install.side_effect = RuntimeError("made-up failure")
+        self.turn_on("--install-service")
+        self.assertIn("The service was not started: made-up failure", self.out)
+        self.assertIn("Until stintd runs", self.out)
+        # It was installed before, and does not run.
+        systemd.unit_path().parent.mkdir(parents=True, exist_ok=True)
+        systemd.unit_path().write_text("")
+        self.turn_on()
+        self.assertIn("already installed, but it is not running", self.out)
+        self.assertIn("Until stintd runs", self.out)
+        with mock.patch.object(init.doctor, "is_running", return_value=True):
+            self.turn_on()
         self.assertNotIn("Until stintd runs", self.out)
 
 

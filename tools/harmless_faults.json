@@ -1,3 +1,4 @@
 {
-  "7f8acc17f9": {"file": "src/stintd/codex.py", "reason": "Only changes how far back in a very large file the last turn is looked for."}
+  "7f8acc17f9": {"file": "src/stintd/codex.py", "reason": "Only changes how far back in a very large file the last turn is looked for."},
+  "ed489772c4": {"file": "src/stintd/init.py", "reason": "With --otlp-receiver off, a yes and a no to Gemini CLI's telemetry both undo it."}
 }
