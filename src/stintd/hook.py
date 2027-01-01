@@ -14,9 +14,10 @@ import json
 import os
 import re
 import select
+import stat
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,7 +114,8 @@ class Record:
             return self.state
         if self.pid is None:
             return None
-        return "unknown" if self.state in ("working", "blocked") else self.state
+        # The others stay true until the process ends, unless the hook said for how long.
+        return "unknown" if self.ttl or self.state in ("working", "blocked") else self.state
 
     def needed(self, proc, boot, now_ns):
         """Whether the file must be kept."""
@@ -130,11 +132,49 @@ class Push:
     at_ms: int
 
 
-def _load(path):
-    """The record in a file, or None if it is damaged or was just removed."""
+def _check(descriptor, is_kind):
+    """Refuse what someone else put there, and close it to others if it was open to them."""
+    about = os.fstat(descriptor)
+    if not is_kind(about.st_mode):
+        raise OSError("something else is in the place of the hook files")
+    if about.st_uid != os.getuid():
+        raise OSError("the hook files belong to another user")
+    return about.st_mode & 0o077
+
+
+@contextmanager
+def _opened(folder):
+    """The folder itself. All files are reached through it, so it cannot be swapped for another one meanwhile."""
+    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_RECORD + 1)
+        yield descriptor, _check(descriptor, stat.S_ISDIR)
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def _prepared(folder):
+    """The folder, made if needed, and open to this user only."""
+    folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.mkdir(exist_ok=True, mode=0o700)
+    with _opened(folder) as (descriptor, shared):
+        # It may be from before, with other permissions.
+        if shared:
+            os.fchmod(descriptor, 0o700)
+        yield descriptor
+
+
+def _load(name, folder):
+    """The record in a file, or None if it is damaged, not a file of this user, or was just removed."""
+    try:
+        # Without O_NONBLOCK, a named pipe would wait for a writer.
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+        try:
+            _check(descriptor, stat.S_ISREG)
+            with open(descriptor, "rb", closefd=False) as handle:
+                raw = handle.read(MAX_RECORD + 1)
+        finally:
+            os.close(descriptor)
         about = json.loads(raw) if len(raw) <= MAX_RECORD else None
         if not isinstance(about, dict) or about.pop("version", None) != VERSION:
             return None
@@ -143,16 +183,17 @@ def _load(path):
         return None
 
 
-def _paths(folder):
-    try:
-        return sorted(path for path in folder.iterdir() if path.suffix == SUFFIX)
-    except FileNotFoundError:
-        return []
+def _names(folder):
+    return sorted(name for name in os.listdir(folder) if name.endswith(SUFFIX))
 
 
 def read(folder=None, proc=PROC, now_ns=None):
     """A Push for each session that is open, as far as its hooks say, the newest last."""
-    records = [record for path in _paths(folder or live_dir()) if (record := _load(path))]
+    try:
+        with _opened(folder or live_dir()) as (opened, _):
+            records = [record for name in _names(opened) if (record := _load(name, opened))]
+    except FileNotFoundError:
+        return []
     if not records:
         return []
     # After loading them, so that none was said later than now.
@@ -175,20 +216,18 @@ def read(folder=None, proc=PROC, now_ns=None):
 
 def prepare(folder=None):
     """Make the folder, so that it can be watched before anything arrives."""
-    folder = folder or live_dir()
-    folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder.mkdir(exist_ok=True, mode=0o700)
-    # It may be from before, with other permissions.
-    if folder.stat().st_mode & 0o077:
-        folder.chmod(0o700)
-    return folder
+    with _prepared(folder or live_dir()):
+        pass
 
 
 @contextmanager
 def _locked(folder):
     # The agent waits for this, so it does not wait for long.
     deadline = time.monotonic() + LOCK_SECONDS
-    with open(os.open(folder / ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+") as lock:
+    lock = os.open(".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        if _check(lock, stat.S_ISREG):
+            os.fchmod(lock, 0o600)
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -198,6 +237,19 @@ def _locked(folder):
                     raise OSError("another hook holds the lock") from None
                 time.sleep(0.01)
         yield
+    finally:
+        os.close(lock)
+
+
+def _write(name, folder, about):
+    """Only the holder of the lock writes, so one name is enough. A reader sees the old file or the new one."""
+    # One that was left behind can be a link, or open to others.
+    with suppress(FileNotFoundError):
+        os.unlink(".new", dir_fd=folder)
+    new = os.open(".new", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    with open(new, "w") as handle:
+        json.dump(about, handle)
+    os.replace(".new", name, src_dir_fd=folder, dst_dir_fd=folder)
 
 
 def push(agent, session, state, reason=None, pid=None, cwd=None, ttl=None, folder=None, proc=PROC, up_ns=None, now_ms=None):
@@ -213,38 +265,37 @@ def push(agent, session, state, reason=None, pid=None, cwd=None, ttl=None, folde
         pid = cwd = ttl = None
     started = process_start(pid, proc) if type(pid) is int and pid > 0 else None
     record = Record(agent, session, state, reason, now_ms, up_ns, boot, now_ms, pid, started, clean_project(cwd), ttl)
-    folder = prepare(folder)
-    path = folder / f"{hashlib.sha256(f'{agent} {session}'.encode()).hexdigest()}{SUFFIX}"
-    with _locked(folder):
-        old = _load(path)
+    name = f"{hashlib.sha256(f'{agent} {session}'.encode()).hexdigest()}{SUFFIX}"
+    with _prepared(folder or live_dir()) as opened, _locked(opened):
+        old = _load(name, opened)
         if old and old.boot == boot:
             if old.up_ns > up_ns:
                 return
-            if old.state is not None and old.seen(proc, boot, up_ns):
+            # Nothing is kept for a session that ended, and nothing of one that did.
+            if state is not None and (seen := old.seen(proc, boot, up_ns)):
                 about = dict(vars(record))
                 if record.pid is None:
                     about.update(pid=old.pid, started=old.started)
                 about["cwd"] = record.cwd or old.cwd
-                if (old.seen(proc, boot, up_ns), old.reason) == (state, reason):
+                # An old state that became unknown with time did not begin as unknown.
+                if seen == old.state and (old.state, old.reason) == (state, reason):
                     about["since_ms"] = old.since_ms
                 record = Record(**about)
         others = 0
-        for other in _paths(folder):
-            if other == path:
+        for other in _names(opened):
+            if other == name:
                 continue
-            kept = _load(other)
+            kept = _load(other, opened)
             # Another hook may have said something after this one started.
             if kept and kept.needed(proc, boot, max(up_ns, kept.up_ns)):
                 others += 1
             else:
-                other.unlink(missing_ok=True)
+                # It may be gone, or a folder, which stintd did not make.
+                with suppress(FileNotFoundError, IsADirectoryError):
+                    os.unlink(other, dir_fd=opened)
         if others >= MAX_SESSIONS:
             raise OSError(f"there are already {MAX_SESSIONS} sessions")
-        # Only the holder of the lock writes, so one name is enough. A reader sees the old file or the new one.
-        new = folder / ".new"
-        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600), "w") as handle:
-            json.dump({"version": VERSION, **vars(record)}, handle)
-        new.replace(path)
+        _write(name, opened, {"version": VERSION, **vars(record)})
 
 
 def _input(stream):
@@ -253,9 +304,13 @@ def _input(stream):
         raise ValueError("there is no input")
     data, deadline = bytearray(), time.monotonic() + INPUT_SECONDS
     descriptor = stream.fileno()
+    # Not select(), which refuses a descriptor from 1024.
+    waiting = select.poll()
+    waiting.register(descriptor, select.POLLIN)
     while True:
-        ready, _, _ = select.select([descriptor], [], [], max(0, deadline - time.monotonic()))
-        if not ready:
+        remaining = deadline - time.monotonic()
+        # Also when there is more to read, or input that comes slowly would never be late.
+        if remaining <= 0 or not waiting.poll(remaining * 1000):
             raise ValueError("the input did not end in time")
         piece = os.read(descriptor, 1 << 20)
         if not piece:

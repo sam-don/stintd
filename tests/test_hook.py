@@ -6,6 +6,8 @@ import io
 import json
 import os
 import re
+import resource
+import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +26,21 @@ from stintd.session import REASONS, Session
 ROOT = Path(__file__).resolve().parent.parent
 HOUR = 3600
 BOOT = "made-up-boot"
+
+
+@contextlib.contextmanager
+def within(seconds):
+    """Fail instead of waiting for ever."""
+    def late(*_):
+        raise AssertionError(f"took more than {seconds} seconds")
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 class Case(unittest.TestCase):
@@ -128,6 +145,23 @@ class Saying(Case):
         self.push(6, pid=10)
         self.assertEqual(self.seen(6), [("s1", "working", None)])
 
+    def test_the_end_keeps_nothing_about_the_session(self):
+        self.push(pid=10, cwd="/work/demo", ttl=60)
+        self.push(1, None)
+        [path] = self.folder.glob("*.json")
+        saved = json.loads(path.read_text())
+        self.assertEqual([saved[name] for name in ("state", "pid", "started", "cwd", "ttl")], [None] * 5)
+
+    def test_unknown_after_it_was_forgotten_begins_now(self):
+        for state, reason in (("working", None), ("blocked", "question")):
+            self.push(0, state, reason=reason, session=state, pid=10)
+            self.push(13 * HOUR, "unknown", session=state, pid=10)
+            [since] = [p.session.since_ms for p in self.read(13 * HOUR) if p.session.session_id == state]
+            self.assertEqual(since, (5000 + 13 * HOUR) * 1000)
+        self.push(13 * HOUR + 5, "unknown", session="working", pid=10)
+        [since] = [p.session.since_ms for p in self.read(13 * HOUR + 5) if p.session.session_id == "working"]
+        self.assertEqual(since, (5000 + 13 * HOUR) * 1000)
+
     def test_what_is_refused(self):
         for wrong in (
             {"agent": "Codex"}, {"agent": ""}, {"agent": "../x"}, {"agent": "a" * 65}, {"session": ""}, {"session": "a b"},
@@ -210,6 +244,14 @@ class Lasting(Case):
         self.assertEqual(self.seen(10), [("s2", "working", None)])
         self.assertEqual(self.seen(3 * HOUR), [("s2", "unknown", None)])
 
+    def test_a_time_of_its_own_is_for_every_state(self):
+        for state in ("working", "blocked", "idle", "done", "error"):
+            with self.subTest(state=state):
+                self.push(0, state, pid=10, ttl=300)
+                self.assertEqual(self.seen(299), [("s1", state, None)])
+                self.assertEqual(self.seen(300), [("s1", "unknown", None)])
+                self.assertIsNone(self.read(300)[0].session.since_ms)
+
     def test_a_process_goes_on_with_another_session(self):
         self.push(0, "idle", pid=10)
         self.push(1, "working", session="s2", pid=10)
@@ -237,6 +279,95 @@ class Files(Case):
         found = [path for path in self.temp.rglob("*") if path.is_file() and self.proc not in path.parents]
         self.assertEqual({path.parent for path in found}, {self.folder})
         self.assertEqual({path.stat().st_mode & 0o777 for path in found}, {0o600})
+
+    def test_a_folder_that_is_a_link_is_not_used(self):
+        other = self.temp / "other"
+        other.mkdir(mode=0o755)
+        other.chmod(0o755)
+        (other / "mine.json").write_text("{}")
+        self.folder.parent.mkdir(parents=True)
+        self.folder.symlink_to(other)
+        for use in (self.push, self.read, lambda: hook.prepare(self.folder)):
+            with self.assertRaises(OSError):
+                use()
+        self.assertEqual([path.name for path in other.iterdir()], ["mine.json"])
+        self.assertEqual(other.stat().st_mode & 0o777, 0o755)
+
+    def test_a_link_above_the_folder_is_fine(self):
+        (self.temp / "moved").mkdir()
+        (self.temp / "state").symlink_to(self.temp / "moved")
+        self.push()
+        self.assertEqual(self.seen(), [("s1", "working", None)])
+
+    def test_a_folder_or_file_of_another_user_is_not_used(self):
+        self.push()
+        with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+            for use in (self.push, self.read, lambda: hook.prepare(self.folder)):
+                with self.assertRaisesRegex(OSError, "another user"):
+                    use()
+        mine, real = os.getuid(), os.fstat
+        # Left by someone while the folder was open to others.
+        def owner(descriptor):
+            found = real(descriptor)
+            return found if os.path.isdir(f"/proc/self/fd/{descriptor}") else os.stat_result([*found[:4], mine + 1, *found[5:]])
+
+        with mock.patch.object(os, "fstat", owner):
+            self.assertEqual(self.seen(), [])
+            with self.assertRaisesRegex(OSError, "another user"):
+                self.push(1)
+
+    def test_links_in_the_folder_are_not_followed(self):
+        self.push()
+        victim = self.temp / "victim"
+        victim.write_text("keep this")
+        (self.folder / ".new").symlink_to(victim)
+        self.push(1, "idle")
+        self.assertEqual(victim.read_text(), "keep this")
+        self.assertEqual(self.seen(1), [("s1", "idle", None)])
+        self.assertEqual([path.is_symlink() for path in self.folder.glob("*.json")], [False])
+        # One that would be read, if links were.
+        [path] = self.folder.glob("*.json")
+        copy = self.temp / "copy"
+        copy.write_text(path.read_text().replace('"s1"', '"s2"'))
+        (self.folder / "link.json").symlink_to(copy)
+        self.assertEqual(self.seen(1), [("s1", "idle", None)])
+        self.push(2)
+        self.assertEqual(len(self.names()), 1)
+        self.assertTrue(copy.exists())
+        (self.folder / ".lock").unlink()
+        (self.folder / ".lock").symlink_to(self.temp / "made")
+        with self.assertRaises(OSError):
+            self.push(3)
+        self.assertFalse((self.temp / "made").exists())
+
+    def test_files_that_others_could_read_before(self):
+        self.folder.mkdir(parents=True)
+        for name in (".lock", ".new"):
+            (self.folder / name).write_text("")
+            (self.folder / name).chmod(0o644)
+        self.push()
+        self.assertEqual({path.stat().st_mode & 0o777 for path in self.folder.iterdir()}, {0o600})
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+
+    def test_a_pipe_does_not_stop_it(self):
+        self.push()
+        os.mkfifo(self.folder / "pipe.json")
+        with within(5):
+            self.assertEqual(self.seen(), [("s1", "working", None)])
+            self.push(1, "idle")
+            self.assertEqual(self.seen(1), [("s1", "idle", None)])
+            (self.folder / ".lock").unlink()
+            os.mkfifo(self.folder / ".lock")
+            with self.assertRaises(OSError):
+                self.push(2)
+
+    def test_a_folder_among_the_files_does_not_stop_it(self):
+        self.push()
+        (self.folder / "a folder.json").mkdir()
+        self.push(1, "idle")
+        self.push(1, session="s2")
+        self.assertEqual(sorted(self.seen(1)), [("s1", "idle", None), ("s2", "working", None)])
+        self.assertTrue((self.folder / "a folder.json").is_dir())
 
     def test_old_ones_are_removed(self):
         self.push(pid=10)
@@ -327,8 +458,11 @@ class Together(unittest.TestCase):
     """With the sessions that stintd reads from the files of an agent."""
 
     def setUp(self):
-        for path in hook._paths(hook.live_dir()):
-            path.unlink()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": temp.name})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.pid = os.getpid()
 
     def show(self, *sessions):
@@ -578,6 +712,38 @@ class Command(Shell):
             with self.assertRaisesRegex(ValueError, "too large"):
                 hook._input(stream)
 
+    def test_input_that_comes_slowly(self):
+        reader, writer = os.pipe()
+        stop = threading.Event()
+
+        def trickle():
+            with open(writer, "wb", buffering=0) as stream:
+                while not stop.wait(0.001):
+                    stream.write(b" ")
+
+        thread = threading.Thread(target=trickle)
+        with open(reader, "rb") as stream, mock.patch.object(hook, "INPUT_SECONDS", 0.1):
+            thread.start()
+            try:
+                with within(3), self.assertRaisesRegex(ValueError, "in time"):
+                    hook._input(stream)
+            finally:
+                stop.set()
+                thread.join()
+
+    def test_input_with_a_high_number(self):
+        """select() refuses descriptors from 1024."""
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 1100:
+            self.skipTest("too few descriptors are allowed")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1100), hard))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        with tempfile.TemporaryFile() as low:
+            low.write(b"{}")
+            low.seek(0)
+            with open(fcntl.fcntl(low, fcntl.F_DUPFD_CLOEXEC, 1050), "rb") as stream:
+                self.assertEqual(hook._input(stream), {})
+
     def test_it_starts_without_the_rest_of_stintd(self):
         done = self.shell(f'"{sys.executable}" -X importtime -m stintd hook --agent codex --session s1 --state idle')
         for name in (b"stintd.cli", b"stintd.live", b"sqlite3", b"urllib.request"):
@@ -625,6 +791,12 @@ class Snippets(Shell):
                             self.assertEqual((session.session_id, session.pid, session.cwd), (f"{agent}-1", os.getpid(), "/work/demo"))
                             self.assertEqual(session.reason is not None, wanted == "blocked")
         self.assertNotIn(b"SECRET", self.saved())
+
+    def test_claude_starts_a_session_in_each_way(self):
+        """`compact` is not one: it also happens in the middle of a turn."""
+        [text] = re.findall(r"^```json claude\n(.*?)^```$", self.text, re.M | re.S)
+        [start] = json.loads(text)["hooks"]["SessionStart"]
+        self.assertEqual(start["matcher"].split("|"), ["startup", "resume", "clear", "fork"])
 
     def test_the_wrapper(self):
         script = re.search(r"^```sh\n(.*?)^```$", self.text, re.M | re.S)[1]

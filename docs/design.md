@@ -190,7 +190,8 @@ Any other agent or script can [say what it does](hooks.md) with `stintd hook`
   `working` while a newer hook says `blocked`. Then `state_source` is `hook`. In T3 Code, such a session
   is `working` again as soon as T3 Code has the answer.
 - A session is gone with its process. Without news, `working` becomes `unknown` after an hour and
-  `blocked` after twelve. Without a process, a session is listed for an hour.
+  `blocked` after twelve. Without a process, a session is listed for an hour. `--ttl` replaces these
+  times, for every state.
 - `permission` is for the use of a tool, `question` for an answer, `approval` for a yes to a plan, and
   `dialog` for a form. `background` belongs to `idle`: a command still runs. No reason is unknown.
 - What hooks say is never exported and not in the database.

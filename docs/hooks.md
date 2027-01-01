@@ -36,6 +36,9 @@ An agent can crash, and some have no hook for an interrupted turn. So no state l
 | With `--pid` | `unknown` after 1 hour | `unknown` after 12 hours | Until the process ends |
 | Without `--pid` | Not listed after 1 hour | Not listed after 1 hour | Not listed after 1 hour |
 
+`--ttl` replaces these times. With `--pid`, every state is then `unknown` after it, also `idle`, `done`,
+and `error`.
+
 With `--pid`, a session is gone as soon as its process is. So give it whenever you can. In the
 snippets below, `$PPID` is the program that started the shell of the hook, which is the agent. If a
 session never shows up, the agent has something in between: leave out `--pid` and try again.
@@ -155,13 +158,14 @@ In `~/.qwen/settings.json`. It has no hook for an interrupted turn.
 
 It goes in `~/.claude/settings.json`. `Interrupt` needs Claude Code 2.1.335 or newer. Other agents,
 such as Grok Build and Copilot CLI, can read Claude Code's settings files too, and then run these hooks in their
-own sessions as `claude`.
+own sessions as `claude`. `elicitation_dialog` is a `dialog` here, because Claude Code opens the form of
+an MCP server then. Copilot CLI describes it as the agent asking for information, so there it is a `question`.
 ([Documentation](https://code.claude.com/docs/en/hooks))
 
 ```json claude
 {
   "hooks": {
-    "SessionStart": [{"matcher": "startup|resume|clear", "hooks": [{"type": "command", "command": "stintd hook --agent claude --state idle --stdin --pid $PPID"}]}],
+    "SessionStart": [{"matcher": "startup|resume|clear|fork", "hooks": [{"type": "command", "command": "stintd hook --agent claude --state idle --stdin --pid $PPID"}]}],
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "stintd hook --agent claude --state working --stdin --pid $PPID"}]}],
     "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "stintd hook --agent claude --state blocked --reason question --stdin --pid $PPID"}]}],
     "PermissionRequest": [{"hooks": [{"type": "command", "command": "stintd hook --agent claude --state blocked --reason permission --stdin --pid $PPID"}]}],

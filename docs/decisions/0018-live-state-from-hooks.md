@@ -12,7 +12,8 @@ wrapper can do the same.
   which only the user can open, and the live view reads that folder like the files of an agent. The
   format of the files is private and can change.
 - So it works without the service, needs no address, and nothing listens. Who can write is decided by
-  the permissions of the folder, so there is no token.
+  the permissions of the folder, so there is no token. A folder or file that is a link or belongs to
+  another user is refused, not followed.
 - There is one row for each agent and session id. **An agent's own files win.** A hook only replaces the
   state when they say `unknown`, or when they say `working` and a newer hook says `blocked`. An old
   hook must not hide what the agent itself says now. What herdr and T3 Code know is applied after
@@ -23,7 +24,7 @@ wrapper can do the same.
 - **No state lasts for ever.** A process is known by its id, start time, and boot, and its session goes
   with it. Without a process, a session is listed for an hour. With one, `working` becomes `unknown` after
   an hour and `blocked` after twelve, because an interrupted turn may have no hook. `unknown` is the
-  truth then, and `idle` would be a guess.
+  truth then, and `idle` would be a guess. A hook can give its own time, for any state.
 - Time is counted from the start of the computer, so setting the clock changes nothing. Of hooks that run side by
   side, the one that started last counts.
 - From what an agent gives its hook, only the session id and the folder are kept. Pushed state is never
