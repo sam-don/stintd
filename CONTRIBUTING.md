@@ -70,7 +70,8 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
 - The same code and `--seed` always give the same faults. A slow computer may not reach all of
   them, and the report says how many it did not try.
 - Without file names it covers delivery (`otlp`, `otlp_proto`, `sender`, `store`, `sync`),
-  masking (`mask`), pricing (`pricing`), the parsers, the receiver (`inputs`, `receiver`), and hooks (`hook`). Add a new parser to
+  masking (`mask`), pricing (`pricing`), the parsers, the receiver (`inputs`, `receiver`,
+  `gemini_telemetry`), and hooks (`hook`). Add a new parser to
   `TARGETS` in the script.
 - For each missed fault, add a test that fails with the changed line. If the change makes no
   difference that matters, add its id to `tools/harmless_faults.json` with a reason:
@@ -120,7 +121,8 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 
 - `agents.py` runs the real CLIs in an empty home folder against a fake model, and checks the
   turn, tokens, tool, project folder and live state that stintd reads. The live state of Gemini CLI comes from
-  its snippet in [docs/hooks.md](docs/hooks.md), because its files do not say it.
+  its snippet in [docs/hooks.md](docs/hooks.md), because its files do not say it. For Gemini CLI it also checks that
+  the telemetry still marks the calls in the files as `main`, but not the calls that are in no file.
 - `hooks.py` puts each snippet in an empty home folder, and checks what the hooks say, in which order, for
   which process, and what `stintd status` shows while the agent waits for a permission. It uses pinned
   versions, so that it fails when a snippet is wrong and not when an agent is new. It also fails when an agent

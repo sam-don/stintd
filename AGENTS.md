@@ -61,7 +61,8 @@ Always follow these. They also settle trade-offs. Follow the linked text.
 
 - An unknown value stays unknown. `null` is never replaced by zero or a guess
   ([events](docs/events.md), [CONTRIBUTING.md](CONTRIBUTING.md)).
-- Usage is never lost or counted twice. Each agent has one authoritative input.
+- Usage is never lost or counted twice. Each agent has one authoritative input. Only calls that its files never have may
+  be added from another ([decision 20](docs/decisions/0020-gemini-cli-from-its-files.md)).
   An event is recorded once per agent, type, and id. Any drop must be
   deliberate, counted and reported
   ([design](docs/design.md), [decision 6](docs/decisions/0006-metrics-are-running-totals.md),
@@ -76,7 +77,8 @@ Always follow these. They also settle trade-offs. Follow the linked text.
   `dependencies = []`.
 - A cost is fixed when the call is saved. A missing rate stays unknown
   ([decision 10](docs/decisions/0010-cost-fixed-when-saved.md)).
-- stintd reads agent files and databases. It does not write them
+- stintd reads agent files and databases. It does not write them. The one exception is the `telemetry` block of Gemini CLI's
+  settings, in `stintd init` and with the user's permission ([decision 20](docs/decisions/0020-gemini-cli-from-its-files.md))
   ([SECURITY.md](SECURITY.md), [design](docs/design.md)).
 - Never include real agent data, tokens, or passwords in a test, issue, pull
   request, or security report. Write a made-up example with the same shape

@@ -19,7 +19,9 @@ or email `security@samdon.dev`.
 - A secret masking bypass for a pattern that `src/stintd/mask.py` aims to cover.
 - Making the state database, credentials file, or Unix socket readable by other
   users.
-- Writing to an agent's own files or databases.
+- Writing to an agent's own files or databases. The one exception is the `telemetry` block in Gemini CLI's
+  `settings.json`, which `stintd init` changes only after a yes or with `--gemini-telemetry`. Changing it without
+  that, changing anything else in it, or turning on `logPrompts` there is an issue.
 - `stintd hook` saving anything from its input except the session id and the project folder, or its files being
   readable by other users.
 - The OTLP receiver accepting a request from another computer or from a web page, listening on

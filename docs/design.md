@@ -40,6 +40,9 @@ With no backend configured, the live view still works.
   telemetry, so usage is never counted twice. Files are the default for every agent that
   has a parser. After a change, each input keeps the time in which it was the chosen one
   ([decision 16](decisions/0016-loopback-otlp-receiver.md)).
+- Gemini CLI is the one exception. Calls that it makes for itself are in no file, and its log records
+  mark them, so those are counted beside the files and nothing else from its logs is
+  ([decision 20](decisions/0020-gemini-cli-from-its-files.md)).
 - The receiver saves what it accepts in files, and one more source reads those.
 - Messages are deduplicated by id across files, because a forked session can copy
   its history into a new file.
@@ -58,6 +61,8 @@ With no backend configured, the live view still works.
 - A session is read when its size or its time of change differs from the last look. That time moves in
   steps, so a session that changed less than two seconds before a look is read again at the next one.
 - Databases are opened read-only, in a way that leaves no files beside them.
+- stintd never writes what an agent recorded. The one file of an agent that it changes is Gemini CLI's `settings.json`, in
+  `stintd init`, after a yes or with `--gemini-telemetry`. It keeps a copy and can undo it.
 - The service keeps no more content in memory than the [mode](#privacy) allows, and only the
   start of long texts. It forgets an event once it is saved.
 
@@ -171,7 +176,7 @@ documented and it may change, so an unrecognised status is `unknown`.
 - Codex does not write down that it waits for the user, so that shows as `working`. [Its hook](hooks.md#codex)
   adds `blocked`. A turn from before its process started was cut off by a crash, and is `idle`.
 - Gemini CLI is not in the table. Its files name no process and hold nothing open, so only [its hooks](hooks.md#gemini-cli)
-  say what it does. Its usage is read from its files.
+  say what it does. Its usage is read from its files, and if its telemetry is on, also from that.
 - Editors and T3 Code run Codex as a server with many sessions, so such a session has no process id.
 - A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.

@@ -197,7 +197,7 @@ stintd reads the sessions in `~/.gemini/tmp/<project>/chats`, or below `$GEMINI_
 
 | | Gemini CLI |
 |---|---|
-| Model calls | Each one in the conversation and in subagents. **Not the ones below** |
+| Model calls | Each one in the conversation and in subagents. **The ones below only with its telemetry** |
 | `input` | The prompt without what came from the cache, and what Google's own tools read |
 | `output`, `reasoning` | The answer and the thoughts. `reasoning` is the thoughts |
 | Cache writes | Not recorded |
@@ -207,11 +207,12 @@ stintd reads the sessions in `~/.gemini/tmp/<project>/chats`, or below `$GEMINI_
 | `client` | `null`. Nothing in the file says which program ran it |
 | Live state | Only from [hooks](hooks.md#gemini-cli) |
 
-**Some usage is missing.** Gemini CLI also calls models for work of its own, and does not write these calls down:
+**Some usage is not in the files.** Gemini CLI also calls models for work of its own, and does not write these calls down:
 searching and fetching the web, choosing a model (`auto`), shortening a long conversation, making titles, looking for
-loops, and correcting edits. In one real run with a web search that was an eighth of the tokens. An attempt that
-failed and was made again is missing too. Its telemetry has these calls, but stintd gets no turns, tools, and project
-from it. To count that instead, [choose `logs`](receiver.md#gemini-cli).
+loops, and correcting edits. In one real run with a web search that was an eighth of the tokens. Its telemetry has these
+calls, and `stintd init` offers to [turn it on](receiver.md#gemini-cli). They are then added to their session, with an id that
+starts with `otlp:helper-`, and with `turn_id` and `project` `null`. An attempt that failed and was made again is missing
+either way.
 
 - A turn is `completed` when the model answers without asking for a tool. It is `interrupted` when the user cancels it,
   goes back to before it, or asks for something else first. Gemini CLI takes back a request that failed in the

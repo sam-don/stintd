@@ -22,4 +22,4 @@ old one. Add a new one that replaces it.
 17. [Grok Build is one agent, whatever its parts are called](0017-grok-build-is-one-agent.md)
 18. [Hooks say what a session does through private files](0018-live-state-from-hooks.md)
 19. [Read Codex from its files, and count it from them](0019-codex-from-its-files.md)
-20. [Read Gemini CLI from its files, and leave out its helper calls](0020-gemini-cli-from-its-files.md)
+20. [Read Gemini CLI from its files, and its helper calls from its logs](0020-gemini-cli-from-its-files.md)

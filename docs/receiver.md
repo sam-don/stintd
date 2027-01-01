@@ -8,8 +8,8 @@ stintd config set otlp-receiver on
 stintd config set otlp-receiver-port 4319   # optional, 4319 is the default
 ```
 
-`stintd init` asks about it too, and Enter leaves it off. Without questions, `--otlp-receiver on`
-turns it on. A running service notices the change by itself, and `stintd doctor` shows whether the
+`stintd init` asks about it too, and Enter leaves it off, unless you turn on [Gemini CLI's
+telemetry](#gemini-cli), which needs it. Without questions, `--otlp-receiver on` turns it on. A running service notices the change by itself, and `stintd doctor` shows whether the
 receiver works, and whether it needs a token.
 
 The receiver listens on `127.0.0.1` and `::1`, for OTLP over HTTP: protobuf or JSON, plain or
@@ -38,7 +38,7 @@ Exporters do not send it again, so give the token to your programs soon after yo
 | OpenTelemetry SDKs | `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20TOKEN"` |
 | Claude Code | `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer TOKEN"` |
 | Codex | `headers = { "Authorization" = "Bearer TOKEN" }` inside `otlp-http`, beside `endpoint` |
-| Gemini CLI | `GEMINI_TELEMETRY_OTLP_HEADERS='{"Authorization": "Bearer TOKEN"}'` |
+| Gemini CLI | `"otlpHeaders": {"Authorization": "Bearer TOKEN"}` in `telemetry`, or `GEMINI_TELEMETRY_OTLP_HEADERS='{"Authorization": "Bearer TOKEN"}'`. `stintd init` writes the first |
 | `curl` | `-H 'Authorization: Bearer TOKEN'` |
 
 The [OpenTelemetry
@@ -65,6 +65,9 @@ and in a metric. So each agent is counted from exactly **one input**:
 |---|---|---|
 | `claude`, `codex`, `gemini-cli`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
 | Every other agent | `traces` | The standard place for them |
+
+Gemini CLI is the one exception: beside its files, stintd counts [the calls that its files never
+have](#gemini-cli) from its logs. Each record says which kind it is, so nothing counts twice.
 
 Data for an agent from any other input is accepted and not counted. The answer to the sender
 says so, and names the command that changes it:
@@ -147,10 +150,70 @@ new version could change them. There are no turns.
 
 ## Gemini CLI
 
-stintd reads Gemini CLI's files, which also have the turns, the tools, and the project. But Gemini CLI also calls
-models for work of its own, and [does not write those calls down](events.md#gemini-cli). Its log records have them.
-So choose `logs` if the full number of tokens matters more to you. Each agent has one input, so the turns and tools
-are then missing:
+stintd reads Gemini CLI's files, which have the turns, the tools, the project, and the model calls of the
+conversation. But Gemini CLI also calls models for work of its own, such as a web search, and [does not write those calls
+down](events.md#gemini-cli). Its log records have them. With its telemetry on, stintd adds these calls to what it
+reads from the files. Everything else in the telemetry is left out, because the files have it already.
+
+`stintd init` turns this on when it finds Gemini CLI, if you agree. Without questions it changes nothing, unless you ask
+for it:
+
+```bash
+stintd init --non-interactive --mode local --gemini-telemetry on    # or off
+```
+
+It turns on the receiver, and changes the `telemetry` block of `~/.gemini/settings.json`, or of
+`$GEMINI_CLI_HOME/.gemini/settings.json`:
+
+```json
+{
+  "telemetry": {
+    "enabled": true,
+    "target": "local",
+    "otlpEndpoint": "http://127.0.0.1:4319",
+    "otlpProtocol": "http",
+    "logPrompts": false
+  }
+}
+```
+
+- `logPrompts` is off, so Gemini CLI does not send prompts and replies. If the receiver has [a token](#a-token),
+  `otlpHeaders` has it, and then only you can read the file.
+- `outfile`, `useCollector`, and `useCliAuth` are removed, because they would send the telemetry somewhere else. If yours
+  already goes somewhere else, `stintd init` says where, and Enter leaves it alone.
+- Every other setting is kept. The file as it was is beside it, in `settings.json.before-stintd`. A file with comments is
+  not changed, because they would be lost. Then add the block yourself.
+- Gemini CLI reads its settings when it starts. Variables such as `GEMINI_TELEMETRY_ENABLED` and
+  `OTEL_EXPORTER_OTLP_ENDPOINT`, and the settings of a project, win over this file.
+- **While stintd does not run, Gemini CLI waits for it.** Each `gemini -p` then takes about eight seconds longer to end, and
+  prints errors, some of them where the reply goes. So undo this before you remove stintd or turn off the receiver.
+
+**To undo it**, run `stintd init` again and say no, or use `--gemini-telemetry off`. If nothing else in the file has changed
+since, you get back the same file. Otherwise only these settings go back to what they were. By hand, remove the
+`telemetry` block, or copy `settings.json.before-stintd` over `settings.json`. If you turn off the receiver or change its port
+without changing this too, `stintd init` says so.
+
+What is added, by the `role` in the record `gemini_cli.api_response`:
+
+| `role` | The call |
+|---|---|
+| `utility_tool` | Searches and fetches the web, or looks at a picture of a page |
+| `utility_router` | Chooses a model, with `auto` |
+| `utility_compressor`, `utility_state_snapshot_processor` | Shortens a long conversation |
+| `utility_summarizer` | Makes a title, or shortens the output of a tool |
+| `utility_loop_detector`, `utility_next_speaker`, `utility_edit_corrector`, `utility_autocomplete`, `utility_fast_ack_helper` | Other small checks and answers |
+| `subagent`, with a `prompt_id` that starts with `conseca-policy-` | Checks whether a tool is safe |
+
+- `main` and every other `subagent` are in the files. A role that is not in this table is left out too, because its calls could be
+  in the files. Versions of Gemini CLI without `role` add nothing.
+- The calls are in the session that made them, but in **no turn**. The record names a prompt, and the files do not
+  have that name. The title of an older session is made when the next one starts, and counts there.
+- **An attempt that failed and was made again is still missing.** Its record is the same as that of an answer that is in the
+  file, and the event about the failure does not say which one it means.
+- These calls count from the moment you turn this on. Nothing is added for earlier sessions.
+
+To count only the log records, and not the files, choose `logs`. Then there are no turns and no tools, but failed attempts
+count:
 
 ```bash
 stintd config input set gemini-cli logs
@@ -159,9 +222,9 @@ stintd config input set gemini-cli logs
 Until stintd could read the files, `logs` was the default. What was received then stays as it is, by the same rule
 as for [Codex](#codex).
 
-As variables, or in the `telemetry` block of `~/.gemini/settings.json`. The settings are from
-its
-[documentation](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/telemetry.md).
+You can also set it up with variables. The names are from its
+[documentation](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/telemetry.md). The roles are from [its
+source](https://github.com/google-gemini/gemini-cli), version 0.74.1, so a new version could change them.
 
 ```bash
 export GEMINI_TELEMETRY_ENABLED=true
@@ -172,8 +235,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 ```
 
 The default protocol is gRPC, which stintd does not have. Without the last line Gemini CLI
-sends prompts to stintd, which drops them unless you turned content on. There are model calls,
-but no turns and no tools.
+sends prompts to stintd, which drops them unless you turned content on.
 
 ## Your own scripts and other agents
 
