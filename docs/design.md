@@ -173,6 +173,9 @@ documented and it may change, so an unrecognised status is `unknown`.
   adds `blocked`. A turn from before its process started was cut off by a crash, and is `idle`.
 - A Copilot session has a process id only when the CLI has that one session open. After a fork it has two. A turn from
   before its process started is `idle`, as with Codex.
+- Copilot warns before it opens a session that another program has open. If the user goes on, both write to one file, and
+  nothing says which of them wrote a row. The session then has no process id, and can show as `idle` when one of them
+  ends a turn while the other still works.
 - Editors and T3 Code run Codex as a server with many sessions, so such a session has no process id.
 - A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.

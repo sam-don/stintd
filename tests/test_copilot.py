@@ -320,9 +320,12 @@ class Reading(Case):
         for usage, tokens in (
                 (copilot_usage(10, 0, 0, 5), Tokens(10, 0, 0, 0, 5, None)),
                 ({"inputTokens": 10, "cacheReadTokens": 4, "outputTokens": 5}, Tokens(6, 4, 0, 0, 5, None)),
-                # Without the cached ones nobody knows what the rest cost.
-                ({"inputTokens": 10, "outputTokens": 5}, None), (copilot_usage(10, None, 0, 5), None),
-                (copilot_usage(10, 0, None, 5), None),
+                # A server that the user brings may not say anything about its cache.
+                ({"inputTokens": 120, "outputTokens": 15, "cacheWriteTokens": 0}, Tokens(120, 0, 0, 0, 15, None)),
+                ({"inputTokens": 10, "outputTokens": 5}, Tokens(10, 0, 0, 0, 5, None)),
+                (copilot_usage(10, None, 0, 5), None), (copilot_usage(10, -1, 0, 5), None), (copilot_usage(10, "1", 0, 5), None),
+                (copilot_usage(10, 0.5, 0, 5), None), (copilot_usage(10, 0, None, 5), None),
+                ({"inputTokens": 10}, None), ({"outputTokens": 5}, None),
                 (copilot_usage(True, 0, 0, 5), None), (copilot_usage(10, 0, 0, -1), None), (copilot_usage(10, 0, 0, 5, 6), None),
                 (copilot_usage(10, 0, 0, 5, "1"), None), (copilot_usage(10, 5, 5, 5, 5), Tokens(0, 5, 5, 0, 5, 5)),
                 (copilot_usage(10, 0, 0, 0), Tokens(10, 0, 0, 0, 0, None)), (copilot_usage(5, 0, 0, 5), Tokens(5, 0, 0, 0, 5, None)),
@@ -386,6 +389,28 @@ class Reading(Case):
         log.used_tokens(2, copilot_usage(1, 0, 0, 1), agent="helper-1")
         call, = self.of("model_call", log)
         self.assertEqual((call.turn_id, call.subagent_name, call.parent_tool_id), ("turn-a", "explore", None))
+
+    def test_the_same_tool_id_in_two_agents(self):
+        """A subagent in the background, whose first tool has the id of the tool that started it."""
+        about = {"toolCallId": "call_1", "agentName": "explore", "interactionId": "turn-a"}
+        for first, second, ends in ((None, "helper-1", (5, 9)), ("helper-1", None, (9, 5))):
+            with self.subTest(first=first):
+                log = self.log()
+                log.asks(1, "turn-a", "Go")
+                log.says(2, "", ("call_1", "task", {"mode": "background"}))
+                log.add(3, "subagent.started", about, "helper-1")
+                log.asks(3, "turn-a", "Search", "helper-1")
+                log.says(4, "", ("call_1", "bash", {}), agent="helper-1")
+                log.gives(5, "call_1", "first", agent=first)
+                log.gives(9, "call_1", "second", agent=second)
+                log.used_tokens(10, copilot_usage(10, 0, 0, 5), agent="helper-1")
+                events = self.read(log)
+                tools = {tool.id: tool for tool in events if tool.type == "tool_call"}
+                self.assertEqual({i: tool.name for i, tool in tools.items()}, {"turn-a/call_1": "task", "turn-a/call_1#2": "bash"})
+                self.assertEqual([tool.end_ns for tool in tools.values()], [parse_time(at(end)) for end in ends])
+                self.assertEqual([tool.output for tool in tools.values()], ["first", "second"] if first is None else ["second", "first"])
+                call, = (event for event in events if event.type == "model_call")
+                self.assertEqual(call.parent_tool_id, "turn-a/call_1")
 
     def test_rows_that_make_no_sense(self):
         log = self.log()
@@ -549,6 +574,46 @@ class State(Live):
         self.release(self.lock(log))
         self.assertEqual(self.look(), [])
 
+    def test_a_message_while_a_tool_runs(self):
+        log = self.log
+        self.open(log)
+        log.asks(5, "turn-a", "Go")
+        log.says(6, "", ("call_1", "bash", {}), ("call_2", "ask_user", {}))
+        log.asks(7, "turn-a", "More", delivery="steering")
+        self.assertEqual(self.look(), [("1", "blocked", "question", 6, 100)])
+        log.gives(8, "call_1", "ok")
+        log.ends(8)
+        self.assertEqual(self.look(), [("1", "blocked", "question", 6, 100)])
+        log.gives(9, "call_2", "Yes")
+        self.assertEqual(self.look(), [("1", "working", None, 5, 100)])
+        log.loops(9, number=1)
+        log.says(10, "Done.")
+        log.ends(10)
+        self.assertEqual(self.look(), [("1", "idle", None, 10, 100)])
+
+    def test_a_message_that_begins_a_turn(self):
+        """What the turn before it still wanted does not matter."""
+        log = self.log
+        self.open(log)
+        log.asks(5, "turn-a", "Go")
+        log.says(6, "", ("call_1", "bash", {}))
+        self.assertEqual(self.look(), [("1", "working", None, 5, 100)])
+        log.add(7, "user.message", {"delivery": "idle", "interactionId": "turn-b"})
+        log.ends(8)
+        self.assertEqual(self.look(), [("1", "idle", None, 8, 100)])
+
+    def test_a_question_of_two_agents_with_the_same_id(self):
+        log = self.log
+        self.open(log)
+        log.asks(5, "turn-a", "Go")
+        log.says(6, "", ("call_1", "ask_user", {}))
+        log.says(7, "", ("call_1", "ask_user", {}), agent="helper-1")
+        log.gives(8, "call_1", "Yes", agent="helper-1")
+        self.assertEqual(self.look(), [("1", "blocked", "question", 6, 100)])
+        log.says(9, "", ("call_1", "ask_user", {}), agent="helper-1")
+        log.gives(10, "call_1", "Yes")
+        self.assertEqual(self.look(), [("1", "blocked", "question", 9, 100)])
+
     def test_it_waits_for_the_user(self):
         log = self.log
         self.open(log)
@@ -627,6 +692,70 @@ class State(Live):
         self.log.resume(61)
         self.log.asks(62, "turn-b", "Go on")
         self.assertEqual(self.look(), [("1", "working", None, 62, 100)])
+
+    def test_a_turn_that_begins_with_the_program(self):
+        self.log.asks(60, "turn-a", "Go")
+        self.open(self.log, started=60)
+        self.assertEqual(self.look(), [("1", "working", None, 60, 100)])
+
+    def test_nothing_before_it_was_opened_is_read(self):
+        self.open(self.log)
+        for resumed, expected in (({}, 1), ({"alreadyInUse": True}, 3)):
+            with self.subTest(resumed=resumed):
+                self.log.rows.clear()
+                self.log.asks(5, "turn-a", "Go")
+                self.log.resume(61, **resumed)
+                self.log.write()
+                with mock.patch.object(copilot, "load", side_effect=copilot.load) as load:
+                    live.copilot(self.home, self.proc)
+                self.assertEqual(load.call_count, expected)
+
+    def test_a_second_program_opens_it(self):
+        """The first one goes on. Copilot makes up results for its tools, as after a crash."""
+        for tool, state in (("bash", ("working", None, 5)), ("ask_user", ("blocked", "question", 6))):
+            # The names of the locks are not in the order in which the programs started.
+            for first, second in ((100, 200), (200, 100)):
+                with self.subTest(tool=tool, first=first):
+                    log = self.log = CopilotLog(self.home, self.log.number + 1, 0)
+                    self.open(log, first)
+                    log.asks(5, "turn-a", "Go")
+                    log.says(6, "", ("call_1", tool, {}))
+                    number = str(log.number)
+                    self.assertEqual(self.look(), [(number, *state, first)])
+                    self.open(log, second, started=60)
+                    log.resume(61, alreadyInUse=True)
+                    log.gives(61, "call_1", error="Interrupted", turn="resume")
+                    self.assertEqual(self.look(), [(number, *state, None)])
+                    log.gives(70, "call_1", "ok")
+                    log.loops(70)
+                    log.says(71, "Done.")
+                    log.ends(71)
+                    self.assertEqual(self.look(), [(number, "idle", None, 71, None)])
+                    for pid in (first, second):
+                        self.release(self.lock(log, pid))
+
+    def test_the_first_of_two_programs_is_killed(self):
+        self.log.asks(5, "turn-a", "Go")
+        self.open(self.log)
+        self.open(self.log, 200, started=60)
+        self.log.resume(61, alreadyInUse=True)
+        # Only one of them says when it started.
+        (self.proc / "200" / "stat").unlink()
+        self.assertEqual(self.look(), [("1", "working", None, 5, None)])
+        self.open(self.log, 200, started=60)
+        self.release(self.lock(self.log))
+        self.assertEqual(self.look(), [("1", "idle", None, None, 200)])
+
+    def test_who_has_it_open(self):
+        for made, last, client in (
+                ("github/cli", "vscode-agent-host", "ide"), ("vscode-agent-host", "github/cli", "cli"), ("github/cli", None, "cli"),
+                ("vscode-agent-host", None, "ide"), ("github/cli", "made-up", None), (None, None, None)):
+            with self.subTest(made=made, last=last):
+                self.log.about |= {"client_name": made, "last_client_name": last}
+                self.log.write()
+                self.open(self.log)
+                session, = live.copilot(self.home, self.proc)
+                self.assertEqual((session.client, session.pid), (client, 100 if client == "cli" else None))
 
     def test_a_program_that_has_just_ended(self):
         self.log.asks(5, "turn-a", "Go")

@@ -213,8 +213,8 @@ version 1.0.129 writes. The agent is `copilot-cli`. In settings and hooks, `copi
 - With `COPILOT_SESSION_EVENT_LOG_ROTATION_BYTES`, Copilot splits a large file into `events.1.jsonl` and so on, and repeats
   the conversation in the new one. stintd reads all parts and skips what is repeated.
 - Calls and tools of a subagent belong to the turn at the top.
-- Copilot counts cached tokens as part of the input. stintd takes them apart. `reasoning` is `null` for a model that you
-  bring yourself.
+- Copilot counts cached tokens as part of the input. stintd takes them apart. `reasoning` is `null` when the model or its
+  provider does not report it.
 - **The cost is an estimate at the public API price, not the AI credits that GitHub charges.** For a few models that is
   GitHub's own published price. There is none for a model without a published price, and for a cache write of a model that
   you bring yourself when it depends on how long the cache keeps it.

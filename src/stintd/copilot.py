@@ -8,7 +8,6 @@ Subagents write into the file of their session, in rows with an `agentId`. Instr
 adds to a prompt, summaries, and the credits of the account are in these files too. They are never kept.
 """
 
-import json
 import os
 import re
 from collections import Counter
@@ -66,11 +65,11 @@ def _scalar(value):
 
 def _tokens(usage):
     """Buckets that do not overlap, or None when nothing was used, a count is missing, or they contradict each other."""
-    counts = [usage.get(name) for name in ("inputTokens", "cacheReadTokens", "outputTokens")]
-    written, reasoning = usage.get("cacheWriteTokens", 0), usage.get("reasoningTokens")
-    if not all(type(n) is int and n >= 0 for n in (*counts, written, *([] if reasoning is None else [reasoning]))):
+    asked, output, reasoning = usage.get("inputTokens"), usage.get("outputTokens"), usage.get("reasoningTokens")
+    # Servers that the user brings may leave these out when they have no cache.
+    cached, written = usage.get("cacheReadTokens", 0), usage.get("cacheWriteTokens", 0)
+    if not all(type(n) is int and n >= 0 for n in (asked, output, cached, written, *([] if reasoning is None else [reasoning]))):
         return None
-    asked, cached, output = counts
     if cached + written > asked or (reasoning or 0) > output or not asked + output:
         return None
     return Tokens(input=asked - cached - written, cache_read=cached, cache_write_5m=written, output=output, reasoning=reasoning)
@@ -108,6 +107,8 @@ class _Tool:
     id: str
     # As the model gave it, which may not be unique.
     call_id: str
+    # The subagent that runs it. None for the agent at the top.
+    agent: str | None
     turn_id: str | None
     model_call_id: str | None
     name: str
@@ -332,7 +333,8 @@ class _Parser:
     def launch(self, about, stream):
         if stream.helper is None:
             return
-        tool = self.find(as_text(about.get("toolCallId")))
+        # The agent that started it ran this tool, and is not named here.
+        tool = next(self.unfinished(about), None)
         stream.turn_id = as_text(about.get("interactionId")) or stream.turn_id
         stream.helper = Subagent(stream.helper.id, as_text(about.get("agentName")), tool.id if tool else None)
 
@@ -342,19 +344,23 @@ class _Parser:
         # Some models number their calls from the start in every reply.
         self.used[name] += 1
         self.tools.append(_Tool(
-            name if self.used[name] == 1 else f"{name}#{self.used[name]}", call_id, turn_id, stream.asked.pop(call_id, None),
+            name if self.used[name] == 1 else f"{name}#{self.used[name]}", call_id,
+            stream.helper.id if stream.helper else None, turn_id, stream.asked.pop(call_id, None),
             as_text(about.get("toolName")) or "unknown", self.now, as_json_text(about.get("arguments")) if self.keep_tools else None))
         self.touch(stream)
 
-    def find(self, call_id):
-        """The newest tool call with this id that has no result yet."""
-        return next((tool for tool in reversed(self.tools) if tool.end_ns is None and tool.call_id == call_id), None)
+    def unfinished(self, about):
+        """The tool calls with the id in this row that have no result yet, newest first."""
+        call_id = as_text(about.get("toolCallId"))
+        return (tool for tool in reversed(self.tools) if tool.end_ns is None and tool.call_id == call_id)
 
     def result(self, about, stream):
         if about.get("interactionId") == RESUMED:
             # The tool was cut off, and nobody knows when.
             return
-        if tool := self.find(as_text(about.get("toolCallId"))):
+        # Agents that work at the same time can use the same id.
+        agent = stream.helper.id if stream.helper else None
+        if tool := next((tool for tool in self.unfinished(about) if tool.agent == agent), None):
             tool.end_ns, tool.error = max(tool.start_ns, self.now), about.get("success") is False
             if self.keep_tools:
                 result = as_dict(about.get("result")).get("content")
@@ -459,13 +465,16 @@ class Look:
 
     def _begins(self, row):
         """Whether nothing before this row matters."""
-        kind = row.get("type")
-        return kind in ("session.start", "session.resume") or (
-            kind == "user.message" and not row.get("agentId") and as_dict(row.get("data")).get("delivery") != STEERING)
+        kind, about = row.get("type"), as_dict(row.get("data"))
+        return kind == "session.start" or kind == "session.resume" and about.get("alreadyInUse") is not True or (
+            kind == "user.message" and not row.get("agentId") and about.get("delivery") != STEERING)
 
     def take(self, row):
         kind, about, helper = row.get("type"), as_dict(row.get("data")), as_text(row.get("agentId"))
         now = parse_time(row.get("timestamp")) or None
+        if kind == "session.resume" and about.get("alreadyInUse") is True or about.get("interactionId") == RESUMED:
+            # A second program opens the session, and makes up results for what the first one still does.
+            return
         if kind in ("session.start", "session.resume", "session.shutdown"):
             self.clear("idle", None)
         elif kind == "permission.requested":
@@ -473,9 +482,9 @@ class Look:
         elif kind == "permission.completed":
             self.waits.pop(as_text(about.get("requestId")), None)
         elif kind == "tool.execution_start" and about.get("toolName") == ASKS:
-            self.waits[ASKS, as_text(about.get("toolCallId"))] = "question", now, bool(helper)
+            self.waits[ASKS, helper, as_text(about.get("toolCallId"))] = "question", now, bool(helper)
         elif kind == "tool.execution_complete":
-            self.waits.pop((ASKS, as_text(about.get("toolCallId"))), None)
+            self.waits.pop((ASKS, helper, as_text(about.get("toolCallId"))), None)
         elif kind == "subagent.started":
             self.helpers[helper] = now
         elif kind in ("subagent.completed", "subagent.failed"):
@@ -489,7 +498,9 @@ class Look:
             turn_id = as_text(about.get("interactionId"))
             if self.state != "working" or turn_id not in (None, self.turn_id):
                 self.state, self.since, self.turn_id = "working", now, turn_id
-            self.wants_tools = None
+            if about.get("delivery") != STEERING:
+                # A message during a turn can come while its tools still run.
+                self.wants_tools = None
         elif kind == "assistant.message":
             self.wants_tools = bool(about.get("toolRequests"))
         elif kind == "assistant.turn_end" and not self.wants_tools or kind in ("abort", "session.error"):
