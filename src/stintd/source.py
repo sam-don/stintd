@@ -64,6 +64,9 @@ class Source:
     # Whether one path of find() holds many sessions, like a database. Otherwise every event must have
     # the session id of its Transcript.
     many_sessions = False
+    # Whether each event names its own agent, and each Transcript the `input` it came by. Only for what the
+    # OTLP receiver saved, because `agent` says whose events another package may give.
+    many_agents = False
 
     @classmethod
     def default_directory(cls, environ=os.environ):

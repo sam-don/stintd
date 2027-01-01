@@ -1,6 +1,6 @@
 """Turn events and counters into OTLP/HTTP JSON.
 
-This is the only module that knows OpenTelemetry names. They follow
+This module and otlp_rows.py are the only ones that know OpenTelemetry names. They follow
 https://github.com/open-telemetry/semantic-conventions-genai at 984cd33.
 
 Content stays off unless a content mode is given, and secrets are always masked
@@ -131,7 +131,8 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
     turn_span = _id(16, agent, "turn", turn_id) if turn_id else None
     common = {
         "gen_ai.provider.name": PROVIDERS.get(agent),
-        "gen_ai.conversation.id": session,
+        # Ids that stintd made for what it received are not the agent's own.
+        "gen_ai.conversation.id": None if session.startswith("otlp:") else session,
     }
     if event.type == "turn":
         span_id, parent = turn_span, None
@@ -169,7 +170,7 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
             "stintd.client": event.client,
             "stintd.orchestrator": event.orchestrator,
             "gen_ai.request.model": event.model,
-            "gen_ai.response.id": event.id,
+            "gen_ai.response.id": None if event.id.startswith("otlp:") else event.id,
             "gen_ai.response.finish_reasons": [event.stop_reason] if event.stop_reason else None,
             **usage,
             # No standard name exists for cost yet.
@@ -188,7 +189,7 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
             "gen_ai.operation.name": "execute_tool",
             **common,
             "gen_ai.tool.name": event.name,
-            "gen_ai.tool.call.id": event.id,
+            "gen_ai.tool.call.id": None if event.id.startswith("otlp:") else event.id,
             "stintd.turn.id": turn_id,
             "gen_ai.tool.call.arguments": prepare_data(event.input),
             "gen_ai.tool.call.result": prepare_data(event.output),
@@ -196,7 +197,8 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
     if failed:
         attributes["error.type"] = "_OTHER"
     result = {
-        "traceId": _id(32, agent, "trace", turn_id or session),
+        # Metrics have no session, and one trace for all of them would never end.
+        "traceId": _id(32, agent, "trace", turn_id or (event.id if session == "otlp:unknown" else session)),
         "spanId": span_id,
         "name": name,
         "kind": kind,

@@ -52,6 +52,8 @@ _TOKENS = (
     re.compile(r"(?<![A-Za-z0-9])hvs\.[A-Za-z0-9_-]{20,}"),
     re.compile(r"(?<![A-Za-z0-9])do[por]_v1_[a-f0-9]{64}\b"),
     re.compile(r"(?<![A-Za-z0-9])age-secret-key-1[a-z0-9]{20,}", re.IGNORECASE),
+    # The token of stintd's own receiver, see settings.new_receiver_token(). It may follow a %20.
+    re.compile(r"stintd_otlp_[A-Za-z0-9_-]{40,}"),
     # JWTs
     re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
 )
@@ -59,7 +61,8 @@ _TOKENS = (
 _TOKEN_WORDS = (
     ("sk-ant-",), ("sk-",), ("sk-",), ("xai-",), ("gh", "github_pat_"), ("gl",), ("akia", "asia", "abia", "acca"),
     ("aiza",), ("ya29.",), ("xox",), ("hooks.slack.com",), ("k_live_", "k_test_", "whsec_"), ("glsa_", "glc_"),
-    ("npm_", "hf_"), ("pypi-",), ("sg.",), ("lin_api_",), ("tskey-",), ("hvs.",), ("_v1_",), ("age-secret-key-",), ("eyj",),
+    ("npm_", "hf_"), ("pypi-",), ("sg.",), ("lin_api_",), ("tskey-",), ("hvs.",), ("_v1_",), ("age-secret-key-",),
+    ("stintd_otlp_",), ("eyj",),
 )
 
 # Text is often JSON or shell inside a JSON string, so a quote can have backslashes before it.
@@ -74,13 +77,13 @@ _URL_PASSWORD = re.compile(
     r"((?<![A-Za-z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^/\s:@\"'<>]{0,128}:)([^/\s@\"'<>]{1,256})(@)"
 )
 
-# HTTP authentication headers and scheme tokens.
+# HTTP authentication headers and scheme tokens. OTEL_EXPORTER_OTLP_HEADERS has %20 for a space.
 _HEADERS = (
     re.compile(
         rf"""(?i)(\b(?:authorization|proxy-authorization)(?:{_QUOTE})?\s*[:=]\s*(?:{_QUOTE})?"""
-        rf"""(?:bearer|basic|token|digest|apikey)\s+)((?:[^\s"',;}}{{\\]|{_BACKSLASH})+)"""
+        rf"""(?:bearer|basic|token|digest|apikey)(?:\s|%20)+)((?:[^\s"',;}}{{\\]|{_BACKSLASH})+)"""
     ),
-    re.compile(r"(?i)(\bBearer\s+)([A-Za-z0-9._~+/=-]{16,})"),
+    re.compile(r"(?i)(\bBearer(?:\s|%20)+)([A-Za-z0-9._~+/=-]{16,})"),
     re.compile(
         rf"""(?i)(\b(?:x-api-key|x-auth-token|x-access-token)(?:{_QUOTE})?\s*[:=]\s*(?:{_QUOTE})?)"""
         rf"""((?:[^\s"',;}}{{\\]|{_BACKSLASH}){{8,}})"""

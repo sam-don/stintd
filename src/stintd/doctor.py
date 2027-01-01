@@ -5,13 +5,16 @@ import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
 from stintd.events import DEFAULT_CONTENT
+from stintd.otlp_source import FOLDER, OtlpSource
+from stintd.receiver import NEEDS_TOKEN
 from stintd.sender import Refused, Unavailable, post, traces_key
 from stintd.registry import source_ids
-from stintd.settings import SIGNALS
+from stintd.settings import SIGNALS, Backend
 from stintd.sources import folder_problem, is_external, open_sources, variables
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
@@ -141,6 +144,38 @@ def check_service(directory, installed):
         return Check("service", "service", "fail", "installed but not running",
                      "See why with `journalctl --user -u stintd`.")
     return Check("service", "service", "warn", "not running", "Start it with `stintd service install`.")
+
+
+def check_receiver(config, directory, now_ns):
+    """Whether programs on this computer can send to stintd."""
+    def result(status, message, hint=None):
+        return Check("service", "otlp receiver", status, message, hint)
+
+    address = f"http://127.0.0.1:{config.otlp_receiver_port}"
+    token = "with a token" if config.otlp_receiver_token else "without a token"
+    if not is_running(directory):
+        return result("off", f"{address} works {token} while the service runs")
+    try:
+        # Empty, so nothing is saved. The token is not sent, because another program may use this port.
+        post(Backend(f"{address}/v1/traces"), EMPTY["traces"])
+        if config.otlp_receiver_token:
+            return result("fail", f"{address} takes data without the token",
+                          "The service may not have seen the change yet. If this stays, another program uses this port.")
+    except (Refused, Unavailable, ValueError) as error:
+        # Another program may want a login too, so the status alone is not enough.
+        refused = getattr(error, "status", None) == 401 and NEEDS_TOKEN in str(error)
+        if not (config.otlp_receiver_token and refused):
+            return result("fail", f"{address}: {error}",
+                          "Another program may use this port. Choose one with `stintd config set otlp-receiver-port PORT`.")
+    source, newest = OtlpSource(directory / FOLDER), 0
+    try:
+        for path in source.find():
+            with suppress(FileNotFoundError):
+                # The service removes what it has saved.
+                newest = max(newest, source.stat(path)[1])
+    except OSError as error:
+        return result("fail", f"cannot read {source.directory}: {error.strerror}")
+    return result("ok", f"{address} works {token}, " + (f"last data {ago(newest, now_ns)}" if newest else "nothing received yet"))
 
 
 def read_state(directory):
@@ -408,6 +443,8 @@ def examine(sources, settings, directory, installed, now_ns):
                 checks.append(Check("agents", source_id, "off", "disabled in settings"))
         checks += [Check("agents", source_id, "fail", reason, PLUGIN_HINT) for source_id, reason in broken]
     checks.append(check_service(directory, installed))
+    if config is not None and config.otlp_receiver:
+        checks.append(check_receiver(config, directory, now_ns))
     state = None
     try:
         state = read_state(directory)

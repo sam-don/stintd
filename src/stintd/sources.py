@@ -129,8 +129,8 @@ def folder_problem(path):
 
 
 def default_sources(environ=os.environ):
-    """The usual location of every built-in source, including ones a user may disable."""
-    return [open_source(source_id, default_directory(source_id, environ)) for source_id in registry.BUILT_IN_IDS]
+    """The usual location of every built-in source of an agent, including ones a user may disable."""
+    return [open_source(source_id, default_directory(source_id, environ)) for source_id in registry.AGENT_IDS]
 
 
 def _overlap(data, roots, source_id):
@@ -149,6 +149,8 @@ def open_sources(config=None, environ=os.environ, include_disabled=False, check_
     problems = [] if problems is None else problems
     problems += registry.problems()
     opened, seen_roots, enabled_roots = [], set(), {}
+    received = default_directory(registry.RECEIVED, environ)
+    received_root = {_realpath(received): registry.RECEIVED}
     # The built-in ones come first, so a package never takes the folder of one.
     for source_id in registry.source_ids():
         source = (config.sources.get(source_id) if config else None) or SourceConfig()
@@ -170,7 +172,7 @@ def open_sources(config=None, environ=os.environ, include_disabled=False, check_
             instance.enabled = source.enabled
             instance.duplicate = False
             data = _realpath(instance.root)
-            if external and (other := _overlap(data, enabled_roots, source_id)):
+            if external and (other := _overlap(data, enabled_roots | received_root, source_id)):
                 # Each file has one owner, the deepest folder. So this could take files from the other.
                 problems.append((source_id, f"{path} is not read, because it overlaps the folder of {other}"))
                 continue
@@ -187,6 +189,11 @@ def open_sources(config=None, environ=os.environ, include_disabled=False, check_
                 elif other is None:
                     enabled_roots[data] = source_id
             opened.append(instance)
+    # What the receiver saved is still read after it is turned off.
+    if config is not None and (config.otlp_receiver or is_dir(received)):
+        source = open_source(registry.RECEIVED, received)
+        source.configured, source.enabled, source.duplicate = "default", True, False
+        opened.append(source)
     return opened
 
 

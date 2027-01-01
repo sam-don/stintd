@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from stintd import feed, sender
 from stintd.pricing import use as use_prices
+from stintd.receiver import Receiver
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS, settings_stamp
 from stintd.sources import described, folder_problem, is_dir, known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
@@ -72,12 +73,15 @@ def _same_source(left, right):
 
 
 class Service:
-    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log, saved=lambda: None, view=None):
+    def __init__(self, sources, settings, store, watcher, clock=time.time_ns, log=log, saved=lambda: None, view=None,
+                 receiver=None):
         self.settings, self.store = settings, store
         self.watcher, self.clock = watcher, clock
         # Called when there is new usage to show.
         self.saved = saved
         self.view = view
+        # Takes telemetry from other programs, if the user turned that on.
+        self.receiver = receiver
         self.problems = Problems(log)
         self.pinned = sources is not None
         self.sources = sources or []
@@ -126,6 +130,7 @@ class Service:
         self.store.rewrite_waiting(
             config.content, config.project_path, config.host, config.attributes, self.clock(),
         )
+        self.store.use_inputs(config.active_inputs, self.clock(), sources)
         if not self.pinned:
             self._swap_sources(sources)
         self.backends = config.backends
@@ -137,6 +142,7 @@ class Service:
             self.view.broken = tuple(self.broken)
             self.view.nudge()
         self.settings_stamp = stamp
+        self.start_receiver()
         use_prices(config.prices or None)
         self.problems.update("settings", [])
         warnings = [*config.warnings, *config.price_warnings]
@@ -150,6 +156,12 @@ class Service:
         if not self.pinned and not startup:
             for source in self.sources:
                 self.problems.log(f"{source.name}: {_where(source)}")
+
+    def start_receiver(self):
+        """Make the receiver match the settings. Its port may be in use now and free later."""
+        if self.receiver:
+            problem = self.receiver.configure(self.config, self.store.current_inputs())
+            self.problems.update("otlp receiver", [f"otlp receiver: {problem}"] if problem else [])
 
     def _swap_sources(self, sources):
         old = {(getattr(s, "id", s.agent), str(getattr(s, "directory", s.root))): s for s in self.sources}
@@ -246,6 +258,8 @@ class Service:
             # Deleting prices.json is not an inotify event this watcher asks for.
             if _prices_identity(self.settings.directory) != self.prices_id:
                 self.load_settings()
+            if self.problems.current.get("otlp receiver"):
+                self.start_receiver()
             self.collect(now)
             self.look_at = now + (LOOK_EVERY_NS if watched else POLL_EVERY_NS)
             self.changed.clear()
@@ -311,6 +325,8 @@ class Service:
 
     def finish(self):
         """Save and send what is already known before stopping."""
+        if self.receiver:
+            self.receiver.stop()
         self.gather_until = None
         self.look_at = self.metrics_at = 0
         self.work()
@@ -361,11 +377,12 @@ def run(sources, settings, directory):
     with only_one(directory):
         store = open_store(directory, time.time_ns(), known_sources(config, extra=sources))
         watcher = Watcher()
+        receiver = Receiver(log)
         view = start_feed(directory, sources)
         try:
             service = Service(
                 None, settings, store, watcher,
-                saved=view.nudge if view else lambda: None, view=view,
+                saved=view.nudge if view else lambda: None, view=view, receiver=receiver,
             )
             for source in service.sources:
                 log(f"{source.name}: {_where(source)}")
@@ -386,6 +403,7 @@ def run(sources, settings, directory):
                     service.file_events()
             service.finish()
         finally:
+            receiver.stop()
             if view:
                 view.stop()
             watcher.close()

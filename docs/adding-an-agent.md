@@ -146,7 +146,10 @@ The comments in [`source.py`](../src/stintd/source.py) describe each method. Onl
 - **Content is off by default.** Keep prompts, replies, and tool data only when `content` allows it:
   `metadata_only` has none, `no_tool_content` has titles, prompts, and replies, and `full` has
   everything.
-- **An id never changes** and is unique for its agent and type. stintd counts each one once.
+- **An id never changes** and is unique for its agent and type. stintd counts each one once. It cannot
+  start with `otlp:`, which is for what the [receiver](receiver.md) saved.
+- If the agent also sends telemetry to stintd, its files count and the telemetry does not, unless the
+  user [chooses otherwise](receiver.md#one-input-per-agent).
 - **One path is one session.** Every event has the `session_id` of its `Transcript`. If a path holds
   many sessions, like a database, set `many_sessions = True` on the class.
 - If a session can begin with a copy of another one, give its `Transcript` `fork=True`. What both have

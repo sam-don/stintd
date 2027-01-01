@@ -9,12 +9,13 @@ import json
 import os
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
-from stintd import otlp
-from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
+from stintd import inputs, otlp
+from stintd.events import DEFAULT_CONTENT, Tokens, clean_event, clean_project, clean_text
 from stintd.orchestrator import Origin, label, remember
 from stintd.otlp import DEFAULT_PROJECT
 
@@ -82,6 +83,9 @@ CREATE TABLE IF NOT EXISTS orchestrators (
     PRIMARY KEY (agent, session_id)
 ) WITHOUT ROWID;
 """
+# Saved calls that have only the input or only the output of a period, because metrics can send them apart.
+# Nothing else that was saved is ever changed. Version 4 did not always have this table.
+HALVES = "CREATE TABLE IF NOT EXISTS halves (agent TEXT, id TEXT, PRIMARY KEY (agent, id)) WITHOUT ROWID"
 SPANS_PER_REQUEST = 200
 # Many web servers refuse more than 1 MB unless told otherwise.
 BYTES_PER_REQUEST = 900_000
@@ -133,6 +137,11 @@ def ready_at(event):
             return event.end_ns + CALL_GIVES_UP_NS
         return event.end_ns + TURN_SETTLES_NS if event.tokens is None else event.end_ns
     return event.end_ns
+
+
+def is_half(event):
+    """Whether this is a call from metrics without its input or its output. Only those have such an id and an open end."""
+    return event.type == "model_call" and not event.complete and event.id.startswith("otlp:")
 
 
 def counts(event):
@@ -246,6 +255,8 @@ class Store:
                 self.db.execute("DELETE FROM files")
             if version in (1, 2, 3):
                 self._upgrade_to_v4()
+            if version in (0, 1, 2, 3, SCHEMA_VERSION):
+                self.db.execute(HALVES)
         if version not in (0, 1, 2, 3, SCHEMA_VERSION):
             self.close()
             raise ValueError(f"{path} was written by a different version of stintd")
@@ -406,6 +417,20 @@ class Store:
             if not ready:
                 self.db.execute("INSERT OR REPLACE INTO meta VALUES ('roots_ready', 1)")
 
+    def use_inputs(self, chosen, now_ns, sources=()):
+        """Remember since when each agent is counted from which input. `chosen` holds what the user picked."""
+        saved = inputs.load(self.db)
+        periods = inputs.changed(saved, chosen, now_ns, inputs.readers(sources), partial(inputs.received_since, self.db))
+        if periods != saved:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (inputs.KEY, json.dumps(periods, sort_keys=True)))
+
+    def input_periods(self):
+        return inputs.load(self.db)
+
+    def current_inputs(self):
+        """{agent: input} for the agents that do not simply have their default."""
+        return {agent: spans[-1][1] for agent, spans in self.input_periods().items()}
+
     def origins(self):
         """What ran each session, as {(agent, session id): Origin}."""
         return saved_origins(self.db)
@@ -535,10 +560,32 @@ class Store:
                 )
                 if added.rowcount:
                     fresh.append((event, paths_for.get(key) or []))
+                    if is_half(event):
+                        self.db.execute("INSERT INTO halves VALUES (?, ?)", (event.agent, event.id))
+                elif event.type == "model_call" and event.complete and (rest := self._add_half(event)):
+                    fresh.append((rest, paths_for.get(key) or []))
             self._count(fresh, now_ns)
             self._count_days([event for event, _ in fresh])
             self._queue([event for event, _ in fresh], content, project_path)
         return len(fresh)
+
+    def _add_half(self, event):
+        """Complete a saved half, once. Return a call with only what was missing, or None if that is nothing.
+
+        Counting and sending just the difference keeps every sum right, whether or not the first half was sent.
+        """
+        key = event.agent, event.id
+        if not event.tokens or not self.db.execute("DELETE FROM halves WHERE agent = ? AND id = ?", key).rowcount:
+            return None
+        was = self.db.execute("SELECT input, output, calls FROM model_calls WHERE agent = ? AND id = ?", key).fetchone()
+        now = event.tokens.input, event.tokens.output, event.calls
+        read, written, calls = (max(0, new - old) for new, old in zip(now, was))
+        if not (read or written or calls):
+            return None
+        self.db.execute("UPDATE model_calls SET input = input + ?, output = output + ?, calls = calls + ? "
+                        "WHERE agent = ? AND id = ?", (read, written, calls, *key))
+        # Its span needs an id of its own, or a backend would keep one of the two, or count one twice.
+        return replace(event, id=f"{event.id}:rest", tokens=Tokens(read, output=written, reasoning=None), calls=calls)
 
     def _save_history(self, event):
         """Keep one metadata row per finished event. Only an unknown project can be filled later."""

@@ -54,6 +54,7 @@ class SecretMasking(unittest.TestCase):
             "hvs.1234567890abcdefghij1234",
             "dop_v1_" + "a" * 64,
             "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQ",
+            "stintd_otlp_" + "a1-_" * 11,
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345",
         ]
         for secret in secrets:
@@ -61,6 +62,13 @@ class SecretMasking(unittest.TestCase):
                 masked = mask.mask(f"found {secret} here")
                 self.assertNotIn(secret, masked)
                 self.assertEqual(masked, "found [REDACTED] here")
+
+    def test_the_receivers_token_after_percent_encoding(self):
+        # Each of these ends in a letter or digit, right before the token.
+        token = "stintd_otlp_" + "a1-_" * 11
+        for before in ("foo%20", "Authorization%3DBearer%20", "token%3D", "token%3A", "%22", "%2C"):
+            with self.subTest(before=before):
+                self.assertEqual(mask.mask(f"{before}{token} here"), f"{before}[REDACTED] here")
 
     def test_pem_private_keys_whole_and_truncated(self):
         pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----"
@@ -76,6 +84,8 @@ class SecretMasking(unittest.TestCase):
         # Normal URLs with ports are left alone.
         self.assertEqual(mask.mask("http://localhost:4318/v1/traces"), "http://localhost:4318/v1/traces")
         self.assertEqual(mask.mask("Authorization: Bearer my-secret-bearer-token-1234"), "Authorization: Bearer [REDACTED]")
+        self.assertEqual(mask.mask("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20my-token"),
+                         "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20[REDACTED]")
         self.assertEqual(mask.mask("Authorization: Basic dXNlcjpwYXNzMTIzNA=="), "Authorization: Basic [REDACTED]")
         self.assertEqual(mask.mask("X-API-Key: mysecretapikey99"), "X-API-Key: [REDACTED]")
         # JSON stays valid JSON after masking.

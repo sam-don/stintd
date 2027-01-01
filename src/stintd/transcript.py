@@ -33,6 +33,8 @@ class Transcript:
     turns: list = field(default_factory=list)
     model_calls: list = field(default_factory=list)
     tool_calls: list = field(default_factory=list)
+    # Where it came from: files the agent wrote, or a signal it exported. See inputs.py.
+    input: str = "files"
 
     def events(self):
         kinds = {"turn": 0, "model_call": 1, "tool_call": 2}
