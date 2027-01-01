@@ -301,6 +301,31 @@ class Reading(Case):
         self.assertEqual((first.outcome, first.end_ns), ("interrupted", START + 2 * SECOND))
         self.assertEqual((second.outcome, second.start_ns), (None, START + 10 * SECOND))
 
+    def test_only_the_tools_of_a_turn_that_was_cut_off_are_ready(self):
+        """Nothing will say which call asked for them any more. A tool of another turn still waits for that."""
+        rollout = self.rollout()
+        rollout.calls(1, "call_0")
+        rollout.gives(2, "call_0", "ok")
+        rollout.begin(3, "turn-1", "Go")
+        rollout.calls(4, "call_1")
+        rollout.gives(5, "call_1", "ok")
+        rollout.abort(6)
+        tools = {tool.id: tool.end_ns for tool in self.of("tool_call", rollout)}
+        self.assertEqual(tools, {f"{rollout.thread}/call_0": None, "turn-1/call_1": START + 5 * SECOND})
+
+    def test_a_file_with_another_name_and_a_damaged_line(self):
+        """`stintd events` reads a copy too. Ids come from what the file says, not from its name."""
+        rollout = self.rollout()
+        rollout.begin(1, "turn-1", "Go")
+        rollout.used(2, "resp_1", codex_usage(10, 0, 0, 1))
+        del rollout.rows[-2]["payload"]["thread_id"]
+        rollout.write()
+        copy = rollout.path.with_name("copy.jsonl")
+        copy.write_bytes(rollout.path.read_bytes() + b"{damaged\n")
+        transcript = self.source.read(copy)
+        self.assertEqual((transcript.bad_lines, transcript.session_id), (1, rollout.thread))
+        self.assertEqual([call.id for call in transcript.model_calls], [f"{rollout.thread}:resp_1"])
+
     def test_who_began_a_turn(self):
         rollout, wanted = self.rollout(), {}
         for number, (trigger, more, origin) in enumerate((
