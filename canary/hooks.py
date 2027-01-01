@@ -85,7 +85,8 @@ enabled = false
 
 def gemini(home, url, way):
     how = ["--approval-mode", "yolo", "-p"] if way == "headless" else ["--approval-mode", "default", "-i"]
-    return ["-m", "gemini-2.5-flash", *how, PROMPT], {"GEMINI_API_KEY": "canary", "GOOGLE_GEMINI_BASE_URL": url}
+    # The fake model ignores this name. It is pinned only so that Gemini CLI does not pick one itself.
+    return ["-m", "gemini-3.5-flash-lite", *how, PROMPT], {"GEMINI_API_KEY": "canary", "GOOGLE_GEMINI_BASE_URL": url}
 
 
 def copilot(home, url, way):
