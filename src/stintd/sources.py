@@ -266,7 +266,8 @@ def source_for(path, sources=None):
     if path.name == NAME:
         return OpenCode(path.parent), path
     if path.name == CURSOR and path.parts[-3:-2] == (STORE,):
-        return Cursor(path.parents[4]), path
+        # The folder is only a guess when there are fewer above it.
+        return Cursor(path.parents[:5][-1]), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():

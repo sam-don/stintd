@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,10 +47,12 @@ class _Details:
     replies: int = 0
     prompts: list = field(default_factory=list)
     outputs: list = field(default_factory=list)
-    # (id, start, end) of each tool call.
+    # (key, start, end) of each tool call. Its key is (id, how many before it in this run have that id).
     tools: list = field(default_factory=list)
-    # {id: (name, error, input, output)}
+    # {key: (name, error, input, output)}
     about: dict = field(default_factory=dict)
+    # How many tool calls have each id.
+    seen: Counter = field(default_factory=Counter)
 
 
 def load(data):
@@ -62,6 +65,17 @@ def load(data):
 def database(index, agent_id):
     """The path of the messages of an agent."""
     return index.parent / "agents" / f"agent-{hashlib.sha256(agent_id.encode(errors='replace')).hexdigest()}" / DATABASE
+
+
+def _unused(name, used):
+    """A name that is not in `used` yet: the name itself, or with a number behind it."""
+    number, found = used.get(name, 1), name
+    while found in used:
+        number += 1
+        found = f"{name}#{number}"
+    used[name] = number
+    used.setdefault(found, 1)
+    return found
 
 
 def _tokens(usage):
@@ -127,9 +141,13 @@ class Follower:
             for (agent_id, folder, title), runs in agents.items():
                 # Usage is in the index, so a run counts even when its messages are gone.
                 messages = database(self.path, agent_id)
-                with read_only(messages, keep_index=True) if messages.exists() else nullcontext() as db:
-                    for run in runs:
-                        self._run(out, db, agent_id, clean_project(folder), title, *run)
+                ended = any(status in OUTCOMES for _, _, status, *_ in runs)
+                try:
+                    with read_only(messages, keep_index=True) if ended and messages.exists() else nullcontext() as db:
+                        for run in runs:
+                            self._run(out, db, agent_id, clean_project(folder), title, *run)
+                except (sqlite3.Error, ValueError) as error:
+                    raise ValueError(f"cannot read {messages}: {error}") from None
         except sqlite3.Error as error:
             raise ValueError(f"cannot read {self.path}: {error}") from None
         return out
@@ -156,12 +174,14 @@ class Follower:
                 cost_nano_usd=cost_nano_usd(model, tokens, fast=_is_fast(params), calls=calls, at_ns=end_ns) if tokens else None,
                 client=CLIENT, project=project, output="\n\n".join(found.outputs) or None,
             ))
-        for number, (tool_id, start, end) in enumerate(found.tools):
-            name, error, tool_input, tool_output = found.about.get(tool_id, (None, False, None, None))
+        used = {}
+        for number, (key, start, end) in enumerate(found.tools):
+            name, error, tool_input, tool_output = found.about.get(key, (None, False, None, None))
+            # Some models number their calls from the start in every reply.
+            tool_id, start = _unused(key[0] or f"#{number}", used), start or start_ns
             events.append(ToolCall(
-                # Some models number their calls from the start in every reply.
-                **common, turn_id=run_id, id=f"{run_id}/{tool_id or number}", model_call_id=None, name=name or "unknown",
-                start_ns=start or start_ns, end_ns=end or end_ns, error=error, input=tool_input, output=tool_output,
+                **common, turn_id=run_id, id=f"{run_id}/{tool_id}", model_call_id=None, name=name or "unknown",
+                start_ns=start, end_ns=max(start, end or end_ns), error=error, input=tool_input, output=tool_output,
             ))
         if outcome:
             self.needed[run_id] = {(event.type, event.id) for event in events}
@@ -207,16 +227,21 @@ class Follower:
             if 2 in step:
                 # Without a time, the end of what came before is the closest one known.
                 began = began or found.last_ns
-                found.tools.append((message(tool, 57).decode(errors="replace"), began, max(began, ended) if ended else None))
+                tool_id = message(tool, 57).decode(errors="replace")
+                found.tools.append(((tool_id, found.seen[tool_id]), began, ended or None))
+                found.seen[tool_id] += 1
             found.last_ns = max(found.last_ns, began, ended, *(
                 whole(part, number) * MILLISECOND for part, number in ((text, 2), (text, 3), (thought, 3), (thought, 4))))
 
     def _messages(self, found, blob, root, request_id):
         """Count the replies of the model, and find the name and result of each tool."""
-        wanted, current = {tool_id for tool_id, _, _ in found.tools}, None
-        # Messages that a summary has replaced come first.
-        names = [name for archive in root.get(13, []) for name in fields(blob(archive)).get(1, [])] + root.get(1, [])
-        for name in dict.fromkeys(names):
+        current, names, calls, waiting = None, [], Counter(), {}
+        # Messages that a summary has replaced come first. Two lists can share messages, but equal
+        # messages in one list were each said.
+        for part in [fields(blob(archive)).get(1, []) for archive in root.get(13, [])] + [root.get(1, [])]:
+            known = set(names)
+            names += [name for name in part if name not in known]
+        for name in names:
             row = load(blob(name))
             cursor = as_dict(as_dict(row.get("providerOptions")).get("cursor"))
             if row.get("role") == "user":
@@ -226,16 +251,27 @@ class Follower:
                 continue
             found.replies += row.get("role") == "assistant"
             failed = as_dict(cursor.get("highLevelToolCallResult")).get("isError") is True
-            parts = row.get("content")
+            parts, asked = row.get("content"), {}
             for part in map(as_dict, parts if isinstance(parts, list) else []):
-                tool_id = as_text(part.get("toolCallId"))
-                if tool_id not in wanted or part.get("type") not in ("tool-call", "tool-result"):
+                tool_id, kind = as_text(part.get("toolCallId")), part.get("type")
+                if tool_id not in found.seen or kind not in ("tool-call", "tool-result"):
                     continue
-                name, error, tool_input, tool_output = found.about.get(tool_id, (None, False, None, None))
+                if kind == "tool-call" or tool_id not in waiting:
+                    key = tool_id, calls[tool_id]
+                    calls[tool_id] += 1
+                    # A new reply does not wait for the results of the one before.
+                    waiting[tool_id] = asked.setdefault(tool_id, [])
+                    asked[tool_id].append(key)
+                if kind == "tool-result":
+                    # Results come in the order of their calls.
+                    key = waiting[tool_id][0]
+                    if len(waiting[tool_id]) > 1:
+                        del waiting[tool_id][0]
+                name, error, tool_input, tool_output = found.about.get(key, (None, False, None, None))
                 if self.keep_tools:
                     tool_input = tool_input or as_json_text(part.get("args"))
                     tool_output = tool_output or as_json_text(part.get("result"))
-                found.about[tool_id] = name or as_text(part.get("toolName")), error or failed, tool_input, tool_output
+                found.about[key] = name or as_text(part.get("toolName")), error or failed, tool_input, tool_output
 
     def forget(self, events):
         """Do not read saved runs again."""

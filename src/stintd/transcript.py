@@ -127,24 +127,37 @@ def read_only(path, keep_index=False):
 
     Even a read-only connection creates -wal and -shm files when there are none. No
     -wal file means no program has the database open, so it can be read as a plain
-    file. If one appears meanwhile, what was read may be wrong.
+    file. An empty one without a -shm file means the same. If that changes meanwhile,
+    what was read may be wrong.
 
     A program that was killed leaves its -wal file behind. Then SQLite writes the -shm file again for
     every reader, with the same bytes. `keep_index` prevents that, so that looking at a database
-    cannot seem to be a change to it.
+    cannot seem to be a change to it. It also means that a -shm file is never made.
+
+    Once SQLite has read something, the program cannot remove these files. If it does so just before
+    that, this fails, and SQLite can leave an empty -wal file, which the next look ignores.
     """
-    log = path.with_name(f"{path.name}-wal")
-    in_use = log.exists()
+    log, index = (path.with_name(f"{path.name}-{end}") for end in ("wal", "shm"))
+
+    def is_in_use():
+        try:
+            return log.stat().st_size > 0 or index.exists()
+        except OSError:
+            return False
+
+    in_use = is_in_use()
     db = sqlite3.connect(
         f"{path.as_uri()}?mode=ro{'' if in_use else '&immutable=1'}{'&readonly_shm=1' if keep_index else ''}",
         uri=True, timeout=1, isolation_level=None
     )
     try:
         db.execute("BEGIN")
+        # BEGIN alone reads nothing.
+        db.execute("PRAGMA schema_version").fetchone()
         yield db
     finally:
         db.close()
-    if not in_use and log.exists():
+    if not in_use and is_in_use():
         raise sqlite3.OperationalError("the database was opened while it was read")
 
 

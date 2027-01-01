@@ -10,21 +10,23 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 import isolated  # noqa: F401
 from make_fixtures import (
-    CURSOR, NOTES, SIZES, THIRD, CursorAgent, cursor_events, cursor_time, cursor_usage, make_cursor)
+    CURSOR, NOTES, SIZES, THIRD, CursorAgent, cursor_events, cursor_ms, cursor_time, cursor_usage, make_cursor, proto)
 from stintd import cli, live, t3code
 from stintd.cursor import Cursor
 from stintd.events import Tokens
 from stintd.grok import Grok
 from stintd.grok_app import GrokApp
+from stintd.guard import Guarded
 from stintd.orchestrator import Look, Origin
 from stintd.pricing import use as use_prices
 from stintd.sources import default_directory, inner_folder_hint, open_sources, source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
-from stintd.transcript import parse_time
+from stintd.transcript import parse_time, read_only
 from stintd.watcher import Watcher
 from test_live import Live
 
@@ -110,7 +112,7 @@ class Fixtures(Case):
             "run-1-q1/call-1\nfc-1": ("Read", True, "no such file"), "run-1-q1/call-2": ("Shell", False, "12 b.txt"),
             # The same id as in the run before.
             "run-1-q2/call-1\nfc-1": ("Grep", False, "b.txt"),
-            "run-1-q3/call-3": ("unknown", False, None), "run-3-t1/0": ("unknown", False, None)})
+            "run-1-q3/call-3": ("unknown", False, None), "run-3-t1/#0": ("unknown", False, None)})
         self.assertEqual({t.turn_id for t in self.tools.values()}, {"run-1-q1", "run-1-q2", "run-1-q3", "run-3-t1"})
         self.assertEqual((self.tools["run-1-q1/call-2"].start_ns - DAY, self.tools["run-1-q1/call-2"].end_ns - DAY),
                          (2 * SECOND, 5 * SECOND))
@@ -252,6 +254,102 @@ class Reading(Case):
         agent.store.write_bytes(kept)
         self.assertEqual(collector.collect(DAY + 600 * SECOND), (2, []))
 
+    def test_damaged_messages_are_named(self):
+        """Also when SQLite can read them, and only what is in them is damaged."""
+        agent = self.agent()
+        agent.ask("q1", 0, "Hello")
+        agent.turns[-1][1] = agent.blob(b"\x0a\x7fsecret")
+        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2))
+        with self.assertRaises(ValueError) as caught:
+            self.read()
+        self.assertEqual(str(caught.exception), f"cannot read {agent.store}: damaged protobuf data")
+
+    def test_messages_are_only_opened_for_a_run_that_ended(self):
+        agent = self.agent()
+        agent.run("q1", "RUNNING", 0, checkpoint=False)
+        with mock.patch("stintd.cursor.read_only", wraps=read_only) as opened:
+            self.assertEqual(len(self.read()), 1)
+            self.assertEqual([call.args[0] for call in opened.call_args_list], [agent.index])
+            agent.run("q1", "ERROR", 0, 1, checkpoint=False)
+            opened.reset_mock()
+            follower = self.source.follow(agent.index)
+            follower.forget(follower.update().events())
+            agent.run("q2", "RUNNING", 2, checkpoint=False)
+            follower.update()
+            self.assertEqual([call.args[0] for call in opened.call_args_list], [agent.index, agent.store, agent.index])
+
+    def test_a_tool_that_only_has_an_end(self):
+        """It can be before the run started. A source may not say that a tool ends before it starts."""
+        agent = self.agent()
+        agent.ask("q1", 10, "Hello")
+        agent.turns[-1][2].append(agent.blob(proto(f2=proto(f57=b"call-1", f60=cursor_ms(5)))))
+        agent.run("q1", "FINISHED", 10, 12, cursor_usage(5, 0, 0, 2))
+        found = Guarded(Cursor, self.source.directory).read(agent.index)
+        self.assertEqual([(t.start_ns - DAY, t.end_ns - DAY) for t in found.tool_calls], [(10 * SECOND, 10 * SECOND)])
+
+    def test_a_tool_id_that_is_used_again_in_a_run(self):
+        agent = self.agent()
+        agent.ask("q1", 0, "Hello")
+        agent.reply(1, 2, None, [("c", "Read", 2, 3, "one", True), ("c", "Glob", 2, 4, "two", False)])
+        agent.reply(5, 6, None, [("c", "Shell", 6, None, "", False)])
+        agent.reply(7, 8, None, [("c", "Grep", 8, 9, "three", False), ("c#2", "Write", 8, 9, "four", False)])
+        # The same words with the same id, so Cursor keeps them once and names them twice.
+        for start in (10, 20):
+            agent.reply(start, start + 1, None, [("d", "Edit", start, start + 1, "five", True)])
+        agent.run("q1", "FINISHED", 0, 30, cursor_usage(5, 0, 0, 2))
+        events = self.read()
+        self.assertCountEqual([(t.id, t.name, t.error, t.output) for t in events if t.type == "tool_call"], [
+            ("run-1-q1/c", "Read", True, "one"), ("run-1-q1/c#2", "Glob", False, "two"),
+            ("run-1-q1/c#3", "Shell", False, None), ("run-1-q1/c#4", "Grep", False, "three"),
+            ("run-1-q1/c#2#2", "Write", False, "four"),
+            ("run-1-q1/d", "Edit", True, "five"), ("run-1-q1/d#2", "Edit", True, "five")])
+        self.assertEqual([c.calls for c in events if c.type == "model_call"], [5])
+        store, collector = self.collector()
+        self.assertEqual(collector.collect(DAY + 60 * SECOND), (9, []))
+
+    def test_results_without_a_call_of_their_own(self):
+        """A second result of one call, and the result of a call that is not in the messages."""
+        agent = self.agent()
+        agent.ask("q1", 0, "Hello")
+        agent.reply(1, 2, None, [("c", "Read", 2, 3, "one", False)])
+        result = lambda tool_id, words: agent.say("tool", [
+            {"type": "tool-result", "toolCallId": tool_id, "toolName": "Late", "result": words}])
+        agent.messages.append(result("c", "again"))
+        agent.reply(4, 5, None, [("d", "Shell", 5, 6, "", False)], known=False)
+        agent.messages.append(result("d", "two"))
+        agent.run("q1", "FINISHED", 0, 30, cursor_usage(5, 0, 0, 2))
+        self.assertEqual([(t.id, t.name, t.output) for t in self.read() if t.type == "tool_call"],
+                         [("run-1-q1/c", "Read", "one"), ("run-1-q1/d", "Late", "two")])
+
+    def test_a_tool_without_an_id_is_not_mixed_up_with_another(self):
+        agent = self.agent()
+        agent.ask("q1", 0, "Hello")
+        agent.reply(1, 2, None, [("", "Read", 2, 3, "one", False), ("0", "Glob", 2, 3, "two", False), ("", "Read", 2, 3, "one", False)])
+        agent.run("q1", "FINISHED", 0, 30, cursor_usage(5, 0, 0, 2))
+        self.assertCountEqual([(t.id, t.name) for t in self.read() if t.type == "tool_call"],
+                              [("run-1-q1/#0", "unknown"), ("run-1-q1/0", "Glob"), ("run-1-q1/#2", "unknown")])
+
+    def test_an_upgrade_does_not_count_older_usage_as_new(self):
+        """Versions 1 and 2 of stintd's database were made before this source."""
+        home, upgraded = self.temp / "home", DAY + 900 * SECOND
+        self.source = Cursor(home / ".cursor")
+        agent = self.agent()
+        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5), checkpoint=False)
+        for version in (1, 2):
+            state = self.temp / f"{version}.db"
+            Store(state, "host", DAY - SECOND).close()
+            with closing(sqlite3.connect(state)) as db, db:
+                for table in ("roots", "days")[:3 - version]:
+                    db.execute(f"DROP TABLE {table}")
+                db.execute("DELETE FROM meta WHERE key IN ('identity', 'roots_ready')")
+                db.execute(f"PRAGMA user_version = {version}")
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                store = Store(state, "host", upgraded, [self.source])
+            self.addCleanup(store.close)
+            store.ensure_roots([self.source], upgraded)
+            self.assertEqual(Collector(store, [self.source], origins=lambda _: {}).collect(upgraded), (2, []))
+            self.assertEqual(store.counters(), [], version)
+
     def test_an_index_in_another_form(self):
         path = self.source.root / "w" / "sdk-agent-store" / "h" / "index.db"
         path.parent.mkdir(parents=True)
@@ -285,6 +383,64 @@ class Reading(Case):
         self.assertEqual(facts(), before)
         self.assertEqual(watcher.read(), (set(), False), "or the live view would look again for ever")
 
+    def files(self, path):
+        return {p.name.removeprefix(path.name): p.stat().st_size for p in path.parent.iterdir() if p.is_file()}
+
+    def test_an_empty_log_without_its_index(self):
+        """SQLite can leave one behind. Nothing is in it, and nothing may be added beside it."""
+        agent = self.agent()
+        agent.run("q1", "ERROR", 0, 1, checkpoint=False)
+        agent.index.with_name("index.db-wal").touch()
+        before = self.files(agent.index)
+        self.assertEqual(before["-wal"], 0)
+        for keep_index in (True, False):
+            with read_only(agent.index, keep_index) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone(), (1,))
+            self.assertEqual(self.files(agent.index), before)
+        self.assertEqual([e.id for e in self.read()], ["run-1-q1"])
+
+    def test_cursor_closes_just_before_the_database_is_opened(self):
+        """That look fails, and the next one works."""
+        agent = self.agent()
+        writer, connect = sqlite3.connect(agent.index), sqlite3.connect
+        writer.execute("SELECT * FROM runs").fetchall()
+        agent.run("q1", "ERROR", 0, 1, checkpoint=False)
+        self.assertGreater(self.files(agent.index)["-wal"], 0)
+
+        def closes(*args, **kwargs):
+            writer.close()
+            return connect(*args, **kwargs)
+
+        with mock.patch("stintd.transcript.sqlite3.connect", closes), self.assertRaisesRegex(ValueError, "cannot read"):
+            self.read()
+        self.assertNotIn("-shm", self.files(agent.index))
+        for _ in range(2):
+            self.assertEqual([e.id for e in self.read()], ["run-1-q1"])
+
+    def test_cursor_closes_after_the_database_is_opened(self):
+        """The first read comes before anything else, so Cursor keeps its log until the last one."""
+        agent = self.agent()
+        writer = sqlite3.connect(agent.index)
+        writer.execute("SELECT * FROM runs").fetchall()
+        agent.run("q1", "ERROR", 0, 1, checkpoint=False)
+        before = self.files(agent.index)
+        with read_only(agent.index, keep_index=True) as db:
+            writer.close()
+            self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone(), (1,))
+        self.assertEqual(self.files(agent.index), before)
+
+    def test_cursor_opens_the_database_while_it_is_read(self):
+        for empty_log in (False, True):
+            agent = self.agent(f"agent-{empty_log}")
+            if empty_log:
+                agent.index.with_name("index.db-wal").touch()
+            with self.assertRaisesRegex(sqlite3.OperationalError, "was opened"), read_only(agent.index, keep_index=True):
+                writer = sqlite3.connect(agent.index)
+                self.addCleanup(writer.close)
+                writer.execute("UPDATE agents SET name = 'x'")
+                writer.commit()
+            writer.close()
+
     def test_reading_while_cursor_writes(self):
         agent = self.agent()
         db = sqlite3.connect(agent.index)
@@ -311,6 +467,11 @@ class Folders(Case):
             self.assertIs(source.watches(parts), wanted, parts)
         found, path = source_for(index)
         self.assertEqual((found.id, found.directory, path), ("cursor", Path("/h/.cursor"), index))
+
+    def test_a_store_near_the_top(self):
+        for index in ("/sdk-agent-store/hash/index.db", "/w/sdk-agent-store/hash/index.db"):
+            found, path = source_for(index)
+            self.assertEqual((found.id, path), ("cursor", Path(index)))
 
     def test_it_shares_no_folder_with_grok(self):
         roots = {source.id: source.root for source in open_sources()}
@@ -394,10 +555,27 @@ class State(Live):
             agent.run("q1", status, 0, 1, checkpoint=False, resume=json.dumps({"owner": owner}))
         self.assertEqual([(s.session_id, s.state) for s in self.source.live(self.proc)], [("agent-zz-8", "working")])
 
+    def test_a_store_that_cannot_be_read_does_not_hide_the_others(self):
+        self.run_it("RUNNING")
+        damaged = self.source.root / "a" / "sdk-agent-store" / "h" / "index.db"
+        damaged.parent.mkdir(parents=True)
+        damaged.write_bytes(b"x" * 5000)
+        self.assertEqual(self.look(), [("working", 50)])
+        # Deleted after it was found.
+        gone = damaged.with_name("gone.db")
+        with mock.patch.object(Cursor, "find", return_value=[gone, self.agent.index]):
+            self.assertEqual(self.look(), [("working", 50)])
+
     def test_another_process_that_reads_the_messages(self):
         self.run_it("FINISHED", ended=5)
         self.open(pid=99)
         self.assertEqual(self.look(), [])
+
+    def test_a_start_time_in_another_form(self):
+        self.process(42, start=1)
+        for start, found in ((1, 1), (None, 1), (True, 0), (1.0, 0), ("1", 0)):
+            self.run_it("RUNNING", start=start)
+            self.assertEqual(len(self.look()), found, repr(start))
 
     def test_an_older_index_without_the_column(self):
         self.run_it("RUNNING")

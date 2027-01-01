@@ -332,25 +332,29 @@ def _cursor_owner(run_id, about, resume, proc):
     pid, ticks = as_count(owner.get("pid")), owner.get("startTimeTicks")
     start = process_start(pid, proc) if pid else None
     # A pid is used again, so the start time must match too. Cursor only leaves it out if it cannot read it.
-    return pid if start is not None and ticks in (None, int(start)) else None
+    return pid if start is not None and (ticks is None or type(ticks) is int and ticks == int(start)) else None
 
 
 def cursor(home=None, proc=PROC):
     sessions, locks = [], None
     for path in Cursor(home).find():
-        with read_only(path, keep_index=True) as db:
-            columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
-            if not columns:
-                # Cursor made the file just now.
-                continue
-            # Older versions do not have it.
-            resume = "r.resume" if "resume" in columns else "NULL"
-            rows = db.execute(f"""
-                SELECT a.agent_id, a.workspace_ref, a.metadata_json, r.run_id, r.status, r.started_at, r.updated_at, {resume}
-                FROM agents a JOIN runs r ON r.agent_id = a.agent_id AND r.turn_number = (
-                    SELECT max(turn_number) FROM runs WHERE agent_id = a.agent_id AND status != 'QUEUED')
-                ORDER BY a.agent_id
-            """).fetchall()
+        try:
+            with read_only(path, keep_index=True) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+                if not columns:
+                    # Cursor made the file just now.
+                    continue
+                # Older versions do not have it.
+                resume = "r.resume" if "resume" in columns else "NULL"
+                rows = db.execute(f"""
+                    SELECT a.agent_id, a.workspace_ref, a.metadata_json, r.run_id, r.status, r.started_at, r.updated_at, {resume}
+                    FROM agents a JOIN runs r ON r.agent_id = a.agent_id AND r.turn_number = (
+                        SELECT max(turn_number) FROM runs WHERE agent_id = a.agent_id AND status != 'QUEUED')
+                    ORDER BY a.agent_id
+                """).fetchall()
+        except (OSError, sqlite3.Error):
+            # It must not hide the others. The collector reports it.
+            continue
         for agent_id, cwd, about, run_id, status, started, updated, resume in rows:
             pid = _cursor_owner(run_id, about, resume, proc)
             if pid is None:
