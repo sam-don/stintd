@@ -65,6 +65,10 @@ class Validation(unittest.TestCase):
                 {"from": "2027-01-01", "input": 1, "output": 1},
             ]}}},
             {"models": {"a": {"input": 1, "output": 1, "fast_multiplier": 0}}},
+            # Leaving it out says the same.
+            {"models": {"a": {"input": 1, "output": 1, "fast_multiplier": None}}},
+            *({"models": {"a": {"input": 1, "output": 1, "fast_multiplier": 2, "long_prompt": {
+                "over": 9, "input": 1, "output": 1, "fast_multiplier": fast}}}} for fast in (0, -1, "2", True, [])),
         ]
         for data in bad:
             with self.subTest(data=data), self.assertRaises(ValueError):
@@ -314,6 +318,20 @@ class Commands(unittest.TestCase):
         code, _, err = self.run_cli("events", "missing.jsonl")
         self.assertEqual(code, 1)
 
+    def test_a_copy_of_a_price_that_is_partly_unknown(self):
+        """OpenAI publishes no price of Fast for a long prompt to these."""
+        for model in ("gpt-5.5", "gpt-5.4"):
+            for times in ((), ("--times", "2")):
+                with self.subTest(model=model, times=times):
+                    code, _, err = self.run_cli("prices", "set", "mine", "--like", model, *times)
+                    self.assertEqual((code, "fast_multiplier" in err), (0, False))
+                    self.assertEqual(self.run_cli("prices", "show", "mine")[0], 0)
+                    use_prices(load_user(self.home / "stintd")[0])
+                    for tokens, fast in ((1000, False), (1000, True), (300_000, False), (300_000, True)):
+                        cost = cost_nano_usd(model, Tokens(input=tokens), fast=fast)
+                        self.assertEqual(cost is None, fast and tokens > 1000)
+                        self.assertEqual(cost_nano_usd("mine", Tokens(input=tokens), fast=fast), cost and cost * (2 if times else 1))
+
     def test_broken_prices_stop_usage_and_events(self):
         write_prices(self.home / "stintd", {})
         (self.home / "stintd" / "prices.json").write_text("{", encoding="utf-8")
@@ -426,6 +444,32 @@ class CheckPrices(unittest.TestCase):
         code, lines = module.check(bundled, litellm, models_dev, "2026-12-28")
         self.assertEqual(code, 1)
         self.assertTrue(any("bundled has none" in line for line in lines))
+
+    def test_models_of_openai(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_prices", ROOT / "tools" / "check_prices.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        bundled = {"models": {"gpt-5.5": {"input": 5, "output": 30}, "gpt-5.4-mini": {"input": 1, "output": 4}}}
+        rates, cost = {"input_cost_per_token": 5e-6, "output_cost_per_token": 3e-5}, {"cost": {"input": 5, "output": 30}}
+        small = {"input_cost_per_token": 1e-6, "output_cost_per_token": 4e-6}, {"cost": {"input": 1, "output": 4}}
+        # One of them is only there with its provider, and one only with the date of the snapshot.
+        litellm = {"openai/gpt-5.5": rates, "gpt-5.4-mini-2026-03-05": small[0]}
+        models = {"gpt-5.5": cost, "gpt-5.4-mini": small[1]}
+        check = lambda: module.check(bundled, litellm, {"openai": {"models": models}}, "2026-12-28")
+        self.assertEqual(check(), (0, ["bundled prices match the datasets that were checked"]))
+        # Azure writes gpt-3.5 like this.
+        for name in ("gpt-5.5-2026-04-23", "gpt-35-turbo", "gpt-4o", "gpt-image-2"):
+            litellm[name], models[name] = rates, cost
+        code, lines = check()
+        self.assertEqual((code, [line.split(":")[1].strip() for line in lines]), (0, ["gpt-35-turbo", "gpt-4o", "gpt-image-2"]))
+        litellm["gpt-5.10-2026-12-01"], models["gpt-5.10"] = rates, cost
+        code, lines = check()
+        self.assertEqual((code, [line for line in lines if not line.startswith("notice:")][0].startswith("gpt-5.10:")), (1, True))
+        del litellm["gpt-5.10-2026-12-01"]
+        litellm["openai/gpt-5.5"], models["gpt-5.5"] = {**rates, "input_cost_per_token": 6e-6}, {"cost": {"input": 6, "output": 30}}
+        code, lines = check()
+        self.assertEqual((code, any("gpt-5.5.input" in line and "both datasets" in line for line in lines)), (1, True))
 
     def test_only_newer_family_models_fail(self):
         import importlib.util
