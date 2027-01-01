@@ -16,7 +16,8 @@ wrapper can do the same.
 - There is one row for each agent and session id. **An agent's own files win.** A hook only replaces the
   state when they say `unknown`, or when they say `working` and a newer hook says `blocked`. An old
   hook must not hide what the agent itself says now. What herdr and T3 Code know is applied after
-  that, as in [the design](../design.md#herdr-and-t3-code).
+  that, as in [the design](../design.md#herdr-and-t3-code). T3 Code also knows when its question was answered,
+  so its `working` ends a `blocked` from a hook.
 - If the agent's own files say that a process runs one session, a hook that names another session for it is not
   shown. Some agents also run the hooks in the settings of Claude Code, and would appear twice.
 - **No state lasts for ever.** A process is known by its id, start time, and boot, and its session goes

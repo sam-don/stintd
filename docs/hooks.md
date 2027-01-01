@@ -178,7 +178,7 @@ own sessions as `claude`.
 
 ### Grok Build, OpenCode, and Antigravity
 
-stintd reads their files. Grok's CLI does not save that it waits for a permission, and the
+stintd reads their files. Grok's CLI and SDK do not save that they wait for a permission, and the
 [documentation of its hooks](https://docs.grok.com/build/features/hooks) names no event for that
 either, so there is no snippet.
 

@@ -187,7 +187,8 @@ Any other agent or script can [say what it does](hooks.md) with `stintd hook`
 - It writes one file per session in `$XDG_STATE_HOME/stintd/live`, which only the user can open. So it
   works without the service, and the live view reads and watches that folder like any other.
 - There is one row per agent and session id. The agent's own files win, unless they say `unknown`, or
-  `working` while a newer hook says `blocked`. Then `state_source` is `hook`.
+  `working` while a newer hook says `blocked`. Then `state_source` is `hook`. In T3 Code, such a session
+  is `working` again as soon as T3 Code has the answer.
 - A session is gone with its process. Without news, `working` becomes `unknown` after an hour and
   `blocked` after twelve. Without a process, a session is listed for an hour.
 - `permission` is for the use of a tool, `question` for an answer, `approval` for a yes to a plan, and

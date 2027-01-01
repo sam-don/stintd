@@ -428,6 +428,65 @@ class Together(unittest.TestCase):
                     self.assertEqual(json.loads(lines.readline())["sessions"], [])
 
 
+class GrokSdk(unittest.TestCase):
+    """With a made-up store of Grok Build's SDK, alone and as T3 Code runs it."""
+
+    def setUp(self):
+        from make_fixtures import SIZES, SdkAgent
+        from stintd.grok_sdk import GrokSdk as Source
+        from test_orchestrator import Case as Programs
+
+        self.id, self.programs = SIZES, Programs("run")
+        self.programs.setUp()
+        self.addCleanup(self.programs.doCleanups)
+        folder, proc = self.programs.temp / ".cursor", self.programs.proc
+        self.programs.process(77, start=150, environ={"HC_TERMINAL_SOCKET": "x"})
+        owner = {"runId": "run-1-q1", "pid": 77}
+        SdkAgent(folder, SIZES).run("q1", "RUNNING", 0, checkpoint=False, resume=json.dumps({"owner": owner}))
+        self.source = SimpleNamespace(id="grok-sdk", name="grok sdk", configured="default", live=lambda _: Source(folder).live(proc))
+
+    def show(self):
+        sessions, problems = live.read_all(sources=[self.source], look=self.programs.look())
+        self.assertEqual(problems, [])
+        return [(s.session_id, s.state, s.reason, s.state_source, s.client, s.orchestrator) for s in sessions]
+
+    def test_its_own_store(self):
+        self.assertEqual(self.show(), [(self.id, "working", None, "native", "sdk", None)])
+        hook.push("grok", self.id, "blocked", "permission")
+        self.assertEqual(self.show(), [(self.id, "blocked", "permission", "hook", "sdk", None)])
+        hook.push("grok", self.id, "working")
+        self.assertEqual(self.show(), [(self.id, "working", None, "native", "sdk", None)])
+
+    def test_another_session_in_its_process(self):
+        said = hook.Push(Session("grok", "g2", "working", "hook", pid=77), 1)
+        with mock.patch.object(hook, "read", return_value=[said]):
+            # The process is in herdr, but it runs many sessions.
+            self.assertEqual(self.show()[1:], [("g2", "working", None, "hook", "sdk", None)])
+
+    def test_in_t3_code(self):
+        t3 = self.programs
+        t3.t3_server()
+        t3.t3_thread("a", driver="cursor", native=self.id)
+        t3.t3_turn("a", "running")
+        hook.push("grok", self.id, "working")
+        self.assertEqual(self.show(), [(self.id, "working", None, "native", "sdk", "t3code")])
+        t3.t3_request("a", "command")
+        self.assertEqual(self.show(), [(self.id, "blocked", "permission", "t3code", "sdk", "t3code")])
+        hook.push("grok", self.id, "blocked", "permission")
+        self.assertEqual(self.show(), [(self.id, "blocked", "permission", "hook", "sdk", "t3code")])
+        # Answered there, and the next hook only runs when the tool ends.
+        t3.t3_request("a", "command", status="resolved")
+        self.assertEqual(self.show(), [(self.id, "working", None, "t3code", "sdk", "t3code")])
+
+    def test_one_that_t3_code_and_a_hook_know(self):
+        t3 = self.programs
+        t3.t3_server()
+        t3.t3_thread("b", driver="cursor", native="b1")
+        t3.t3_turn("b", "running")
+        hook.push("grok", "b1", "working")
+        self.assertEqual(self.show()[1:], [("b1", "working", None, "hook", None, "t3code")])
+
+
 class Shell(unittest.TestCase):
     """Runs the real command, as an agent does."""
 

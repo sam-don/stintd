@@ -171,7 +171,9 @@ def _from_t3(session, other):
     if other is None or other.state == "unknown":
         return session
     better = (session.state == "unknown" or (other.state == "blocked" and session.state != "blocked")
-              or (other.state == "error" and session.state == "idle"))
+              or (other.state == "error" and session.state == "idle")
+              # It was answered in T3 Code, and the next hook only runs when the tool ends.
+              or (other.state == "working" and session.state == "blocked" and session.state_source == "hook"))
     if not better:
         return session
     return replace(session, state=other.state, state_source=other.state_source, reason=other.reason, since_ms=other.since_ms)

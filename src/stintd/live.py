@@ -421,12 +421,14 @@ def _add_pushed(sessions, pushed):
     found = list(sessions)
     # Such a process runs one session, so a hook that names another is old, or of another agent's settings.
     taken = {s.pid for s in sessions if isinstance(s, Session) and orchestrator.own_process(s)}
+    # Other processes run many, so they say nothing about what started each.
+    shared = {(s.agent, s.pid): s.client for s in sessions if isinstance(s, Session) and s.pid and not orchestrator.own_process(s)}
     for push in pushed:
         said = push.session
         same = [n for n, s in enumerate(found) if isinstance(s, Session) and (s.agent, s.session_id) == (said.agent, said.session_id)]
         if not same:
             if said.pid not in taken:
-                found.append(said)
+                found.append(replace(said, client=shared.get((said.agent, said.pid))))
             continue
         if len(same) > 1:
             # Open twice, so only the process can say which one this is about.
