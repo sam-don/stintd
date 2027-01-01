@@ -17,6 +17,7 @@ from stintd.pricing import cost_nano_usd, load_user, resolve, use as use_prices
 from stintd.settings import Settings
 from stintd.store import Counter, Store, counts
 from stintd.sync import Collector
+from stintd.transcript import parse_time
 from stintd.watcher import Watcher
 from test_sync import AFTER, BEFORE, HOUR, SyncCase
 
@@ -156,6 +157,16 @@ class Matching(unittest.TestCase):
             (500 * 100 + 50 * 500) * 11 // 10 + 20_000_000,
         )
         self.assertIsNone(cost_nano_usd("made-up-model", self.one))
+
+    def test_github_copilot_names(self):
+        for name, bundled in (("claude-sonnet-4.6", "claude-sonnet-4-6"), ("claude-opus-5.6", "claude-opus-5-6"),
+                              ("claude-sonnet-5", "claude-sonnet-5"), ("gpt-5.3-codex", "gpt-5.3-codex"), ("claude-opus-5.6-fast", None), ("made-up-4.6", None)):
+            entry, _, _, found = resolve(name)
+            self.assertEqual(found if entry else None, bundled, name)
+
+    def test_the_first_price_of_mai_code_2_ends(self):
+        for day, cost in (("2027-05-16", 50_000), ("2027-05-17", 100_000)):
+            self.assertEqual(cost_nano_usd("mai-code-2-flash", Tokens(input=1000), at_ns=parse_time(day)), cost)
 
     def test_bundled_results_stay_whole_numbers(self):
         from stintd.pricing import prices
