@@ -170,6 +170,8 @@ documented and it may change, so an unrecognised status is `unknown`.
   app crashes. A real cancel also sets a later time.
 - Codex does not write down that it waits for the user, so that shows as `working`. [Its hook](hooks.md#codex)
   adds `blocked`. A turn from before its process started was cut off by a crash, and is `idle`.
+- Gemini CLI is not in the table. Its files name no process and hold nothing open, so only [its hooks](hooks.md#gemini-cli)
+  say what it does. Its usage is read from its files.
 - Editors and T3 Code run Codex as a server with many sessions, so such a session has no process id.
 - A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.

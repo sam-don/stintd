@@ -63,8 +63,7 @@ and in a metric. So each agent is counted from exactly **one input**:
 
 | Agent | Default | Why |
 |---|---|---|
-| `claude`, `codex`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
-| `gemini-cli` | `logs` | Its token counts are in log records |
+| `claude`, `codex`, `gemini-cli`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
 | Every other agent | `traces` | The standard place for them |
 
 Data for an agent from any other input is accepted and not counted. The answer to the sender
@@ -147,6 +146,18 @@ called. stintd has the names from [the source of Codex](https://github.com/opena
 new version could change them. There are no turns.
 
 ## Gemini CLI
+
+stintd reads Gemini CLI's files, which also have the turns, the tools, and the project. But Gemini CLI also calls
+models for work of its own, and [does not write those calls down](events.md#gemini-cli). Its log records have them.
+So choose `logs` if the full number of tokens matters more to you. Each agent has one input, so the turns and tools
+are then missing:
+
+```bash
+stintd config input set gemini-cli logs
+```
+
+Until stintd could read the files, `logs` was the default. What was received then stays as it is, by the same rule
+as for [Codex](#codex).
 
 As variables, or in the `telemetry` block of `~/.gemini/settings.json`. The settings are from
 its

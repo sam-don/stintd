@@ -1,6 +1,6 @@
 # Live state from hooks
 
-stintd reads what most agents are doing from their own files. For an agent it cannot read, or
+stintd reads what most agents are doing from their own files. For an agent whose files do not say it, or
 for a script of your own, `stintd hook` says it instead. The session then shows up in
 `stintd status`, `stintd watch`, and the bar, with `state_source` `hook`.
 
@@ -11,7 +11,7 @@ stintd hook --agent gemini-cli --session "$id" --end
 ```
 
 It works whether or not the service runs. It only says what a session is *doing*. For its tokens
-and cost, see [Receiving telemetry](receiver.md).
+and cost, stintd needs [its files](events.md#what-each-agent-records) or [its telemetry](receiver.md).
 
 | Option | Meaning |
 |---|---|
@@ -101,6 +101,9 @@ In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`. Unti
 ### Gemini CLI
 
 *Tested in canary with Gemini CLI 0.74.1.*
+
+stintd reads the usage from Gemini CLI's own files, but they do not say what a session is doing. So without these
+hooks it is missing from `stintd status`.
 
 In `~/.gemini/settings.json`. It has no hook for an interrupted turn, so that one shows as `working`
 until the next prompt, or for an hour. It cleans the environment of its hooks, so if you moved

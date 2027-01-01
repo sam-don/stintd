@@ -3,7 +3,7 @@
 Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
-> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenAI Codex, OpenCode 2, and the
+> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenAI Codex, Gemini CLI, OpenCode 2, and the
 > CLI and desktop app of both Antigravity and Grok Build. It also reads Antigravity
 > sessions that T3 Code runs, and local agents that T3 Code and other programs run with
 > Grok Build's SDK. Grok Build was called Cursor before. The Grok CLI must be version 2:
@@ -34,7 +34,7 @@ is not. `--compact` fits a narrow pane, and a narrow terminal uses that layout a
 often it looks at the agents. The interval must be from 0.1 to 3600 seconds. `--once`
 prints one snapshot and exits. Press `q` or Ctrl-C to leave.
 
-An agent that stintd cannot read, such as Gemini CLI, or a script, can say what it is doing from its own
+An agent whose files do not say what it is doing, such as Gemini CLI, or a script, can say it from its own
 hooks. It is then listed like the others, and is gone when its process ends:
 
 ```bash
@@ -206,7 +206,7 @@ on. Prometheus needs `--web.enable-otlp-receiver`.
 ## Choose what to read
 
 Each agent has a source id, such as `claude` or `grok`. By default stintd reads the usual
-folder, which `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `T3CODE_HOME`, and the XDG variables can move. To also
+folder, which `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `GROK_HOME`, `T3CODE_HOME`, and the XDG variables can move. To also
 read another profile:
 
 ```bash
@@ -249,7 +249,7 @@ Deleting the file returns to the bundled prices within five minutes.
 ## Where it is going
 
 - **One small service** that reads several coding agents' local files, starting
-  with Claude, Codex, Antigravity, Grok, and OpenCode.
+  with Claude, Codex, Gemini CLI, Antigravity, Grok, and OpenCode.
 - **Traces and metrics** over OTLP to backends you run, with [Grafana dashboards](https://github.com/sam-don/stintd/tree/main/grafana).
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.

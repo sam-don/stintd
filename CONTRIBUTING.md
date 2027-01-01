@@ -21,7 +21,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   both. To test a newer agent, change its version in the docs and in
   `canary/pinned/<command>/package.json`, and run `npm install --package-lock-only --ignore-scripts` there.
 - To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
-- To change the Claude, Codex, Antigravity ACP, or Grok Build SDK parser, change
+- To change the Claude, Codex, Gemini CLI, Antigravity ACP, or Grok Build SDK parser, change
   `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
   For Antigravity CLI, Grok CLI, the desktop apps, OpenCode, and Cowork, change the
   made-up data in `tests/test_agents.py`, `tests/test_apps.py`, and
@@ -119,7 +119,8 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 ```
 
 - `agents.py` runs the real CLIs in an empty home folder against a fake model, and checks the
-  turn, tokens, tool, project folder and live state that stintd reads.
+  turn, tokens, tool, project folder and live state that stintd reads. The live state of Gemini CLI comes from
+  its snippet in [docs/hooks.md](docs/hooks.md), because its files do not say it.
 - `hooks.py` puts each snippet in an empty home folder, and checks what the hooks say, in which order, for
   which process, and what `stintd status` shows while the agent waits for a permission. It uses pinned
   versions, so that it fails when a snippet is wrong and not when an agent is new. It also fails when an agent
