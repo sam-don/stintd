@@ -1,6 +1,6 @@
 """Run the real agents against a fake model, and check that stintd understands them.
 
-    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex]
+    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex] [gemini-cli]
 
 Each agent gets an empty home folder, so your own sessions, settings and passwords are
 neither read nor changed. No account is needed. An agent that is not installed fails,
@@ -29,6 +29,13 @@ TIMEOUT_SECONDS = 60
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def only_nearby(url):
+    """The fake model is also a proxy that refuses every other server."""
+    nearby = "127.0.0.1,localhost"
+    proxies = {name: url for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for name in (proxy, proxy.lower())}
+    return {**proxies, "NO_PROXY": nearby, "no_proxy": nearby}
 
 
 def claude(home, url):
@@ -78,17 +85,28 @@ wire_api = "responses"
 [analytics]
 enabled = false
 """)
-    # It looks for plugins on GitHub with git. The fake model is also a proxy that refuses every other server.
-    nearby = "127.0.0.1,localhost"
-    proxies = {name: url for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for name in (proxy, proxy.lower())}
+    # It looks for plugins on GitHub with git.
     return ["exec", "--skip-git-repo-check", PROMPT], {
-        "CANARY_KEY": "canary", **proxies, "NO_PROXY": nearby, "no_proxy": nearby,
+        "CANARY_KEY": "canary", **only_nearby(url),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def gemini(home, url):
+    import hooks
+    # Its files do not say what it does, so the hooks in the docs do.
+    write(home / ".gemini/settings.json", {**hooks.AGENTS["gemini-cli"].settings, **hooks.snippets()["gemini-cli"]})
+    command = home / "bin" / "stintd"
+    write(command, f'#!/bin/sh\nPYTHONPATH="{SOURCE}" exec "{sys.executable}" -m stintd "$@"\n')
+    command.chmod(0o755)
+    # The fake model ignores this name. It is pinned only so that Gemini CLI does not pick one itself.
+    return ["-m", "gemini-3.5-flash-lite", "--approval-mode", "yolo", "-p", PROMPT], {
+        "GEMINI_API_KEY": "canary", "GOOGLE_GEMINI_BASE_URL": url, **only_nearby(url), "PATH": f"{command.parent}:{os.environ['PATH']}"}
 
 
 # {agent: (command, how to run it)}
 AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
-          "antigravity": ("agy", antigravity), "codex": ("codex", codex)}
+          "antigravity": ("agy", antigravity), "codex": ("codex", codex),
+          "gemini-cli": ("gemini", gemini)}
 
 
 def clean_environment(home, more=()):
