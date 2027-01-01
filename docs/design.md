@@ -159,6 +159,7 @@ documented and it may change, so an unrecognised status is `unknown`.
 |---|---|---|---|
 | Claude Code | The process in `<config>/sessions/<pid>.json` runs | `status` there is `busy` | `status` there is `waiting` |
 | Antigravity CLI and app | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
+| Codex | `thread-writer-locks/<id>.lock` is locked | Its last turn has no end, or that of a subagent | Only a hook or T3 Code knows |
 | Grok Build CLI 2 | `session-writers/<id>.lock` is locked | `grok-started-run` exists | The unfinished tool is `AskQuestion` |
 | Grok Build app | It works | Its last turn has no end, and the app runs | A tool of that turn is `pending` |
 | Grok Build SDK | It works, or its process has the agent's `store.db` open | Its last run is `RUNNING`, and the process that runs it exists | Only T3 Code knows |
@@ -167,6 +168,9 @@ documented and it may change, so an unrecognised status is `unknown`.
 - The kernel lists held locks in `/proc/locks`, so a killed agent never looks alive.
 - While a turn runs in the Grok Build app, its status already says `aborted`, in case the
   app crashes. A real cancel also sets a later time.
+- Codex does not write down that it waits for the user, so that shows as `working`. [Its hook](hooks.md#codex)
+  adds `blocked`. A turn from before its process started was cut off by a crash, and is `idle`.
+- Editors and T3 Code run Codex as a server with many sessions, so such a session has no process id.
 - A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.
 - An OpenCode or Grok Build app session is only listed during a turn, because they do not

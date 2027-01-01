@@ -21,3 +21,4 @@ old one. Add a new one that replaces it.
 16. [Receive OTLP on loopback, and count each agent from one input](0016-loopback-otlp-receiver.md)
 17. [Grok Build is one agent, whatever its parts are called](0017-grok-build-is-one-agent.md)
 18. [Hooks say what a session does through private files](0018-live-state-from-hooks.md)
+19. [Read Codex from its files, and count it from them](0019-codex-from-its-files.md)

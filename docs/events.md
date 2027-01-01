@@ -4,7 +4,7 @@ This is the contract between a source and everything after it, and a stable
 events format for comparing parser output. `stintd events FILE...`
 prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
-An implementation is correct when it turns `tests/fixtures/claude` and
+An implementation is correct when it turns `tests/fixtures/claude`, `tests/fixtures/codex`, and
 `tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte. The same goes for
 `tests/fixtures/grok-sdk`, whose databases `make_sdk()` in `tests/make_fixtures.py` writes.
 
@@ -31,7 +31,8 @@ An implementation is correct when it turns `tests/fixtures/claude` and
   `entrypoint: "t3-code"` is kept as a per-event hint for `t3code` covering only the turns and
   calls written under that entrypoint; it is used only when the session has no saved or live
   origin and live detection did not report it as seen running in neither orchestrator. Every
-  turn and call in T3 Code's Antigravity folders has the same hint, used in the same way. `agent`
+  turn and call in T3 Code's Antigravity folders, and in a Codex thread that T3 Code made, has the same
+  hint, used in the same way. `agent`
   and `client` stay as the agent's own files give them.
 - Events from the [OTLP receiver](receiver.md) have the `agent` that sent them. Ids that start with `otlp:` were
   made by stintd, from the trace and span or from the content of a record, and are not exported as the
@@ -55,7 +56,7 @@ One request and everything done in response.
 | `origin` | `human`, `agent`, `system`, or `unknown` |
 | `start_ns`, `end_ns` | From the request to the last output or tool result |
 | `outcome` | `completed`, `error`, `interrupted`, or `null` while it may be running |
-| `client` | The program it ran in, such as `cli`, `claude-desktop`, `cowork`, `sdk`, or `acp`, or `null` |
+| `client` | The program it ran in, such as `cli`, `app`, `ide`, `claude-desktop`, `cowork`, `sdk`, or `acp`, or `null` |
 | `orchestrator` | The program that ran the agent, `herdr` or `t3code`, or `null` when that is not known |
 | `project` | The full local folder the turn ran in, or `null` when the agent does not record one |
 | `title` | Session title when the agent records one, *content* |
@@ -99,15 +100,15 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | Grok Build SDK | OpenCode 2 |
-|---|---|---|---|---|---|---|
-| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its databases | Its database |
-| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | One sum per run | Each one |
-| `reasoning` | Yes | `null` | Yes | Not recorded | Yes | Yes |
-| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
-| Subagents | Yes | Yes | Not recognised yet | Yes | Not recognised yet | Yes |
-| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes, the name of the agent | Yes |
-| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes |
+| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | Grok Build SDK | OpenCode 2 | Codex |
+|---|---|---|---|---|---|---|---|
+| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its databases | Its database | Its rollout files |
+| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | One sum per run | Each one | Each one |
+| `reasoning` | Yes | `null` | Yes | Not recorded | Yes | Yes | Yes |
+| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
+| Subagents | Yes | Yes | Not recognised yet | Yes | Not recognised yet | Yes | Yes |
+| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes, the name of the agent | Yes | Yes (`session_index.jsonl`) |
+| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
@@ -134,6 +135,47 @@ agent does not say.
   changes the price only; the reported name is still exported.
 - An OpenCode session from before version 2 does not mark where turns end. There, a turn
   ends when the model stops.
+
+### Codex
+
+stintd reads the rollout files in `~/.codex/sessions` and `~/.codex/archived_sessions`, or below
+`$CODEX_HOME` ([decision 19](decisions/0019-codex-from-its-files.md)). The format is undocumented. It was
+read from Codex 0.180.0 and its source.
+
+| `client` | The program that made the session, in `originator` |
+|---|---|
+| `cli` | `codex-tui`, `codex_cli_rs`, or `codex_exec` |
+| `app` | `Codex Desktop`. **Not verified:** no session of the desktop app could be checked |
+| `ide` | `codex_vscode`, the editor extension |
+| `sdk` | `codex_sdk_ts`, and `T3 Code`, which is also a hint for `orchestrator` |
+| `null` | Anything else |
+
+- `originator` names who made the session. It stays the same when another program goes on with it.
+- A user's request or a review is a turn. Summarising the conversation and a shell command that the user
+  runs are not. The model call of a summary counts, without a turn.
+- `origin` is `human` for a request in the CLI, and `system` for one that Codex makes itself, for a
+  goal for example. T3 Code does not tell Codex who asked, so there it is `unknown`.
+- Since about version 0.154, Codex writes down each model call with its tokens. Before that, a call is the
+  increase of a running total.
+- Calls and tools of a subagent belong to the turn at the top. An automatic review of a command is a call
+  with the subagent name `guardian`. It is in two files and counts once.
+- A fork can begin with a copy of the other session. What was copied keeps its ids and counts once.
+- Only sessions of the CLI and `codex exec` in version 0.180.0 were checked with real files. The editor extension,
+  the SDK, T3 Code, subagents, forks, reviews, and older versions are known from source code only.
+- The cost is an estimate at OpenAI's public API price, not what a subscription charges. There is none for
+  a model without a published price, such as `codex-auto-review`, for Flex, for a cache write when OpenAI does not
+  publish its price, as with `gpt-5.5` and `gpt-5.4`, and for a review in a session that uses Fast.
+  Web searches have a price of their own, which is not in it.
+- Codex can run models of other makers, so a trace names no provider.
+- A tool has an error when Codex says that it failed. It does not say so for a command inside the tool that runs
+  code (`exec`), or for any command in a session whose `history_mode` is not `paginated`.
+
+Not read:
+
+- Rollouts that Codex has compressed (`.jsonl.zst`), because the standard library of Python 3.11 cannot open
+  them. Codex 0.180.0 only does this when it is turned on. `stintd doctor` says how many there are.
+- Sessions that are not saved (`--ephemeral`), and those in OpenAI's cloud.
+- A model call that was cut off or came without token counts. Codex does not write down what it used.
 
 ### Grok Build
 

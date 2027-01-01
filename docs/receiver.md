@@ -63,8 +63,8 @@ and in a metric. So each agent is counted from exactly **one input**:
 
 | Agent | Default | Why |
 |---|---|---|
-| `claude`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
-| `codex`, `gemini-cli` | `logs` | Their token counts are in log records |
+| `claude`, `codex`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
+| `gemini-cli` | `logs` | Its token counts are in log records |
 | Every other agent | `traces` | The standard place for them |
 
 Data for an agent from any other input is accepted and not counted. The answer to the sender
@@ -121,6 +121,18 @@ tokens, all shown as `cache_write_5m`, but **no cost**. Log events have both num
 `logs` if you want costs.
 
 ## Codex
+
+You rarely need this, because stintd reads Codex's files, which also have the turns and the project. It helps
+for sessions that Codex does not save, such as those with `--ephemeral`. But each agent has one input, so
+then only what Codex sends is counted:
+
+```bash
+stintd config input set codex logs
+```
+
+Until stintd could read the files, `logs` was the default. What was received then stays as it is. From the
+first thing that was received until the update, only logs count, even if the receiver was off for a part
+of that time. After the update the files count, unless you choose `logs`.
 
 In `~/.codex/config.toml`. Codex ignores this in the settings of a project. The settings are
 from its [documentation](https://learn.chatgpt.com/docs/config-file/config-advanced).

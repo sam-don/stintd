@@ -5,9 +5,9 @@ for a script of your own, `stintd hook` says it instead. The session then shows 
 `stintd status`, `stintd watch`, and the bar, with `state_source` `hook`.
 
 ```bash
-stintd hook --agent codex --session "$id" --state working --pid "$pid"
-stintd hook --agent codex --session "$id" --state blocked --reason permission
-stintd hook --agent codex --session "$id" --end
+stintd hook --agent gemini-cli --session "$id" --state working --pid "$pid"
+stintd hook --agent gemini-cli --session "$id" --state blocked --reason permission
+stintd hook --agent gemini-cli --session "$id" --end
 ```
 
 It works whether or not the service runs. It only says what a session is *doing*. For its tokens
@@ -48,7 +48,8 @@ another one is heard from, because `/clear` and `/resume` go on in the same proc
 
 ## Together with what stintd reads itself
 
-Claude Code, Antigravity, Grok Build, and OpenCode **need no hook**. If you add one anyway, each
+Claude Code, Antigravity, Grok Build, and OpenCode **need no hook**. Codex needs one only to show that it
+waits for a permission, which is not in its files. If you add a hook anyway, each
 session is still shown once, and the agent's own files win. A hook only counts when they say
 `unknown`, or when they say `working` and a newer hook says `blocked`. If herdr or T3 Code runs the
 session, what they know [comes after that](design.md#herdr-and-t3-code). Turning off a
@@ -71,6 +72,9 @@ source does not turn off hooks.
 ### Codex
 
 *Tested in canary with Codex 0.180.0, also an interrupted turn.*
+
+stintd reads from Codex's own files whether it works. These hooks add `blocked`, for a permission. Use all of them,
+because the later ones say that it no longer waits.
 
 In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`. Until then it skips them, and
 `codex exec` does not say so.
