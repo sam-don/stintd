@@ -267,7 +267,7 @@ class GrokBuild(Live):
         self.ask("a", "q", 0)
         self.message("a", "m", 1)
         self.about("a")
-        nowhere = dict.fromkeys(("HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME"), "/nonexistent")
+        nowhere = dict.fromkeys(("HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "COPILOT_HOME", "XDG_DATA_HOME"), "/nonexistent")
         # The folder for app data has another name on other systems.
         with mock.patch("sys.platform", "linux"), mock.patch.dict(os.environ, nowhere | {"XDG_CONFIG_HOME": str(self.temp)}), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
@@ -308,7 +308,7 @@ class Folders(unittest.TestCase):
         inside = {
             "claude": ".claude", "antigravity": ".gemini/antigravity-cli", "antigravity-app": ".gemini/antigravity",
             "antigravity-acp": ".t3/userdata/providers/antigravity", "grok": ".grok", "grok-sdk": ".cursor",
-            "opencode": ".local/share/opencode", "codex": ".codex"}
+            "opencode": ".local/share/opencode", "codex": ".codex", "copilot-cli": ".copilot"}
         for platform, environ, apps in (
             ("linux", {"HOME": "/h"}, "/h/.config"), ("darwin", {"HOME": "/h"}, "/h/Library/Application Support"),
             ("win32", {"USERPROFILE": "/h"}, "/h/AppData/Roaming"), ("win32", {"USERPROFILE": "/h", "APPDATA": "/a"}, "/a"),

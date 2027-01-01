@@ -27,7 +27,7 @@ UMask=0077
 WantedBy=default.target
 """
 # Settings a login shell may have that systemd does not.
-PASSED_ON = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "T3CODE_HOME")
+PASSED_ON = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "T3CODE_HOME")
 
 
 def passed_on(environ=os.environ, more=()):
