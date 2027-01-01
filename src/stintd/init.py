@@ -15,13 +15,13 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from stintd import cli, doctor, systemd
+from stintd import cli, doctor, gemini_telemetry, systemd
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
 from stintd.settings import (
     COMPRESSIONS, CREDENTIALS, DEFAULT_RECEIVER_PORT, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
-    check_ca_file, check_header_name, check_signal, new_receiver_token, only_writer, server,
+    check_ca_file, check_header_name, check_signal, new_receiver_token, only_writer, receiver_hash, server,
 )
 from stintd.registry import source_ids
 from stintd.sources import folder_problem, open_sources, resolved_directories
@@ -74,6 +74,9 @@ def add_arguments(parser):
     parser.add_argument("--otlp-receiver", choices=("on", "off"),
                         help="let programs on this computer send their telemetry to stintd (default: off)")
     parser.add_argument("--otlp-receiver-port", type=int, help=f"its port (default: {DEFAULT_RECEIVER_PORT})")
+    parser.add_argument("--gemini-telemetry", choices=("on", "off"),
+                        help="change Gemini CLI's settings so that it sends stintd the calls that its files do not have, "
+                             "or undo that. on also turns on the receiver")
     parser.add_argument("--clear-backend", action="store_true", help="let --mode local remove the saved addresses")
     parser.add_argument("--install-service", action="store_true", help="install and start the background service")
 
@@ -189,6 +192,8 @@ class Wizard:
         self.old_urls = {signal: draft.url(signal) for signal in SIGNALS}
         # A new token for the receiver, to show once it is saved.
         self.token = None
+        # The settings of Gemini CLI, one for each of its folders.
+        self.gemini = []
 
     # Questions
 
@@ -536,29 +541,162 @@ class Wizard:
     def receiver(self):
         """Whether programs on this computer may send to stintd. Only a yes turns it on."""
         args, draft = self.args, self.draft
+        self.find_gemini(draft.receiver()[1])
         if args.otlp_receiver_port is not None:
             draft.set_receiver_port(args.otlp_receiver_port)
         was_on, port = draft.receiver()
-        on = was_on
+        gemini = self.ask_gemini(port)
+        self.receive(gemini, was_on, port)
+        self.change_gemini(gemini, was_on, port)
+
+    def receive(self, gemini, was_on, port):
+        """Turn the receiver on or off. Gemini CLI's telemetry needs it, so that is not asked again."""
+        args, draft = self.args, self.draft
+        on = was_on or bool(gemini)
         if args.otlp_receiver is not None:
             on = args.otlp_receiver == "on"
-        if self.asks and (args.otlp_receiver is None or on and not was_on):
+        if self.asks and not gemini and (args.otlp_receiver is None or on and not was_on):
             say()
             say("Receiver\nPrograms on this computer can send their own OpenTelemetry data to stintd, at "
                 f"http://127.0.0.1:{port}. Only agents whose files stintd cannot read, and scripts, need this.")
-        if self.asks and args.otlp_receiver is None:
+        if self.asks and not gemini and args.otlp_receiver is None:
             on = self.confirm("Turn on the receiver?" if not was_on else "Keep the receiver on?", was_on)
         if on == was_on:
             return
         try:
             draft.set_receiver(on)
         except ValueError as error:
-            if args.otlp_receiver is not None:
+            if args.otlp_receiver is not None or args.gemini_telemetry is not None:
                 raise
             say(f"The receiver stays off: {error}.")
             return
         if on and self.asks:
             self.receiver_token()
+
+    def find_gemini(self, port):
+        """Read the settings of Gemini CLI, if it is here."""
+        given, config = self.args.gemini_telemetry, self.draft.load()
+        folders = [path for _, path in resolved_directories("gemini-cli", config) if folder_problem(path) is None]
+        try:
+            found = [gemini_telemetry.GeminiSettings(path, port) for path in dict.fromkeys(folders)]
+        except (OSError, ValueError) as error:
+            if given is not None:
+                raise
+            if self.asks:
+                say(f"\nGemini CLI\n{error}. {cli.RECEIVER_HELP}#gemini-cli says how to do it by hand.")
+            return
+        if given == "on" and not found:
+            raise ValueError("--gemini-telemetry on needs Gemini CLI, and its folder was not found")
+        if given == "on" and not config.sources["gemini-cli"].enabled:
+            raise ValueError("--gemini-telemetry on needs the source gemini-cli, which is disabled")
+        if config.sources["gemini-cli"].enabled or any(settings.is_on for settings in found):
+            self.gemini = found
+
+    def ask_gemini(self, port):
+        """Whether Gemini CLI may send its telemetry here. None leaves it as it is."""
+        given, was_on = self.args.gemini_telemetry, any(settings.is_on for settings in self.gemini)
+        if not self.gemini or given is None and not self.asks:
+            return None
+        if given == "off":
+            return False
+        if self.args.otlp_receiver == "off":
+            # Only the other answer makes sense then.
+            if was_on and self.confirm("Gemini CLI sends its telemetry to the receiver. Turn that off too?", True):
+                return False
+            return None
+        others = list(dict.fromkeys(filter(None, (settings.elsewhere() for settings in self.gemini))))
+        say("\nGemini CLI\nIts files leave out the model calls that it makes for itself, such as web searches and "
+            "summaries. Its telemetry has them, so with both stintd counts everything but failed attempts.\n"
+            f"This turns on stintd's receiver at {gemini_telemetry.endpoint(port)}, for programs on this computer only, and "
+            "changes these settings of Gemini CLI:")
+        for settings in self.gemini:
+            say(f"  {settings.path}")
+        say("    telemetry: enabled, target, otlpEndpoint, otlpProtocol, and logPrompts, which is off so that no prompts "
+            f"are sent. otlpHeaders if the receiver has a token\n  All else is kept, with a copy of the file beside it as "
+            f"{gemini_telemetry.BACKUP}. A no to this question undoes it later.\n"
+            "While stintd does not run, Gemini CLI takes some seconds longer to end, and prints errors.")
+        for other in others:
+            say(f"Gemini CLI now sends its telemetry to {other}. That would stop.")
+        if given == "on":
+            return True
+        if was_on:
+            return self.confirm("Keep the telemetry of Gemini CLI to stintd on?", True)
+        return self.confirm("Turn on the telemetry of Gemini CLI to stintd?", not others)
+
+    def change_gemini(self, wanted, receiver_was_on, port):
+        """Change the settings of Gemini CLI in memory. Without the receiver there is nothing to send to."""
+        if wanted and self.draft.receiver()[0]:
+            token = self.gemini_token()
+            if token is not False:
+                for settings in self.gemini:
+                    settings.turn_on(port, token)
+                return
+            say("The telemetry of Gemini CLI stays as it is.")
+            if not receiver_was_on:
+                self.draft.set_receiver(False)
+            return
+        for settings in self.gemini:
+            if settings.is_on and wanted is not None:
+                settings.turn_off(port)
+
+    def gemini_token(self):
+        """The token that Gemini CLI has to send, None if there is none, or False if nobody knows it."""
+        saved = self.draft.receiver_token()
+        if saved is None:
+            return None
+        for token in (self.token, *(settings.token() for settings in self.gemini)):
+            if token and receiver_hash(token) == saved:
+                return token
+        if not self.asks:
+            raise ValueError("Gemini CLI would need the receiver's token, and stintd saves only its hash. Run `stintd init` "
+                             "without --non-interactive to type it")
+        kind = self.choose("Gemini CLI needs the token of the receiver, and stintd saved only its hash.", {
+            "saved": "type the saved token", "new": "make a new one, which every other program then needs too",
+            "skip": "leave Gemini CLI as it is",
+        }, "saved")
+        if kind == "skip":
+            return False
+        if kind == "new":
+            self.token = new_receiver_token()
+            self.draft.set_receiver_token(self.token)
+            return self.token
+        while receiver_hash(token := self.secret("Token: ")) != saved:
+            say("  that is not the saved token")
+        return token
+
+    def gemini_state(self):
+        """What became of the telemetry of Gemini CLI, for the summary."""
+        receiving, port = self.draft.receiver()
+        for settings in self.gemini:
+            if settings.changed:
+                say(f"  {'gemini-cli':<12}  telemetry to stintd {'on' if settings.sends_to(port) else 'off'}, in {settings.path}")
+            elif settings.is_on and not (receiving and settings.sends_to(port)):
+                say(f"  {'gemini-cli':<12}  still sends its telemetry to a port where stintd does not listen. "
+                    "Use --gemini-telemetry on or off")
+
+    def save(self):
+        """Write everything that changed, or nothing."""
+        done = []
+        try:
+            for settings in self.gemini:
+                if settings.changed:
+                    done.append(settings)
+                    settings.save()
+            self.draft.save()
+        except BaseException:
+            try:
+                for settings in done:
+                    settings.revert()
+            except OSError as error:
+                raise ValueError(f"saving failed, and {settings.path} could not be put back: {error.strerror}. The file as it "
+                                 f"was may be in {settings.backup}") from None
+            raise
+        if self.draft.changed():
+            say(f"Saved in {self.draft.directory}.")
+        for settings in done:
+            say(f"Changed {settings.path}. Gemini CLI reads it when it starts.")
+        if names := done and gemini_telemetry.variables():
+            say(f"These variables are set, and Gemini CLI prefers them to its settings: {', '.join(names)}")
 
     def receiver_token(self):
         """Offer a token while the receiver is new, because no program has to change for it yet."""
@@ -624,6 +762,7 @@ class Wizard:
         if config.otlp_receiver:
             token = "with a token" if config.otlp_receiver_token else "without a token"
             say(f"  {'receiver':<12}  http://127.0.0.1:{config.otlp_receiver_port} ({token})")
+        self.gemini_state()
         off = [source_id for source_id in source_ids() if not config.sources[source_id].enabled]
         if off:
             say(f"  {'disabled':<12}  {', '.join(off)}")
@@ -632,28 +771,37 @@ class Wizard:
                 say(f"  {note}")
 
     def service(self):
+        """Install the service if the user wants it. Return whether it runs."""
         if doctor.is_running(state_dir()):
             say("The service is already running. It notices changed settings by itself.")
-            return
+            return True
         if systemd.unit_path().exists():
             say("The service is already installed, but it is not running. "
                 "See why with `journalctl --user -u stintd`.")
-            return
+            return False
         if not self.args.install_service:
             if not self.asks:
                 say("The service is not installed. Start it with `stintd service install`.")
-                return
+                return False
             if not self.confirm("Install the background service, and start it now and at every login?", True):
                 say("Start it later with `stintd service install`, or use `stintd run`.")
-                return
+                return False
         try:
             if shutil.which("systemctl") is None:
                 raise RuntimeError("systemd is not available, so use `stintd run` instead")
             say(systemd.install())
+            return True
         except (OSError, RuntimeError, ValueError) as error:
             forget_failed_install()
             say(f"The service was not started: {error}\nThe settings are saved. "
                 "`stintd run` does the same work in the foreground.")
+            return False
+
+    def warn_gemini(self):
+        """Gemini CLI waits for a receiver that is not there."""
+        if any(settings.sends_to(self.draft.receiver()[1]) for settings in self.gemini):
+            say("Until stintd runs, Gemini CLI takes some seconds longer to end, and prints errors about its telemetry. "
+                "If you do not want to start stintd, undo that with `stintd init` and a no to Gemini CLI's telemetry.")
 
 
 def forget_failed_install():
@@ -707,6 +855,8 @@ def refuse_unused(args, mode, preset):
     needs = {"region": "--preset grafana-cloud", "instance_id": "--preset grafana-cloud"}
     needs |= {f"{signal}_{option}": "--preset custom" for signal in SIGNALS for option in OPTIONS}
     given = {name: needed for name, needed in needs.items() if getattr(args, name) is not None}
+    if args.gemini_telemetry == "on" and args.otlp_receiver == "off":
+        raise ValueError("--gemini-telemetry on needs the receiver, so leave out --otlp-receiver off")
     if args.preset is not None and mode == "local":
         raise ValueError("--preset needs --mode otlp")
     for name, needed in given.items():
@@ -750,13 +900,12 @@ def prepare(args):
     if problem:
         raise ValueError(problem)
     wizard.summary()
-    if not draft.changed():
+    if not draft.changed() and not any(settings.changed for settings in wizard.gemini):
         say("Nothing to change.")
     elif wizard.asks and not wizard.confirm("Save these settings?", True):
         return None
     else:
-        draft.save()
-        say(f"Saved in {draft.directory}.")
+        wizard.save()
         wizard.show_token()
     return wizard
 
@@ -781,7 +930,8 @@ def run(args):
         say()
         failed = check()
         say()
-        wizard.service()
+        if not wizard.service():
+            wizard.warn_gemini()
     except (EOFError, KeyboardInterrupt):
         print("\nstintd: stopped. The settings are saved, but setup did not finish.", file=sys.stderr)
         return 1
