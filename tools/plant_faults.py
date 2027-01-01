@@ -50,7 +50,7 @@ TARGETS = {
     "pricing": ("pricing",),
     # Every module that reads an agent's files, and the helpers they share.
     "parsers": (
-        "antigravity", "claude_state", "claude_transcript", "cursor", "grok", "grok_app", "opencode", "transcript", "wire",
+        "antigravity", "claude_state", "claude_transcript", "grok", "grok_app", "grok_sdk", "opencode", "transcript", "wire",
         "orchestrator", "herdr", "processes", "t3code", "source", "registry", "guard",
     ),
 }

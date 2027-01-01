@@ -34,8 +34,8 @@ def folders():
 
 
 def _own_process(session):
-    """Whether the pid is the session's alone. Apps and servers run many sessions in one process."""
-    return bool(session.pid) and session.client != "app" and session.agent not in ("opencode", "cursor")
+    """Whether the pid is the session's alone. Apps, servers, and programs that use an SDK can run many."""
+    return bool(session.pid) and session.client not in ("app", "sdk") and session.agent != "opencode"
 
 
 class Look:
@@ -118,8 +118,9 @@ class Look:
         shown = {(s.agent, s.session_id) for s in sessions}
         extra = [_from_terminal(replace(session, orchestrator=herdr.NAME), terminal) for session, terminal in in_terminals
                  if self._orchestrator(session) == herdr.NAME]
-        # T3 Code runs Antigravity in folders of its own, which are a source of their own.
-        apart = {"antigravity": "antigravity-acp"}
+        # T3 Code runs Antigravity in folders of its own, and Grok Build with its SDK. Each is a source
+        # of its own.
+        apart = {"antigravity": "antigravity-acp", "grok": "grok-sdk"}
         named = [(session, session.agent) for session in extra]
         named += [(session, apart.get(session.agent, session.agent)) for session in self.open]
         for session, source in named:

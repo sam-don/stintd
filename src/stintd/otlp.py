@@ -20,7 +20,8 @@ SCOPE = {"name": "stintd", "version": __version__}
 # The attributes that hold content.
 MESSAGE_CONTENT = ("stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages")
 TOOL_CONTENT = ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
-PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai", "grok": "x_ai"}
+# Grok Build is not here, because it also runs models of other makers.
+PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai"}
 PROJECT_MODES = ("none", "folder", "full")
 DEFAULT_PROJECT = "none"
 PROJECT_NAME = "stintd.project.name"
@@ -115,6 +116,13 @@ def project_attributes(path, mode, home=None, homes=None):
     return found
 
 
+def _provider(agent, model):
+    """Who serves the model of a call, or None when that is not known."""
+    if agent == "grok":
+        return "x_ai" if (model or "").startswith("grok-") else None
+    return PROVIDERS.get(agent)
+
+
 def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None, homes=None):
     """One span. Its ids depend only on the event, so sending twice is harmless."""
     event = filter_content(event, content)
@@ -157,7 +165,7 @@ def span(event, content=DEFAULT_CONTENT, project_path=DEFAULT_PROJECT, home=None
         attributes = {
             "gen_ai.operation.name": "chat",
             **common,
-            "gen_ai.provider.name": event.provider or PROVIDERS.get(agent),
+            "gen_ai.provider.name": event.provider or _provider(agent, event.model),
             "stintd.client": event.client,
             "stintd.orchestrator": event.orchestrator,
             "gen_ai.request.model": event.model,

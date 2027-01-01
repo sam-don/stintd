@@ -17,9 +17,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 - A test module that uses stintd starts with `import isolated`, which points every folder
   at an empty one, so no test reads your own sessions or history.
 - To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
-- To change the Claude, Antigravity ACP, or Cursor parser, change
+- To change the Claude, Antigravity ACP, or Grok Build SDK parser, change
   `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
-  For Antigravity CLI, Grok, the desktop apps, OpenCode, and Cowork, change the
+  For Antigravity CLI, Grok CLI, the desktop apps, OpenCode, and Cowork, change the
   made-up data in `tests/test_agents.py`, `tests/test_apps.py`, and
   `tests/test_opencode_cowork.py`.
 - The daemon uses only Python's standard library.
@@ -124,5 +124,5 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
   Run `agents.py grok` on a computer that has it.
 - **Hosted backends are not covered,** because the canary uses no accounts. Their recipes are
   marked "from documentation".
-- **Not covered at all:** Cursor, whose SDK only works with an account, the desktop apps, sessions
+- **Not covered at all:** Grok Build's SDK, which only works with an account, the desktop apps, sessions
   that wait for a permission or a question, and subagents.

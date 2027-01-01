@@ -6,7 +6,7 @@ Prometheus.
 > **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenCode 2, and the
 > CLI and desktop app of both Antigravity and Grok Build. It also reads Antigravity
 > sessions that T3 Code runs, and local agents that T3 Code and other programs run with
-> Cursor's SDK. The Grok CLI must be version 2:
+> Grok Build's SDK. Grok Build was called Cursor before. The Grok CLI must be version 2:
 > xAI's public installer still gives version 1, which stintd cannot read. stintd
 > reads sessions on Linux and sends them to Tempo and Prometheus, with [dashboards](https://github.com/sam-don/stintd/tree/main/grafana) for Grafana. The apps
 > described below are planned.
@@ -167,8 +167,8 @@ Agents
   off   claude cowork  not found
   ok    antigravity    last change 1d ago
   off   grok           not found
+  off   grok sdk       not found
   off   opencode       not found
-  off   cursor         not found
 
 Service
   ok    service        running
@@ -229,7 +229,7 @@ Deleting the file returns to the bundled prices within five minutes.
 ## Where it is going
 
 - **One small service** that reads several coding agents' local files, starting
-  with Claude, Antigravity, Grok, OpenCode, and Cursor.
+  with Claude, Antigravity, Grok, and OpenCode.
 - **Traces and metrics** over OTLP to backends you run, with [Grafana dashboards](https://github.com/sam-don/stintd/tree/main/grafana).
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.

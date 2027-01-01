@@ -6,7 +6,7 @@ prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
 An implementation is correct when it turns `tests/fixtures/claude` and
 `tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte. The same goes for
-`tests/fixtures/cursor`, whose databases `make_cursor()` in `tests/make_fixtures.py` writes.
+`tests/fixtures/grok-sdk`, whose databases `make_sdk()` in `tests/make_fixtures.py` writes.
 
 ## Shared rules
 
@@ -93,30 +93,21 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | OpenCode 2 | Cursor |
+| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | Grok Build SDK | OpenCode 2 |
 |---|---|---|---|---|---|---|
-| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its database | Its databases |
-| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | Each one | One sum per run |
+| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its databases | Its database |
+| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | One sum per run | Each one |
 | `reasoning` | Yes | `null` | Yes | Not recorded | Yes | Yes |
 | Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
-| Subagents | Yes | Yes | Not recognised yet | Yes | Yes | Not recognised yet |
-| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes | Yes, the name of the agent |
+| Subagents | Yes | Yes | Not recognised yet | Yes | Not recognised yet | Yes |
+| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes, the name of the agent | Yes |
 | Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes |
 
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
-- When a Grok CLI turn is cut off, by Ctrl+C or a closed terminal for example, Grok ends it
-  without writing down its tokens. Its `tokens` is `null`, so its usage is missing from the
-  totals. After a crash the turn has no end either, until another one begins.
 - An Antigravity summary of the conversation has tokens but no model.
-- Grok charges more for a prompt of 200,000 tokens or more. Single prompts are not
-  recorded, so the average prompt of the turn decides, and the price is less certain.
-- A Grok turn that was undone still counts, because its tokens were used. Its `origin`
-  is `unknown`.
 
-- The Grok Build app, once called Cursor, has a place for token counts but leaves them at
-  zero. So `tokens` is `null`, its turns have no cost, and `stintd usage` leaves them out.
-- `client` is `cli` or `app` for Antigravity and Grok, and `acp` for Antigravity's ACP server.
+- `client` is `cli` or `app` for Antigravity, and `acp` for its ACP server.
   That is how T3 Code runs Antigravity, with data folders of its own:
   `~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp`, or below `$T3CODE_HOME`.
 - Claude Desktop's Code tab shares Claude Code's folder. `client` tells them apart.
@@ -135,30 +126,55 @@ agent does not say.
 - When a model has no known price, OpenCode's own figure is used if it has one.
 - A Bedrock ARN reported as a model name can contain an AWS account id. An alias
   changes the price only; the reported name is still exported.
-- Cursor means the local agents that programs run with Cursor's SDK, such as T3 Code, which keeps them
-  in `~/.cursor/projects/<workspace>/sdk-agent-store`. Their `client` is `sdk`. One run is one turn, and
-  `model` is the one the program asked for, whoever makes it.
-- Cursor writes the tokens of a run when it ends. A run that was cut off can have none, and then its
-  `tokens` is `null`. A run that is still going, or whose process was killed, is saved once Cursor marks
-  its end, which it does when the agent is next used. Then the turn ends with its last step.
-- Cursor does not record a cost, so it is estimated at the public API price. That is not what Cursor
-  charges.
-- T3 Code names a Cursor agent after an id of its own. That is not a title, so `title` is `null`.
-- Not read, because nothing could be checked against real data: the older `~/.cursor/chats` and
-  `~/.cursor/acp-sessions` of Cursor's command line, agents whose program uses a store of its own, and
-  Cursor's cloud agents. On Linux, what the desktop app keeps in `~/.config/Cursor` is read as the Grok
-  Build app.
 - An OpenCode session from before version 2 does not mark where turns end. There, a turn
   ends when the model stops.
 
+### Grok Build
+
+Cursor became the Grok Build desktop app on 30 November 2026, and its command line merged into
+Grok Build's. Folders, packages, and T3 Code still say "Cursor". In stintd all of it is one agent,
+`grok`, and `client` says which part ran ([decision 17](decisions/0017-grok-build-is-one-agent.md)):
+
+| `client` | Source id | What it is | Read from |
+|---|---|---|---|
+| `cli` | `grok` | Grok Build CLI 2 | `~/.grok/agent-host/sessions`, or below `$GROK_HOME` |
+| `app` | `grok-app` | The editor of the desktop app | `Cursor/User/globalStorage/state.vscdb` in the folder for app data, `~/.config` on Linux |
+| `sdk` | `grok-sdk` | Local agents that a program runs with `@cursor/sdk`, as T3 Code does | `~/.cursor/projects/<workspace>/sdk-agent-store` |
+
+- Grok Build also runs models of other makers. So a trace names xAI as the provider only for a model
+  whose name starts with `grok-`, and otherwise has no provider. With the SDK, `model` is the one
+  that the program asked for.
+- When a CLI turn is cut off, by Ctrl+C or a closed terminal for example, Grok ends it
+  without writing down its tokens. Its `tokens` is `null`, so its usage is missing from the
+  totals. After a crash the turn has no end either, until another one begins.
+- The app has a place for token counts but leaves them at zero. So `tokens` is `null`, its turns
+  have no cost, and `stintd usage` leaves them out.
+- With the SDK, one run is one turn. Its tokens are written when it ends. A run that was cut off can
+  have none, and then its `tokens` is `null`. A run that is still going, or whose process was killed,
+  is saved once the SDK marks its end, which it does when the agent is next used. Then the turn ends
+  with its last step.
+- The SDK does not record a cost, so it is estimated at the public API price. That is not what a
+  subscription charges.
+- T3 Code names an SDK agent after an id of its own. That is not a title, so `title` is `null`.
+- Grok charges more for a prompt of 200,000 tokens or more. Single prompts are not
+  recorded, so the average prompt of the turn decides, and the price is less certain.
+- A turn that was undone still counts, because its tokens were used. Its `origin` is `unknown`.
+
+Not read:
+
+- The Agents Window of the desktop app. One report says that it keeps sessions in
+  `~/.grok/agent-host-daemon`. That is unconfirmed, because no real one could be checked.
+- Sessions of the command lines from before CLI 2: `~/.cursor/chats` and `~/.cursor/acp-sessions` of
+  Cursor's, and `~/.grok/sessions` of Grok's.
+- SDK agents whose program uses a store of its own, and cloud agents.
+
 ## Known limits
 
+- OpenCode sessions from before version 2 are not read.
 - If two forks of the same session both contain a turn that the original does not,
   it is counted once but may be credited to either fork.
 - A stale copy of a session that was saved in an earlier pass keeps its incomplete
   numbers.
-- Grok sessions from before version 2, and OpenCode before version 2
-  are not read.
 - A session that ran in herdr while stintd was not running has no `orchestrator`. T3 Code keeps
   a list of its sessions, so those are found later too.
 - A T3 Code session that is opened again in a terminal outside of herdr still counts as

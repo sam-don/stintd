@@ -15,6 +15,7 @@ from stintd import cli, live, store
 from stintd.antigravity import AntigravityApp
 from stintd.grok_app import GrokApp
 from stintd.otlp import span
+from stintd.source import config_home
 from stintd.sources import source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
@@ -270,6 +271,28 @@ class GrokBuild(Live):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["usage"]), 0)
         self.assertIn("1 turns in the Grok Build app are not included", err.getvalue())
+
+
+class Folders(unittest.TestCase):
+    def test_where_each_system_keeps_the_data_of_apps(self):
+        for platform, environ, folder in (
+            ("linux", {"HOME": "/h"}, "/h/.config"),
+            ("linux", {"HOME": "/h", "XDG_CONFIG_HOME": "/x", "APPDATA": "/a"}, "/x"),
+            ("darwin", {"HOME": "/h"}, "/h/Library/Application Support"),
+            # Apps on macOS do not look at it.
+            ("darwin", {"HOME": "/h", "XDG_CONFIG_HOME": "/x"}, "/h/Library/Application Support"),
+            ("win32", {"USERPROFILE": "/u", "APPDATA": "/a", "XDG_CONFIG_HOME": "/x"}, "/a"),
+            ("win32", {"USERPROFILE": "/u", "HOME": "/h"}, "/u/AppData/Roaming"),
+            ("win32", {"HOME": "/h"}, "/h/AppData/Roaming"),
+        ):
+            with self.subTest(platform=platform, environ=environ):
+                self.assertEqual(config_home(environ, platform), Path(folder))
+
+    def test_the_grok_build_app_is_there(self):
+        for platform, root in (("linux", "/h/.config"), ("darwin", "/h/Library/Application Support"), ("win32", "/h/AppData/Roaming")):
+            with mock.patch("stintd.grok_app.config_home", lambda environ: config_home(environ, platform)):
+                folder = GrokApp.default_directory({"HOME": "/h"})
+            self.assertEqual(GrokApp(folder).root, Path(root, "Cursor", "User", "globalStorage"))
 
 
 if __name__ == "__main__":

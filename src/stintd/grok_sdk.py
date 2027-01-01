@@ -1,12 +1,12 @@
-"""Turn sessions of Cursor's local agents into events.
+"""Turn sessions of Grok Build's SDK, whose package is still called `@cursor/sdk`, into events.
 
-Cursor's SDK, which T3 Code and other programs use to run them, keeps two kinds of SQLite
-database for each workspace. `index.db` lists the agents and every run with its model, status and
-tokens. `agents/<hash of the agent>/store.db` has the messages and tool calls, named by their hash,
-partly as protobuf. Field numbers come from the definitions in version 1.7.0 of the SDK. The format
-is undocumented.
+T3 Code and other programs run local agents with it. In a folder that is still called `.cursor`,
+it keeps two kinds of SQLite database for each workspace. `index.db` lists the agents and every run
+with its model, status and tokens. `agents/<hash of the agent>/store.db` has the messages and tool
+calls, named by their hash, partly as protobuf. Field numbers come from the definitions in version
+1.7.0 of the SDK. The format is undocumented.
 
-A run is one request and everything done for it, so it is a turn. Cursor records the tokens of a
+A run is one request and everything done for it, so it is a turn. The SDK records the tokens of a
 run and not of its single model calls, so one event covers them all.
 """
 
@@ -26,11 +26,11 @@ from stintd.source import Source, home_dir
 from stintd.transcript import Transcript, as_count, as_dict, as_json_text, as_text, clip, parse_time, read_only
 from stintd.wire import fields, message, whole
 
-AGENT, CLIENT = "cursor", "sdk"
+AGENT, CLIENT = "grok", "sdk"
 STORE, NAME, DATABASE = "sdk-agent-store", "index.db", "store.db"
 MILLISECOND = 1_000_000
 OUTCOMES = {"FINISHED": "completed", "ERROR": "error", "CANCELLED": "interrupted", "EXPIRED": "interrupted"}
-# Cursor closes a run whose process is gone when the agent is next used, which can be days later.
+# The SDK closes a run whose process is gone when the agent is next used, which can be days later.
 ORPHAN = "orphaned_process"
 # T3 Code names an agent after an id of its own, which is not a title.
 NOT_A_TITLE = "T3 Code mcp:"
@@ -79,16 +79,16 @@ def _unused(name, used):
 
 
 def _tokens(usage):
-    """The tokens of a run, or None when Cursor did not record them."""
+    """The tokens of a run, or None when the SDK did not record them."""
     if type(usage.get("inputTokens")) is not int or type(usage.get("outputTokens")) is not int:
         return None
     cached, written = as_count(usage.get("cacheReadTokens")), as_count(usage.get("cacheWriteTokens"))
     output, reasoning = as_count(usage["outputTokens"]), usage.get("reasoningTokens")
     tokens = Tokens(
-        # The total that Cursor adds up is input and output, so cached tokens are input too.
+        # The total that the SDK adds up is input and output, so cached tokens are input too.
         input=max(0, as_count(usage["inputTokens"]) - cached - written),
         cache_read=cached,
-        # Cursor does not say how long they last.
+        # The SDK does not say how long they last.
         cache_write_5m=written,
         output=output,
         reasoning=min(as_count(reasoning), output) if type(reasoning) is int else None,
@@ -124,7 +124,7 @@ class Follower:
         try:
             with read_only(self.path, keep_index=True) as db:
                 if not db.execute("SELECT 1 FROM sqlite_master").fetchone():
-                    # Cursor made the file just now.
+                    # The SDK made the file just now.
                     return out
                 title = "a.name" if self.keep_messages else "NULL"
                 rows = db.execute(f"""
@@ -166,7 +166,7 @@ class Follower:
             project=project, title=title, prompt="\n\n".join(found.prompts) or None,
         )]
         tokens, calls, model = _tokens(load(usage)), max(1, found.replies), as_text(model)
-        # Only when it ended, because Cursor writes the tokens then, and an event is saved once.
+        # Only when it ended, because the SDK writes the tokens then, and an event is saved once.
         if outcome and (tokens or found.answered):
             events.append(ModelCall(
                 **common, turn_id=run_id, id=run_id, model=model, start_ns=min(parse_time(started) or start_ns, end_ns),
@@ -279,16 +279,16 @@ class Follower:
         self.saved |= {run_id for run_id, needed in self.needed.items() if needed <= saved}
 
 
-class Cursor(Source):
+class GrokSdk(Source):
     agent = AGENT
-    id = "cursor"
-    name = "cursor"
+    id = "grok-sdk"
+    name = "grok sdk"
     inner = ("projects",)
     many_sessions = True
 
     @classmethod
     def default_directory(cls, environ=os.environ):
-        # The same on Linux and macOS. The SDK has no variable that moves this store.
+        # In the home folder on every platform. The SDK has no variable that moves it.
         return home_dir(environ) / ".cursor"
 
     def __init__(self, directory=None):
@@ -325,7 +325,7 @@ class Cursor(Source):
     def live(self, proc=PROC):
         from stintd import live
 
-        return live.cursor(self.directory, proc)
+        return live.grok_sdk(self.directory, proc)
 
     def live_folders(self):
         try:

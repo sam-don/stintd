@@ -5,6 +5,7 @@ docs/adding-an-agent.md shows how to write one, and docs/events.md what it must 
 """
 
 import os
+import sys
 from pathlib import Path
 
 from stintd.events import DEFAULT_CONTENT
@@ -28,7 +29,12 @@ def home_dir(environ=os.environ):
     return Path(environ.get("HOME") or Path.home())
 
 
-def config_home(environ=os.environ):
+def config_home(environ=os.environ, platform=sys.platform):
+    """The folder in which desktop apps keep their data, where Electron looks for it."""
+    if platform == "darwin":
+        return home_dir(environ) / "Library" / "Application Support"
+    if platform == "win32":
+        return Path(environ.get("APPDATA") or Path(environ.get("USERPROFILE") or home_dir(environ)) / "AppData" / "Roaming")
     return Path(environ.get("XDG_CONFIG_HOME") or home_dir(environ) / ".config")
 
 

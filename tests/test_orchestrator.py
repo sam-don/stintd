@@ -664,9 +664,9 @@ class Together(Case):
             sources=[source for name, source in opened.items() if name not in off])[0]]
         with mock.patch("stintd.live.orchestrator.Look", lambda: Look(self.proc)):
             self.assertEqual(sorted(shown()), ["native-a", "native-b", "native-c", "native-d"])
-            for off, name in (("claude", "a"), ("antigravity-acp", "b"), ("grok", "c"), ("opencode", "d")):
+            for off, name in (("claude", "a"), ("antigravity-acp", "b"), ("grok-sdk", "c"), ("opencode", "d")):
                 self.assertEqual(sorted(shown(off)), sorted({"native-a", "native-b", "native-c", "native-d"} - {f"native-{name}"}))
-            self.assertEqual(len(shown("claude-cowork", "antigravity", "antigravity-app", "grok-app")), 4)
+            self.assertEqual(len(shown("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app")), 4)
 
     def test_the_client_of_antigravity_in_t3_code(self):
         """It is known from the folder that holds the session, and otherwise not known."""

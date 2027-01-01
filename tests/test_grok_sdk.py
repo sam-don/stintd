@@ -1,4 +1,4 @@
-"""Cursor's local agents, with the made-up sessions of make_fixtures.py."""
+"""Local agents of Grok Build's SDK, with the made-up sessions of make_fixtures.py."""
 
 import contextlib
 import io
@@ -9,19 +9,21 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
 from make_fixtures import (
-    CURSOR, NOTES, SIZES, THIRD, CursorAgent, cursor_events, cursor_ms, cursor_time, cursor_usage, make_cursor, proto)
+    GROK_SDK, NOTES, SIZES, THIRD, SdkAgent, sdk_events, sdk_ms, sdk_time, sdk_usage, make_sdk, proto)
 from stintd import cli, live, t3code
-from stintd.cursor import Cursor
 from stintd.events import Tokens
 from stintd.grok import Grok
 from stintd.grok_app import GrokApp
+from stintd.grok_sdk import GrokSdk
 from stintd.guard import Guarded
-from stintd.orchestrator import Look, Origin
+from stintd.orchestrator import Look
+from stintd.otlp import span
 from stintd.pricing import use as use_prices
 from stintd.sources import default_directory, inner_folder_hint, open_sources, source_for
 from stintd.store import SECOND, Store
@@ -30,7 +32,7 @@ from stintd.transcript import parse_time, read_only
 from stintd.watcher import Watcher
 from test_live import Live
 
-DAY = parse_time(cursor_time(0))
+DAY = parse_time(sdk_time(0))
 
 
 class Case(unittest.TestCase):
@@ -39,10 +41,10 @@ class Case(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.temp = Path(folder.name)
-        self.source = Cursor(self.temp / "cursor")
+        self.source = GrokSdk(self.temp / ".cursor")
 
     def agent(self, agent_id=SIZES, **about):
-        return CursorAgent(self.source.directory, agent_id, **about)
+        return SdkAgent(self.source.directory, agent_id, **about)
 
     def read(self, content="full"):
         found = [self.source.read(path, content=content) for path in self.source.find()]
@@ -58,23 +60,23 @@ class Fixtures(Case):
 
     def setUp(self):
         super().setUp()
-        make_cursor(self.source.directory)
+        make_sdk(self.source.directory)
         self.events = self.read()
         self.turns = {e.id: e for e in self.events if e.type == "turn"}
         self.calls = {e.id: e for e in self.events if e.type == "model_call"}
         self.tools = {e.id: e for e in self.events if e.type == "tool_call"}
 
     def test_matches_the_expected_events(self):
-        self.assertEqual(cursor_events(self.source.directory).encode(), (CURSOR / "expected.jsonl").read_bytes())
+        self.assertEqual(sdk_events(self.source.directory).encode(), (GROK_SDK / "expected.jsonl").read_bytes())
 
     def test_the_events_command_finds_the_source_from_the_name(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["events", "--content", *map(str, self.source.find())]), 0)
-        self.assertEqual(out.getvalue(), (CURSOR / "expected.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(out.getvalue(), (GROK_SDK / "expected.jsonl").read_text(encoding="utf-8"))
 
     def test_sessions_and_outcomes(self):
-        self.assertEqual({e.agent for e in self.events}, {"cursor"})
+        self.assertEqual({e.agent for e in self.events}, {"grok"})
         self.assertEqual({e.session_id for e in self.events}, {SIZES, NOTES, THIRD})
         self.assertEqual({i: (t.outcome, t.origin) for i, t in self.turns.items()}, {
             "run-1-q1": ("completed", "human"), "run-1-q2": ("completed", "human"), "run-1-q3": ("interrupted", "human"),
@@ -102,7 +104,7 @@ class Fixtures(Case):
     def test_fast_costs_what_the_price_list_says(self):
         agent = self.agent("agent-f", folder="/work/fast")
         for number, (model, fast) in enumerate((("claude-opus-5-6", "false"), ("claude-opus-5-6", "true"), ("grok-4.7", "true"))):
-            agent.run(f"f{number}", "FINISHED", 0, 1, cursor_usage(1_000_000), model=model, fast=fast, checkpoint=False)
+            agent.run(f"f{number}", "FINISHED", 0, 1, sdk_usage(1_000_000), model=model, fast=fast, checkpoint=False)
         slow, quick, unknown = (e.cost_nano_usd for e in self.read() if e.type == "model_call" and e.session_id == "agent-f")
         self.assertGreater(quick, slow)
         self.assertIsNone(unknown)
@@ -118,7 +120,7 @@ class Fixtures(Case):
                          (2 * SECOND, 5 * SECOND))
 
     def test_a_run_whose_process_was_killed_ends_with_its_last_step(self):
-        # Cursor wrote the end 49 minutes later.
+        # The SDK wrote the end 49 minutes later.
         self.assertEqual(self.turns["run-1-q3"].end_ns - DAY, 45 * SECOND)
         self.assertEqual(self.tools["run-1-q3/call-3"].end_ns - DAY, 45 * SECOND)
 
@@ -141,6 +143,19 @@ class Fixtures(Case):
         self.assertNotIn("'hm'", everything)
 
 
+class Usage(Case):
+    def test_it_says_what_is_missing(self):
+        agent = SdkAgent(self.temp / ".cursor", SIZES)
+        agent.ask("q1", 0, "Hello")
+        agent.reply(1, 2, "Wor")
+        agent.run("q1", "CANCELLED", 0, 3)
+        nowhere = dict.fromkeys(("CLAUDE_CONFIG_DIR", "GROK_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), "/nonexistent")
+        with mock.patch.dict(os.environ, nowhere | {"HOME": str(self.temp)}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["usage"]), 0)
+        self.assertIn("1 turns that were cut off in Grok Build's SDK are not included", err.getvalue())
+
+
 class Reading(Case):
     def collector(self):
         store = Store(self.temp / "state.db", "host", DAY - SECOND)
@@ -159,12 +174,12 @@ class Reading(Case):
         # A tool can take longer than stintd waits for a call to end.
         self.assertEqual(collector.collect(DAY + 7200 * SECOND), (0, []))
         agent.reply(3000, 3001, "Done.")
-        agent.run("q1", "FINISHED", 0, 3002, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 3002, sdk_usage(5, 0, 0, 2))
         self.assertEqual(collector.collect(DAY + 7300 * SECOND), (3, []))
         self.assertEqual(self.saved(store), [("run-1-q1", 5, 2, 2)])
         agent.ask("q2", 3100, "Again")
         agent.reply(3101, 3102, "Yes.")
-        agent.run("q2", "FINISHED", 3100, 3103, cursor_usage(7, 0, 0, 1))
+        agent.run("q2", "FINISHED", 3100, 3103, sdk_usage(7, 0, 0, 1))
         self.assertEqual(collector.collect(DAY + 7400 * SECOND), (2, []))
         self.assertEqual(collector.collect(DAY + 7500 * SECOND), (0, []))
         self.assertEqual(len(self.saved(store)), 2)
@@ -176,7 +191,7 @@ class Reading(Case):
         agent.reply(1, 2, "Wor")
         agent.run("q1", "CANCELLED", 0, 3)
         self.assertEqual(collector.collect(DAY + 4 * SECOND), (0, []))
-        agent.run("q1", "CANCELLED", 0, 3, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "CANCELLED", 0, 3, sdk_usage(5, 0, 0, 2))
         self.assertEqual(collector.collect(DAY + 60 * SECOND), (2, []))
         self.assertEqual(self.saved(store), [("run-1-q1", 5, 2, 1)])
 
@@ -184,7 +199,7 @@ class Reading(Case):
         agent = self.agent()
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, "Hi.")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5, 0, 0, 2))
         follower = self.source.follow(agent.index)
         events = follower.update().events()
         follower.forget(events[:1])
@@ -198,9 +213,9 @@ class Reading(Case):
         agent = self.agent()
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, "Hi.")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage())
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage())
         # Without an answer, no model was used.
-        agent.run("q2", "ERROR", 10, 11, cursor_usage(), checkpoint=False)
+        agent.run("q2", "ERROR", 10, 11, sdk_usage(), checkpoint=False)
         self.assertEqual([(e.id, e.tokens) for e in self.read() if e.type == "model_call"], [("run-1-q1", None)])
 
     def test_usage_in_another_form_is_unknown(self):
@@ -219,7 +234,7 @@ class Reading(Case):
         agent = self.agent()
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, "Hi.")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2), request_id=None)
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5, 0, 0, 2), request_id=None)
         turn, call = self.read()
         self.assertEqual((turn.origin, turn.prompt, call.tokens.input, call.output), ("unknown", None, 5, None))
 
@@ -228,7 +243,7 @@ class Reading(Case):
         agent.ask("q1", 0, "Hello")
         agent.turns[-1][2].append(b"\0" * 32)
         agent.reply(1, 2, "Hi.")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5, 0, 0, 2))
         self.assertEqual([e.output for e in self.read() if e.type == "model_call"], ["Hi."])
 
     def test_the_log_is_part_of_the_size_and_time(self):
@@ -245,7 +260,7 @@ class Reading(Case):
         agent = self.agent()
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, "Hi.")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5, 0, 0, 2))
         kept = agent.store.read_bytes()
         agent.store.write_bytes(b"x" * 5000)
         new, problems = collector.collect(DAY + 60 * SECOND)
@@ -259,7 +274,7 @@ class Reading(Case):
         agent = self.agent()
         agent.ask("q1", 0, "Hello")
         agent.turns[-1][1] = agent.blob(b"\x0a\x7fsecret")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5, 0, 0, 2))
         with self.assertRaises(ValueError) as caught:
             self.read()
         self.assertEqual(str(caught.exception), f"cannot read {agent.store}: damaged protobuf data")
@@ -267,7 +282,7 @@ class Reading(Case):
     def test_messages_are_only_opened_for_a_run_that_ended(self):
         agent = self.agent()
         agent.run("q1", "RUNNING", 0, checkpoint=False)
-        with mock.patch("stintd.cursor.read_only", wraps=read_only) as opened:
+        with mock.patch("stintd.grok_sdk.read_only", wraps=read_only) as opened:
             self.assertEqual(len(self.read()), 1)
             self.assertEqual([call.args[0] for call in opened.call_args_list], [agent.index])
             agent.run("q1", "ERROR", 0, 1, checkpoint=False)
@@ -282,9 +297,9 @@ class Reading(Case):
         """It can be before the run started. A source may not say that a tool ends before it starts."""
         agent = self.agent()
         agent.ask("q1", 10, "Hello")
-        agent.turns[-1][2].append(agent.blob(proto(f2=proto(f57=b"call-1", f60=cursor_ms(5)))))
-        agent.run("q1", "FINISHED", 10, 12, cursor_usage(5, 0, 0, 2))
-        found = Guarded(Cursor, self.source.directory).read(agent.index)
+        agent.turns[-1][2].append(agent.blob(proto(f2=proto(f57=b"call-1", f60=sdk_ms(5)))))
+        agent.run("q1", "FINISHED", 10, 12, sdk_usage(5, 0, 0, 2))
+        found = Guarded(GrokSdk, self.source.directory).read(agent.index)
         self.assertEqual([(t.start_ns - DAY, t.end_ns - DAY) for t in found.tool_calls], [(10 * SECOND, 10 * SECOND)])
 
     def test_a_tool_id_that_is_used_again_in_a_run(self):
@@ -293,10 +308,10 @@ class Reading(Case):
         agent.reply(1, 2, None, [("c", "Read", 2, 3, "one", True), ("c", "Glob", 2, 4, "two", False)])
         agent.reply(5, 6, None, [("c", "Shell", 6, None, "", False)])
         agent.reply(7, 8, None, [("c", "Grep", 8, 9, "three", False), ("c#2", "Write", 8, 9, "four", False)])
-        # The same words with the same id, so Cursor keeps them once and names them twice.
+        # The same words with the same id, so the SDK keeps them once and names them twice.
         for start in (10, 20):
             agent.reply(start, start + 1, None, [("d", "Edit", start, start + 1, "five", True)])
-        agent.run("q1", "FINISHED", 0, 30, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 30, sdk_usage(5, 0, 0, 2))
         events = self.read()
         self.assertCountEqual([(t.id, t.name, t.error, t.output) for t in events if t.type == "tool_call"], [
             ("run-1-q1/c", "Read", True, "one"), ("run-1-q1/c#2", "Glob", False, "two"),
@@ -317,7 +332,7 @@ class Reading(Case):
         agent.messages.append(result("c", "again"))
         agent.reply(4, 5, None, [("d", "Shell", 5, 6, "", False)], known=False)
         agent.messages.append(result("d", "two"))
-        agent.run("q1", "FINISHED", 0, 30, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 30, sdk_usage(5, 0, 0, 2))
         self.assertEqual([(t.id, t.name, t.output) for t in self.read() if t.type == "tool_call"],
                          [("run-1-q1/c", "Read", "one"), ("run-1-q1/d", "Late", "two")])
 
@@ -325,16 +340,16 @@ class Reading(Case):
         agent = self.agent()
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, None, [("", "Read", 2, 3, "one", False), ("0", "Glob", 2, 3, "two", False), ("", "Read", 2, 3, "one", False)])
-        agent.run("q1", "FINISHED", 0, 30, cursor_usage(5, 0, 0, 2))
+        agent.run("q1", "FINISHED", 0, 30, sdk_usage(5, 0, 0, 2))
         self.assertCountEqual([(t.id, t.name) for t in self.read() if t.type == "tool_call"],
                               [("run-1-q1/#0", "unknown"), ("run-1-q1/0", "Glob"), ("run-1-q1/#2", "unknown")])
 
     def test_an_upgrade_does_not_count_older_usage_as_new(self):
         """Versions 1 and 2 of stintd's database were made before this source."""
         home, upgraded = self.temp / "home", DAY + 900 * SECOND
-        self.source = Cursor(home / ".cursor")
+        self.source = GrokSdk(home / ".cursor")
         agent = self.agent()
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5), checkpoint=False)
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5), checkpoint=False)
         for version in (1, 2):
             state = self.temp / f"{version}.db"
             Store(state, "host", DAY - SECOND).close()
@@ -367,8 +382,8 @@ class Reading(Case):
         db.execute("SELECT * FROM runs").fetchall()
         agent.ask("q1", 0, "Hello")
         agent.reply(1, 2, "Hi.")
-        agent.run("q1", "FINISHED", 0, 3, cursor_usage(5, 0, 0, 2))
-        copy = Cursor(self.temp / "copy")
+        agent.run("q1", "FINISHED", 0, 3, sdk_usage(5, 0, 0, 2))
+        copy = GrokSdk(self.temp / "copy")
         shutil.copytree(self.source.directory, copy.directory)
         db.close()
         facts = lambda: {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in copy.directory.rglob("*") if p.is_file()}
@@ -399,7 +414,7 @@ class Reading(Case):
             self.assertEqual(self.files(agent.index), before)
         self.assertEqual([e.id for e in self.read()], ["run-1-q1"])
 
-    def test_cursor_closes_just_before_the_database_is_opened(self):
+    def test_the_sdk_closes_just_before_the_database_is_opened(self):
         """That look fails, and the next one works."""
         agent = self.agent()
         writer, connect = sqlite3.connect(agent.index), sqlite3.connect
@@ -417,8 +432,8 @@ class Reading(Case):
         for _ in range(2):
             self.assertEqual([e.id for e in self.read()], ["run-1-q1"])
 
-    def test_cursor_closes_after_the_database_is_opened(self):
-        """The first read comes before anything else, so Cursor keeps its log until the last one."""
+    def test_the_sdk_closes_after_the_database_is_opened(self):
+        """The first read comes before anything else, so the SDK keeps its log until the last one."""
         agent = self.agent()
         writer = sqlite3.connect(agent.index)
         writer.execute("SELECT * FROM runs").fetchall()
@@ -429,7 +444,7 @@ class Reading(Case):
             self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone(), (1,))
         self.assertEqual(self.files(agent.index), before)
 
-    def test_cursor_opens_the_database_while_it_is_read(self):
+    def test_the_sdk_opens_the_database_while_it_is_read(self):
         for empty_log in (False, True):
             agent = self.agent(f"agent-{empty_log}")
             if empty_log:
@@ -441,7 +456,7 @@ class Reading(Case):
                 writer.commit()
             writer.close()
 
-    def test_reading_while_cursor_writes(self):
+    def test_reading_while_the_sdk_writes(self):
         agent = self.agent()
         db = sqlite3.connect(agent.index)
         self.addCleanup(db.close)
@@ -453,10 +468,10 @@ class Reading(Case):
 
 class Folders(Case):
     def test_paths(self):
-        self.assertEqual(default_directory("cursor", {"HOME": "/h"}), Path("/h/.cursor"))
-        self.assertEqual(inner_folder_hint("cursor", "/h/.cursor/projects"), Path("/h/.cursor"))
+        self.assertEqual(default_directory("grok-sdk", {"HOME": "/h"}), Path("/h/.cursor"))
+        self.assertEqual(inner_folder_hint("grok-sdk", "/h/.cursor/projects"), Path("/h/.cursor"))
         root = Path("/h/.cursor/projects")
-        source, index = Cursor("/h/.cursor"), root / "w" / "sdk-agent-store" / "hash" / "index.db"
+        source, index = GrokSdk("/h/.cursor"), root / "w" / "sdk-agent-store" / "hash" / "index.db"
         self.assertEqual(source.source_of(index), index)
         self.assertEqual(source.source_of(index.with_name("index.db-wal")), index)
         for other in (index.with_name("index.db-shm"), index.parent / "agents" / "a" / "store.db", root / "index.db",
@@ -466,19 +481,19 @@ class Folders(Case):
                               (("w", "sdk-agent-store", "h", "agents"), False), (("w", "agent-transcripts"), False)):
             self.assertIs(source.watches(parts), wanted, parts)
         found, path = source_for(index)
-        self.assertEqual((found.id, found.directory, path), ("cursor", Path("/h/.cursor"), index))
+        self.assertEqual((found.id, found.directory, path), ("grok-sdk", Path("/h/.cursor"), index))
 
     def test_a_store_near_the_top(self):
         for index in ("/sdk-agent-store/hash/index.db", "/w/sdk-agent-store/hash/index.db"):
             found, path = source_for(index)
-            self.assertEqual((found.id, path), ("cursor", Path(index)))
+            self.assertEqual((found.id, path), ("grok-sdk", Path(index)))
 
-    def test_it_shares_no_folder_with_grok(self):
+    def test_it_shares_no_folder_with_the_rest_of_grok_build(self):
         roots = {source.id: source.root for source in open_sources()}
         for other in ("grok", "grok-app"):
-            self.assertFalse(roots["cursor"].is_relative_to(roots[other]) or roots[other].is_relative_to(roots["cursor"]))
+            self.assertFalse(roots["grok-sdk"].is_relative_to(roots[other]) or roots[other].is_relative_to(roots["grok-sdk"]))
         agent = self.agent()
-        agent.run("q1", "FINISHED", 0, 1, cursor_usage(5))
+        agent.run("q1", "FINISHED", 0, 1, sdk_usage(5))
         for other in (Grok(self.source.directory), GrokApp(self.source.directory)):
             self.assertEqual((other.find(), other.source_of(agent.index)), ([], None))
 
@@ -491,8 +506,8 @@ class State(Live):
 
     def setUp(self):
         super().setUp()
-        self.source = Cursor(self.temp / "cursor")
-        self.agent = CursorAgent(self.source.directory, SIZES)
+        self.source = GrokSdk(self.temp / ".cursor")
+        self.agent = SdkAgent(self.source.directory, SIZES)
         self.process(42)
 
     def process(self, pid, start=700):
@@ -502,7 +517,7 @@ class State(Live):
     def run_it(self, status, request="q1", pid=42, start=700, began=0, ended=None, **columns):
         owner = {"runId": f"run-1-{request}", "pid": pid, "startTimeTicks": start}
         self.agent.run(request, status, began, ended, checkpoint=False, resume=json.dumps({"kind": "turn", "owner": owner}), **columns)
-        # Cursor removes it from the agent when the run ends.
+        # The SDK removes it from the agent when the run ends.
         about = {"localRunOwner": owner} if status == "RUNNING" else {}
         with closing(sqlite3.connect(self.agent.index)) as db, db:
             db.execute("UPDATE agents SET metadata_json = ?", (json.dumps(about),))
@@ -517,7 +532,7 @@ class State(Live):
         self.run_it("RUNNING", began=10)
         session, = self.source.live(self.proc)
         self.assertEqual((session.agent, session.session_id, session.state, session.state_source, session.pid, session.cwd, session.client),
-                         ("cursor", SIZES, "working", "native", 42, "/work/demo", "sdk"))
+                         ("grok", SIZES, "working", "native", 42, "/work/demo", "sdk"))
         self.assertEqual(self.look(), [("working", 10_050)])
         self.run_it("FINISHED", began=10, ended=20)
         self.assertEqual(self.look(), [], "the agent was closed")
@@ -550,7 +565,7 @@ class State(Live):
         empty.touch()
         self.run_it("RUNNING", pid=43)
         for number, status in ((7, "FINISHED"), (8, "RUNNING")):
-            agent = CursorAgent(self.source.directory, f"agent-zz-{number}")
+            agent = SdkAgent(self.source.directory, f"agent-zz-{number}")
             owner = {"runId": f"run-{number}-q1", "pid": 42, "startTimeTicks": 700}
             agent.run("q1", status, 0, 1, checkpoint=False, resume=json.dumps({"owner": owner}))
         self.assertEqual([(s.session_id, s.state) for s in self.source.live(self.proc)], [("agent-zz-8", "working")])
@@ -563,7 +578,7 @@ class State(Live):
         self.assertEqual(self.look(), [("working", 50)])
         # Deleted after it was found.
         gone = damaged.with_name("gone.db")
-        with mock.patch.object(Cursor, "find", return_value=[gone, self.agent.index]):
+        with mock.patch.object(GrokSdk, "find", return_value=[gone, self.agent.index]):
             self.assertEqual(self.look(), [("working", 50)])
 
     def test_another_process_that_reads_the_messages(self):
@@ -590,9 +605,10 @@ class State(Live):
 
 class InT3Code(unittest.TestCase):
     def test_which_agent_it_is(self):
-        """T3 Code says "cursor" for both. Only the ids of Cursor's own agents start with "agent-"."""
+        """T3 Code still says "cursor" for Grok Build, whichever part of it ran."""
         from test_orchestrator import Case as Orchestrator
 
+        other = "00000000-0000-4000-8000-000000000009"
         case = Orchestrator("run")
         case.setUp()
         self.addCleanup(case.doCleanups)
@@ -600,23 +616,49 @@ class InT3Code(unittest.TestCase):
         case.t3_thread("a", driver="cursor", native=SIZES)
         case.t3_turn("a", "running")
         case.t3_request("a", "command")
-        case.t3_thread("b", driver="cursor", native="00000000-0000-4000-8000-000000000009")
+        case.t3_thread("b", driver="cursor", native=other)
         ran, _ = t3code.read(case.t3, t3code.server(case.t3, case.proc))
-        self.assertEqual(set(ran), {("cursor", SIZES), ("grok", "00000000-0000-4000-8000-000000000009")})
+        self.assertEqual(set(ran), {("grok", SIZES), ("grok", other)})
         look = Look(case.proc)
-        self.assertEqual(look.origins([])["cursor", SIZES].orchestrator, "t3code")
-        # Cursor does not write down that a tool waits, but T3 Code does.
-        working = live.Session("cursor", SIZES, "working", "native", pid=77, client="sdk")
-        session, = look.add_to([working], {"cursor"})
-        self.assertEqual((session.state, session.reason, session.state_source, session.orchestrator),
-                         ("blocked", "permission", "t3code", "t3code"))
-        self.assertEqual(look.add_to([], {"grok"})[0].agent, "grok")
+        self.assertEqual(look.origins([])["grok", SIZES].orchestrator, "t3code")
+        # The SDK does not write down that a tool waits, but T3 Code does.
+        working = live.Session("grok", SIZES, "working", "native", pid=77, client="sdk")
+        session = look.add_to([working], {"grok-sdk"})[0]
+        self.assertEqual((session.state, session.reason, session.state_source, session.orchestrator, session.client),
+                         ("blocked", "permission", "t3code", "t3code", "sdk"))
+        # T3 Code runs it with the SDK, so that is the source that shows it.
+        self.assertEqual({s.session_id for s in look.add_to([], {"grok-sdk"})}, {SIZES, other})
+        self.assertEqual(look.add_to([], {"grok", "grok-app"}), [])
 
     def test_a_process_can_run_many_agents(self):
         """So what started it is not the orchestrator of each of them."""
-        found = Look(Path("/none")).origins([live.Session("cursor", SIZES, "working", "native", pid=1)])
-        self.assertNotIn(Origin("herdr"), found.values())
-        self.assertEqual(found, {})
+        from test_orchestrator import Case as Orchestrator
+
+        case = Orchestrator("run")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.process(60, environ={"HC_TERMINAL_SOCKET": "x"})
+        origins = lambda client: Look(case.proc).origins([live.Session("grok", SIZES, "working", "native", pid=60, client=client)])
+        self.assertEqual([origin.orchestrator for origin in origins("cli").values()], ["herdr"])
+        self.assertEqual((origins("sdk"), origins("app")), ({}, {}))
+
+
+class Provider(Case):
+    def provider(self, event):
+        return {a["key"]: a["value"]["stringValue"] for a in span(event)["attributes"] if a["key"] == "gen_ai.provider.name"}
+
+    def test_it_is_only_sent_when_it_is_known(self):
+        """Grok Build also runs models of other makers."""
+        make_sdk(self.source.directory)
+        known = {"gen_ai.provider.name": "x_ai"}
+        events = self.read()
+        self.assertEqual({e.model: self.provider(e) for e in events if e.type == "model_call"},
+                         {"grok-4.7": known, "claude-opus-5-6": {}, "made-up-model": {}, None: {}})
+        # A turn can use several models, and a tool none.
+        self.assertEqual([self.provider(e) for e in events if e.type != "model_call" and self.provider(e)], [])
+        call = next(e for e in events if e.type == "model_call")
+        self.assertEqual(self.provider(replace(call, model=None, provider="made-up")), {"gen_ai.provider.name": "made-up"})
+        self.assertEqual(self.provider(replace(call, agent="claude", model=None)), {"gen_ai.provider.name": "anthropic"})
 
 
 if __name__ == "__main__":

@@ -12,11 +12,11 @@ from pathlib import Path
 from stintd import guard, registry
 from stintd.antigravity import LOG, Antigravity, AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude
-from stintd.cursor import NAME as CURSOR
-from stintd.cursor import STORE, Cursor
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
+from stintd.grok_sdk import NAME as GROK_SDK
+from stintd.grok_sdk import STORE, GrokSdk
 from stintd.opencode import NAME, OpenCode
 from stintd.settings import SourceConfig
 from stintd.source import SourceError
@@ -265,9 +265,9 @@ def source_for(path, sources=None):
         return GrokApp(path.parents[2]), path
     if path.name == NAME:
         return OpenCode(path.parent), path
-    if path.name == CURSOR and path.parts[-3:-2] == (STORE,):
+    if path.name == GROK_SDK and path.parts[-3:-2] == (STORE,):
         # The folder is only a guess when there are fewer above it.
-        return Cursor(path.parents[:5][-1]), path
+        return GrokSdk(path.parents[:5][-1]), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():
