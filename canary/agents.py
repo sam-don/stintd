@@ -1,6 +1,6 @@
 """Run the real agents against a fake model, and check that stintd understands them.
 
-    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex]
+    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex] [copilot-cli]
 
 Each agent gets an empty home folder, so your own sessions, settings and passwords are
 neither read nor changed. No account is needed. An agent that is not installed fails,
@@ -86,9 +86,16 @@ enabled = false
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
 
 
+def copilot(home, url):
+    write(home / ".copilot/config.json", {"trusted_folders": [str(home / "work")]})
+    # Offline, it only talks to the model that it is given.
+    return ["--allow-all-tools", "-p", PROMPT], {
+        "COPILOT_PROVIDER_BASE_URL": f"{url}/v1", "COPILOT_PROVIDER_API_KEY": "canary", "COPILOT_MODEL": "gpt-5.5", "COPILOT_OFFLINE": "true"}
+
+
 # {agent: (command, how to run it)}
 AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
-          "antigravity": ("agy", antigravity), "codex": ("codex", codex)}
+          "antigravity": ("agy", antigravity), "codex": ("codex", codex), "copilot-cli": ("copilot", copilot)}
 
 
 def clean_environment(home, more=()):
