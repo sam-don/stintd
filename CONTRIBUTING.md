@@ -16,8 +16,10 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   example with the same shape.
 - A test module that uses stintd starts with `import isolated`, which points every folder
   at an empty one, so no test reads your own sessions or history.
-- The snippets in [docs/hooks.md](docs/hooks.md) come only from an agent's official documentation. `tests/test_hook.py`
-  runs each of them.
+- The snippets in [docs/hooks.md](docs/hooks.md) come from an agent's official documentation. `tests/test_hook.py`
+  runs each of them with made-up input, and `canary/hooks.py` in the real agents. When you change one, run
+  both. To test a newer agent, change its version in the docs and in
+  `canary/pinned/<command>/package.json`, and run `npm install --package-lock-only --ignore-scripts` there.
 - To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
 - To change the Claude, Antigravity ACP, or Grok Build SDK parser, change
   `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
@@ -104,11 +106,12 @@ The service never downloads prices.
 ## The canary
 
 The tests use made-up files, so they cannot notice that an agent or a backend has changed.
-The [canary](canary) can. It runs every day on GitHub with the newest versions, and needs no
-account:
+The [canary](canary) can. It runs every day on GitHub with the newest versions, except for the hooks, and
+needs no account:
 
 ```bash
 python3 canary/agents.py              # every agent CLI that is installed
+python3 canary/hooks.py               # the snippets in docs/hooks.md, in every agent that is installed
 python3 canary/backends.py            # the versions in the Compose example
 python3 canary/backends.py --latest   # the newest releases
 python3 canary/backends.py --protobuf # protobuf and gzip, not plain JSON
@@ -117,6 +120,19 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 
 - `agents.py` runs the real CLIs in an empty home folder against a fake model, and checks the
   turn, tokens, tool, project folder and live state that stintd reads.
+- `hooks.py` puts each snippet in an empty home folder, and checks what the hooks say, in which order, for
+  which process, and what `stintd status` shows while the agent waits for a permission. It uses pinned
+  versions, so that it fails when a snippet is wrong and not when an agent is new. It also fails when an agent
+  connects to another computer. To run the pinned versions, without installing them for yourself:
+
+  ```bash
+  python3 canary/hooks.py --install /tmp/agents
+  python3 canary/hooks.py --bin /tmp/agents            # or only some: codex, gemini-cli, copilot-cli, claude, qwen-code
+  ```
+
+  A fake model cannot show what an account changes, such as rules of a company or a model that decides about
+  permissions. To skip an agent on GitHub, add its name to the repository variable `HOOKS_SKIP`, with
+  commas and no spaces between names, such as `codex,claude`.
 - `backends.py` needs Docker. It sends a made-up turn, runs every dashboard query, and opens
   every dashboard in Chrome or Chromium.
 - `recipes.py` needs Docker too. It sends the same turn to the OpenTelemetry Collector, Jaeger,
@@ -127,4 +143,4 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 - **Hosted backends are not covered,** because the canary uses no accounts. Their recipes are
   marked "from documentation".
 - **Not covered at all:** Grok Build's SDK, which only works with an account, the desktop apps, sessions
-  that wait for a permission or a question, and subagents.
+  that wait for a question, and subagents.

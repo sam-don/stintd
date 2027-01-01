@@ -78,15 +78,28 @@ def stintd(home, *args):
     return done.stdout, done.stderr
 
 
-def stop_leftovers(home):
-    """Agents can leave a server behind. Stop those that run in this home folder only."""
-    mark = f"HOME={home}".encode()
+def running_in(home):
+    """The processes that have this home folder."""
+    mark, found = f"HOME={home}".encode(), []
     for path in Path("/proc").glob("[0-9]*/environ"):
         try:
             if mark in path.read_bytes().split(b"\0"):
-                os.kill(int(path.parent.name), signal.SIGKILL)
+                found.append(int(path.parent.name))
         except OSError:
             continue
+    return found
+
+
+def stop_leftovers(home, seconds=5):
+    """Agents can leave a server behind. Stop those that run in this home folder only, and wait until they are gone."""
+    deadline = time.monotonic() + seconds
+    while (found := running_in(home)) and time.monotonic() < deadline:
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
+        time.sleep(0.05)
 
 
 def problems_with(events, statuses):
