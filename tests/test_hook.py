@@ -1,6 +1,7 @@
 """Live state that agents and wrappers push. Every id and path here is made up."""
 
 import contextlib
+import errno
 import fcntl
 import io
 import json
@@ -369,6 +370,24 @@ class Files(Case):
         self.push(1, session="s2")
         self.assertEqual(sorted(self.seen(1)), [("s1", "idle", None), ("s2", "working", None)])
         self.assertTrue((self.folder / "a folder.json").is_dir())
+
+    def test_what_macos_says_about_a_folder(self):
+        """PermissionError, where Linux says IsADirectoryError. About a file, it is a problem on both."""
+        remove = os.unlink
+
+        def unlink(name, dir_fd):
+            if name != ".new":
+                raise PermissionError(errno.EPERM, "Operation not permitted", name)
+            remove(name, dir_fd=dir_fd)
+
+        self.push()
+        (self.folder / "a folder.json").mkdir()
+        with mock.patch("os.unlink", unlink):
+            self.push(1, "idle")
+            self.assertEqual(self.seen(1), [("s1", "idle", None)])
+            (self.folder / "damaged.json").write_text("made up")
+            with self.assertRaises(PermissionError):
+                self.push(2)
 
     def test_old_ones_are_removed(self):
         self.push(pid=10)
