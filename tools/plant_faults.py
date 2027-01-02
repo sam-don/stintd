@@ -9,8 +9,9 @@ The working tree is only read. Every test run gets a fresh copy of it, with an e
 home folder. The unchanged code is tested first, and nothing is planted if that fails,
 because then every fault would look caught.
 
-Missed faults never change the exit code. It is 1 when the unchanged code fails its
-tests, and 2 for a mistake in the options or in tools/harmless_faults.json.
+Missed faults never change the exit code. It is 1 when there were faults to plant but none
+was tried, because the unchanged code fails its tests or the time ran out. It is 2 for a
+mistake in the options or in tools/harmless_faults.json.
 """
 
 import argparse
@@ -46,7 +47,8 @@ OWN_TESTS = "tests/test_plant_faults.py"
 TARGETS = {
     # From saved events to a backend: the queue, its totals, both encodings, and the requests.
     "delivery": ("otlp", "otlp_proto", "sender", "store", "sync"),
-    "masking": ("mask",),
+    # Also which content an event may keep, and how its tokens add up.
+    "masking": ("mask", "events"),
     "pricing": ("pricing",),
     # Every module that reads an agent's files, and the helpers they share.
     "parsers": (
@@ -72,8 +74,11 @@ EQUALITY = (ast.Eq, ast.NotEq, ast.Is, ast.IsNot, ast.In, ast.NotIn)
 FORMATTED = tuple(getattr(ast, name) for name in ("JoinedStr", "TemplateStr") if hasattr(ast, name))
 
 # For a fault that loops: how much memory it may reserve, and how large a file it may write.
-# The tests need less than 1 GiB, counting memory that is reserved but not used.
+# This counts memory that is reserved but not used. The tests reserve about 0.4 GiB.
 MAX_MEMORY = 2 << 30
+# By default, glibc reserves another 64 MiB for each thread that allocates, up to 8 times per
+# processor. The 32 connections of the receiver's tests then reserve over 2 GiB, and use 40 MiB.
+MALLOC_ARENAS = 1
 MAX_FILE = 64 << 20
 # How much of a test run's output to keep, from its end.
 MAX_OUTPUT = 4000
@@ -316,6 +321,7 @@ class Runner:
                 "HOME": str(folder / "home"), "TMPDIR": str(folder / "tmp"), "PYTHONPATH": str(copy / "src"),
                 # Cached bytecode could hide a fault of the same size and time.
                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0",
+                "MALLOC_ARENA_MAX": str(MALLOC_ARENAS),
             }
             with open(folder / "output", "w+b") as output:
                 process = subprocess.Popen(
@@ -381,11 +387,12 @@ def report(where, choice, results, harmless, marks, stale):
     by = {name: [f for f, outcome in results if outcome == name]
           for name in ("passed", "failed", "timeout", "error", "late")}
     tried = len(results) - len(by["late"])
+    late = f", not tried: {len(by['late'])}" if by["late"] else ""
     parts = [
         "## Planted faults\n",
         f"The tests missed **{len(by['passed'])} of {tried}** faults planted in {where}. "
         f"Caught: {len(by['failed'])}, timed out: {len(by['timeout'])}, crashed: {len(by['error'])}, "
-        f"marked harmless: {len(harmless)}.\n",
+        f"marked harmless: {len(harmless)}{late}.\n",
         f"{choice}\n",
     ]
     if by["late"]:
@@ -406,6 +413,16 @@ def report(where, choice, results, harmless, marks, stale):
     return "\n".join(parts + show_stale(stale))
 
 
+def annotation(code, text):
+    """The result in a report, as a GitHub Actions command that shows it on the pull request."""
+    _, first, *rest = text.split("\n\n")
+    # A problem can have several paragraphs, such as an error from git.
+    line = re.sub("[*`]", "", "\n\n".join([first, *rest] if code == 2 else [first])).strip()
+    for character, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        line = line.replace(character, escaped)
+    return f"::{'error' if code else 'notice'} title=Planted faults::{line}"
+
+
 def positive(text):
     number = int(text)
     if number < 1:
@@ -417,7 +434,7 @@ def parse(argv):
     parser = argparse.ArgumentParser(description="Plant small faults in a copy of the code, and report the ones "
                                                  "the tests miss.")
     parser.add_argument("files", nargs="*", help="files to plant faults in (default: delivery, masking, pricing, "
-                                                 "the parsers, and the receiver)")
+                                                 "the parsers, the receiver, and hooks)")
     parser.add_argument("--base", help="only change lines that differ from where the branch left this git ref")
     parser.add_argument("--seed", type=int, default=1, help="chooses the faults (default: %(default)s)")
     parser.add_argument("--max-faults", type=positive, default=10, metavar="N", help="default: %(default)s")
@@ -429,6 +446,8 @@ def parse(argv):
     parser.add_argument("--jobs", type=positive, default=1, metavar="N",
                         help="test runs at the same time (default: %(default)s)")
     parser.add_argument("--summary", metavar="FILE", help="also add the report to the end of this file")
+    parser.add_argument("--annotate", action="store_true",
+                        help="also print the result as a GitHub Actions annotation")
     return parser.parse_args(argv)
 
 
@@ -510,6 +529,9 @@ def check(args, root, work):
             runner.stopping.set()
             pool.shutdown(cancel_futures=True)
             raise
+    if all(outcome == "late" for _, outcome in results):
+        return 1, (f"## Planted faults\n\n**Stopped: the budget of {args.budget} seconds ran out before any fault "
+                   f"was planted.** This says nothing about the tests. {choice}\n")
     return 0, report(where, choice, results, harmless, marks, stale)
 
 
@@ -525,6 +547,8 @@ def main(argv=None, root=ROOT):
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as summary:
             summary.write(text + "\n")
+    if args.annotate:
+        print(annotation(code, text))
     return code
 
 

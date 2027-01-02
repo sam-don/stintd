@@ -1,5 +1,7 @@
 # Reports planted faults that the tests miss. See tools/plant_faults.py and CONTRIBUTING.md.
-# It only informs: it must never fail a pull request, and it is not a required check.
+# It only informs: a missed fault never fails it, and it blocks nothing, because the ruleset of main does not
+# require this check.
+# It is shown as failed when it could not do its work, such as when the unchanged code fails its tests.
 name: faults
 on:
   pull_request:
@@ -15,6 +17,8 @@ jobs:
     name: planted faults (report only)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # When the job fails, its check on the pull request turns red, but the workflow run stays green, so nobody
+    # gets an email. This is not what keeps it from blocking. On the step, it would hide the failure.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
@@ -26,11 +30,9 @@ jobs:
         with:
           python-version: "3.14"
       - name: Plant faults
-        # On the step too, so the job is not shown as failed.
-        continue-on-error: true
         timeout-minutes: 15
         env:
           BASE: origin/${{ github.base_ref }}
         run: >-
           python tools/plant_faults.py --base "$BASE" --max-faults 20 --jobs 2
-          --timeout 120 --budget 600 --summary "$GITHUB_STEP_SUMMARY"
+          --timeout 120 --budget 600 --annotate --summary "$GITHUB_STEP_SUMMARY"
