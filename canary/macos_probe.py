@@ -34,7 +34,7 @@ from pathlib import Path
 PASS, FAIL, NOT_SHOWN = "PASS", "FAIL", "NOT SHOWN"
 PROC_PIDLISTFDS, PROC_PIDTBSDINFO, PROC_PIDFDVNODEPATHINFO, VNODE = 1, 3, 2, 1
 CTL_KERN, KERN_PROCARGS2 = 1, 49
-# struct proc_bsdinfo. The parent is field 4, and the start is the last two, in seconds and microseconds.
+# struct proc_bsdinfo. The parent is field 4, the name is field 12, and the start is the last two, in seconds and microseconds.
 BSD_INFO = struct.Struct("12I16s32s5Ii2Q")
 FD_INFO = struct.Struct("iI")
 # struct vnode_fdinfowithpath, with only the device, mode, inode, and path by name.
@@ -99,59 +99,80 @@ class Report:
 @functools.cache
 def libc():
     found = ctypes.CDLL(None, use_errno=True)
-    found.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-    found.proc_pidfdinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-    found.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    found.sysctlbyname.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
-    found.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
-                             ctypes.c_void_p, ctypes.c_size_t]
-    found.csops.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
+    size = ctypes.POINTER(ctypes.c_size_t)
+    for name, *arguments in (
+        ("proc_pidinfo", ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int),
+        ("proc_pidfdinfo", ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int),
+        ("proc_listallpids", ctypes.c_void_p, ctypes.c_int),
+        ("sysctlbyname", ctypes.c_char_p, ctypes.c_void_p, size, ctypes.c_void_p, ctypes.c_size_t),
+        ("sysctl", ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, size, ctypes.c_void_p, ctypes.c_size_t),
+        ("csops", ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t),
+        ("csr_check", ctypes.c_uint32),
+    ):
+        # csr_check is in no header that Apple documents.
+        with contextlib.suppress(AttributeError):
+            function = getattr(found, name)
+            function.argtypes, function.restype = arguments, ctypes.c_int
     return found
 
 
-def failed(what):
+def call(function, *arguments):
+    """What a function of the system answers. Those of libproc answer 0 for a failure, and also for nothing at all."""
+    ctypes.set_errno(0)
+    answer = function(*arguments)
     number = ctypes.get_errno()
-    return OSError(number, f"{what}: {os.strerror(number)}")
+    if answer < 0 or (answer == 0 and number):
+        raise OSError(number, f"{function.__name__}: {os.strerror(number)}")
+    return answer
+
+
+def fetch(ask, size):
+    """The bytes that ask(buffer, size) writes. More can come after the size was asked, so a full buffer is not trusted."""
+    for _ in range(4):
+        buffer = ctypes.create_string_buffer(size)
+        got = ask(buffer, size)
+        if got < size:
+            return buffer.raw[:got]
+        size *= 2
+    raise OSError(f"the answer does not fit in {size // 2} bytes")
 
 
 def process_info(pid):
-    """(parent, seconds, microseconds) of a process."""
+    """(parent, seconds, microseconds, name) of a process."""
     buffer = ctypes.create_string_buffer(BSD_INFO.size)
-    if libc().proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buffer, BSD_INFO.size) != BSD_INFO.size:
-        raise failed("proc_pidinfo")
+    got = call(libc().proc_pidinfo, pid, PROC_PIDTBSDINFO, 0, buffer, BSD_INFO.size)
+    if got != BSD_INFO.size:
+        raise OSError(f"proc_pidinfo gave {got} bytes, not {BSD_INFO.size}")
     found = BSD_INFO.unpack(buffer)
-    return found[4], found[-2], found[-1]
+    return found[4], found[-2], found[-1], os.fsdecode(found[12].partition(b"\0")[0])
 
 
 def every_pid():
-    room = libc().proc_listallpids(None, 0) + 100
-    buffer = (ctypes.c_int * room)()
-    count = libc().proc_listallpids(buffer, ctypes.sizeof(buffer))
-    if count <= 0:
-        raise failed("proc_listallpids")
-    return buffer[:count]
+    one = ctypes.sizeof(ctypes.c_int)
+    # It answers with a number of processes, and not of bytes.
+    room = call(libc().proc_listallpids, None, 0) + 32
+    found = fetch(lambda buffer, size: call(libc().proc_listallpids, buffer, size) * one, room * one)
+    if not found:
+        raise OSError("proc_listallpids found no process")
+    return [pid for pid, in struct.iter_unpack("i", found)]
 
 
 def every_process():
-    """{pid: process_info(pid)}, without those that the system refuses."""
+    """{pid: process_info(pid)}, without those that the system refuses, and those that ended."""
     found = {}
     for pid in every_pid():
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(PermissionError, ProcessLookupError):
             found[pid] = process_info(pid)
     return found
 
 
 def open_files(pid):
     """{descriptor: (device, inode, mode, path)} of the files and folders that a process has open."""
-    size = libc().proc_pidinfo(pid, PROC_PIDLISTFDS, 0, None, 0)
-    if size <= 0:
-        raise failed("proc_pidinfo")
-    buffer = ctypes.create_string_buffer(size + 32 * FD_INFO.size)
-    size = libc().proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buffer, len(buffer))
-    if size <= 0:
-        raise failed("proc_pidinfo")
+    def ask(buffer, size):
+        return call(libc().proc_pidinfo, pid, PROC_PIDLISTFDS, 0, buffer, size)
+
     found, one = {}, ctypes.create_string_buffer(FILE_INFO.size)
-    for descriptor, kind in FD_INFO.iter_unpack(buffer.raw[:size]):
+    for descriptor, kind in FD_INFO.iter_unpack(fetch(ask, ask(None, 0) + 32 * FD_INFO.size)):
         # It can be closed by now.
         if kind == VNODE and libc().proc_pidfdinfo(pid, descriptor, PROC_PIDFDVNODEPATHINFO, one, len(one)) == len(one):
             device, mode, inode, path = FILE_INFO.unpack(one)
@@ -166,41 +187,39 @@ def users_of(path):
     wanted = wanted.st_dev & 0xFFFFFFFF, wanted.st_ino
     found = set()
     for pid in every_pid():
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(PermissionError, ProcessLookupError):
             if any(opened[:2] == wanted for opened in open_files(pid).values()):
                 found.add(pid)
     return found
 
 
 def split_arguments(data):
-    """(arguments, the bytes after them) from KERN_PROCARGS2: a count, the program, padding, arguments, and variables."""
+    """(program, arguments, the bytes after them) from KERN_PROCARGS2, which begins with the number of arguments."""
     count = int.from_bytes(data[:4], sys.byteorder)
-    parts = data[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0", count)
-    return parts[:count], parts[count] if len(parts) > count else b""
+    program, _, rest = data[4:].partition(b"\0")
+    parts = rest.lstrip(b"\0").split(b"\0", count)
+    return program, parts[:count], parts[count] if len(parts) > count else b""
 
 
 def process_arguments(pid):
     name = (ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid)
     buffer = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
     size = ctypes.c_size_t(len(buffer))
-    if libc().sysctl(name, 3, buffer, ctypes.byref(size), None, 0):
-        raise failed("KERN_PROCARGS2")
+    call(libc().sysctl, name, 3, buffer, ctypes.byref(size), None, 0)
     return split_arguments(ctypes.string_at(buffer, size.value))
 
 
 def boot_session():
     buffer = ctypes.create_string_buffer(64)
     size = ctypes.c_size_t(len(buffer))
-    if libc().sysctlbyname(b"kern.bootsessionuuid", buffer, ctypes.byref(size), None, 0):
-        raise failed("kern.bootsessionuuid")
+    call(libc().sysctlbyname, b"kern.bootsessionuuid", buffer, ctypes.byref(size), None, 0)
     return buffer.value.decode()
 
 
 def signing(pid):
     """The flags of its code signature."""
     flags = ctypes.c_uint32()
-    if libc().csops(pid, CS_OPS_STATUS, ctypes.byref(flags), ctypes.sizeof(flags)):
-        raise failed("csops")
+    call(libc().csops, pid, CS_OPS_STATUS, ctypes.byref(flags), ctypes.sizeof(flags))
     return flags.value
 
 
@@ -220,7 +239,26 @@ def child(*command, **options):
 
 def output(*command):
     # Without a check, because lsof ends with 1 when it has only a warning.
-    return subprocess.run(command, capture_output=True, text=True, timeout=60, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout
+    return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=60,
+                          env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout
+
+
+def soon(answer, seconds=5):
+    """Whether answer() becomes true."""
+    end = time.monotonic() + seconds
+    while not answer():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def is_gone(pid):
+    try:
+        process_info(pid)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 # 1. Files
@@ -400,9 +438,7 @@ def exits(report):
         found = [(event.ident == pid, event.filter == select.KQ_FILTER_PROC, bool(event.fflags & select.KQ_NOTE_EXIT))
                  for event in queue.control(None, 16, 0)]
         report.check("NOTE_EXIT comes when it ends", ready and found == [(True, True, True)], f"{took:.1f} ms after its input closed")
-        end = time.monotonic() + 5
-        while pid in every_process() and time.monotonic() < end:
-            time.sleep(0.01)
+        soon(lambda: is_gone(pid))
         try:
             follow(pid)
         except OSError as error:
@@ -413,6 +449,8 @@ def exits(report):
 
 # 5. The environment
 
+WAITS = "import sys; print('ready', flush=True); sys.stdin.read()"
+
 
 def protection_off():
     """Whether the system protection that hides variables is off, or None if it does not say."""
@@ -422,44 +460,89 @@ def protection_off():
         return None
 
 
+def added(after):
+    """(how many empty bytes come first, the names of the strings that the system adds), after the variables."""
+    strings = after.lstrip(b"\0")
+    return len(after) - len(strings), [part.partition(b"=")[0].decode() for part in strings.split(b"\0") if part]
+
+
+def judge(restricted, off):
+    """(result, detail) for the programs that the system marks as restricted: {name: hidden, visible, or unclear}."""
+    def named(state):
+        return [name for name, found in restricted.items() if found == state]
+
+    if unclear := named("unclear"):
+        return FAIL, f"neither hidden nor visible in {', '.join(unclear)}"
+    hidden, visible = named("hidden"), named("visible")
+    if visible and (hidden or off is False):
+        return FAIL, f"visible in {', '.join(visible)}"
+    if hidden:
+        return PASS, ", ".join(hidden)
+    if not visible:
+        return NOT_SHOWN, "no program here is protected"
+    return NOT_SHOWN, "the protection is off here" if off else "the system does not say whether the protection is on"
+
+
+def variables_and_what_follows(report):
+    # On a Mac, `python` can be a small program that adds a variable and starts the real one.
+    program = os.fsdecode(process_arguments(os.getpid())[0])
+    follows, gaps = set(), set()
+    with child(program, "-I", "-c", WAITS, env={}) as empty:
+        ready = empty.stdout.readline() == "ready\n"
+        after = process_arguments(empty.pid)[2]
+        gap, names = added(after)
+        report.check("a process without variables still has bytes after its arguments, so it is not like a hidden one", ready and bool(after),
+                     f"{len(after)} bytes, {gap} of them empty before the first string")
+        report.note(f"the system adds {', '.join(names)}")
+        follows.add(names[0] if names else None)
+    first = True
+    # The system fills up to 8 bytes, so these are all the cases.
+    for length in range(8):
+        variable = b"STINTD_PROBE=" + b"x" * length + b"\0"
+        with child(program, "-I", "-c", WAITS, env={"STINTD_PROBE": "x" * length}) as one:
+            one.stdout.readline()
+            after = process_arguments(one.pid)[2]
+            first = first and after.startswith(variable)
+            gap, names = added(after[len(variable):])
+            gaps.add(gap)
+            follows.add(names[0] if names else None)
+    report.check("the variables come right after the arguments", first)
+    report.check("what the system adds always begins with the same name", len(follows) == 1 and None not in follows, follows)
+    report.note(f"empty bytes between the last variable and that name: {', '.join(map(str, sorted(gaps)))}. "
+                f"An empty string {'does not always end' if 0 in gaps else 'ends'} the variables")
+
+
 def environments(report):
     variables = {**os.environ, **MARK}
     mark = "=".join(*MARK.items()).encode()
-    with child(sys.executable, "-c", "import sys; print(flush=True); sys.stdin.read()", env=variables) as normal:
+    with child(sys.executable, "-c", WAITS, env=variables) as normal:
         normal.stdout.readline()
-        arguments, after = report.cost("KERN_PROCARGS2 of one process", lambda: process_arguments(normal.pid), 200)
+        _, arguments, after = report.cost("KERN_PROCARGS2 of one process", lambda: process_arguments(normal.pid), 200)
         report.check("the arguments of a normal process can be read", arguments[1:2] == [b"-c"], f"{len(arguments)} arguments")
         report.check("the environment of a normal process can be read", mark in after.split(b"\0"), f"flags {signing(normal.pid):#x}")
-    with child(sys.executable, "-c", "import sys; print(flush=True); sys.stdin.read()", env={}) as empty:
-        empty.stdout.readline()
-        after = process_arguments(empty.pid)[1]
-        report.note(f"a normal process without any variables has {len(after)} bytes after its arguments, which the system adds")
+    variables_and_what_follows(report)
     off = protection_off()
     report.note(f"{output('csrutil', 'status').strip() or 'csrutil says nothing'} Variables are protected: "
                 f"{ {True: 'no', False: 'yes', None: 'not known'}[off]}")
-    hidden, leaking = [], []
+    restricted = {}
     for name, command in {"/bin/cat": ["/bin/cat"], "/bin/bash": ["/bin/bash", "-c", "read x"], "/usr/bin/tee": ["/usr/bin/tee"],
                           "node": [shutil.which("node"), "-e", "process.stdin.resume()"]}.items():
         if not command[0]:
             continue
         with child(*command, env=variables) as system:
             flags = signing(system.pid)
-            arguments, after = process_arguments(system.pid)
-            seen = mark in after.split(b"\0")
-            report.note(f"{name}: no error, {len(arguments)} arguments, {len(after)} bytes after them, its variable is "
-                        f"{'visible' if seen else 'not there'}, flags {flags:#x}, restricted: {'yes' if flags & CS_RESTRICT else 'no'}, "
-                        f"hardened runtime: {'yes' if flags & CS_RUNTIME else 'no'}")
-            if not after and arguments == [os.fsencode(part) for part in command]:
-                hidden.append(name)
-            elif flags & CS_RESTRICT:
-                leaking.append(name)
-    what = "a protected process has no environment, and no error"
-    if hidden:
-        report.say(PASS, what, ", ".join(hidden))
-    elif leaking and off is False:
-        report.say(FAIL, what, f"visible in {', '.join(leaking)}")
-    else:
-        report.say(NOT_SHOWN, what, "the protection is off here" if off else "no program here is protected")
+            _, arguments, after = process_arguments(system.pid)
+            whole = arguments == [os.fsencode(part) for part in command]
+            state = "visible" if mark in after.split(b"\0") else "hidden" if whole and not after else "unclear"
+            report.note(f"{name}: {len(arguments)} arguments, {len(after)} bytes after them, its variable is {state}, flags {flags:#x}, "
+                        f"restricted: {'yes' if flags & CS_RESTRICT else 'no'}, hardened runtime: {'yes' if flags & CS_RUNTIME else 'no'}")
+            # Only this flag hides them. The hardened runtime, which many agents have, does not.
+            if flags & CS_RESTRICT:
+                restricted[name] = state
+            else:
+                report.check(f"{name} is not restricted, so its environment can be read", state == "visible")
+    result, detail = judge(restricted, off)
+    report.say(result, "a protected process has nothing after its arguments, and no error", detail)
 
 
 # 6. Limits
@@ -503,21 +586,32 @@ def sizes(top):
     return found
 
 
+# The system cuts the name of a process to this in proc_bsdinfo. ps shows one more.
+NAME = 15
+
+
 def processes(report):
     report.cost("proc_pidinfo(PROC_PIDTBSDINFO) of one process", lambda: process_info(os.getpid()), 1000)
     total = len(every_pid())
     before = report.cost(f"proc_listallpids, and the parents of all {total} processes", every_process, 50)
-    listed = {}
-    for line in report.cost("ps, for all processes", lambda: output("ps", "-axo", "pid=,ppid=,lstart="), 5).splitlines():
-        pid, parent, *started = line.split()
+    listed, names = {}, {}
+    for line in report.cost("ps, for all processes", lambda: output("ps", "-axo", "pid=,ppid=,lstart=,ucomm="), 5).splitlines():
+        pid, parent, *started, name = line.split(None, 7)
         started = datetime.strptime(" ".join(started), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
-        listed[int(pid)] = int(parent), int(started.timestamp())
+        listed[int(pid)], names[int(pid)] = (int(parent), int(started.timestamp())), name.rstrip()
     after = every_process()
-    # Only those that ran all the time and kept their parent.
-    same = {pid: found[:2] for pid, found in before.items() if after.get(pid) == found and pid in listed}
-    wrong = [pid for pid, found in same.items() if listed[pid] != found]
+    # Only those that ran all the time, and kept their parent and name.
+    same = {pid: found for pid, found in before.items() if after.get(pid) == found and pid in listed}
+    wrong = [pid for pid, found in same.items() if listed[pid] != found[:2]]
     report.check("parents and starts are those of ps", os.getpid() in same and len(same) > 1 and not wrong,
                  f"{len(same)} compared, {len(wrong)} different")
+    # ps writes other characters in its own way.
+    plain = {pid: found[3] for pid, found in same.items() if names[pid].isascii() and found[3].isascii()}
+    wrong = [pid for pid, name in plain.items() if name.rstrip() != names[pid][:NAME].rstrip()]
+    report.check(f"names are the first {NAME} characters of those of ps", os.getpid() in plain and len(plain) > 1 and not wrong,
+                 f"{len(plain)} compared, {len(wrong)} different")
+    cut = sum(len(names[pid]) > NAME for pid in plain)
+    report.say(PASS if cut and not wrong else NOT_SHOWN, "longer names are cut", f"{cut} here")
     try:
         process_info(1)
     except OSError as error:
@@ -525,6 +619,16 @@ def processes(report):
                      f"{errno.errorcode.get(error.errno)}. {total - len(before)} of {total} were refused")
     else:
         report.say(NOT_SHOWN, "a process of another user is refused", "process 1 was not refused")
+
+
+def zombies(report):
+    # It ends at once, and nobody asks how until the end of this block.
+    with subprocess.Popen(["/usr/bin/true"]) as ended:
+        gone = soon(lambda: is_gone(ended.pid))
+        state = output("ps", "-o", "stat=", "-p", str(ended.pid)).strip()
+        report.check("the process has ended, and is still in the list of ps", state.startswith("Z"), state)
+        report.check("it is gone for proc_pidinfo", gone, "ESRCH" if gone else "it still answers")
+        report.note(f"proc_listallpids {'still has' if ended.pid in every_pid() else 'does not have'} it")
 
 
 OPENS = "import sys; files = [open(path, 'a') for path in sys.argv[1:]]; print(flush=True); sys.stdin.read()"
@@ -556,6 +660,18 @@ def files(report):
                              for device, inode, _, path in found.values() if path in status))
 
 
+def no_files(report):
+    with subprocess.Popen([sys.executable, "-c", "import os, signal; os.closerange(0, 256); signal.pause()"],
+                          stdout=subprocess.PIPE) as other:
+        try:
+            # It ends when the other process closes it.
+            other.stdout.read()
+            found = soon(lambda: open_files(other.pid) == {}) and other.poll() is None
+            report.check("a process without open files has none, which is not a failure", found)
+        finally:
+            other.kill()
+
+
 def scan(report):
     with tempfile.TemporaryDirectory() as folder:
         for number in range(FOLDERS):
@@ -584,7 +700,9 @@ PROBES = [
     ("5. The environment of a protected process", environments),
     ("6. The limit of open files", limits),
     ("7. Processes, compared with ps", processes),
+    ("7. A process that ended and was not asked about", zombies),
     ("7. Open files, compared with lsof", files),
+    ("7. A process without open files", no_files),
     ("7. One look at a folder tree", scan),
     ("7. The clock", clock),
 ]

@@ -6,11 +6,19 @@ on:
   push:
     branches: [main]
   pull_request:
+# A newer push replaces the run of a pull request. Every commit of main keeps its own.
+concurrency:
+  group: macos-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   macos:
-    name: macos (not required)
+    name: macos (${{ matrix.python }}, not required)
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -18,15 +26,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@v7
+        id: python
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
       - name: Probe
         timeout-minutes: 5
         run: python canary/macos_probe.py
       # stintd does not run on macOS yet, so this fails. It shows what is left to do, also when the probe fails.
       - name: Tests (report only)
         id: tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 10
         env:

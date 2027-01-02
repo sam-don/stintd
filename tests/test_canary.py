@@ -1,6 +1,8 @@
 """The canary must test what docs/backends.md tells people to do. It is not run here."""
 
 import contextlib
+import ctypes
+import errno
 import http.client
 import io
 import json
@@ -433,9 +435,54 @@ class MacosProbe(unittest.TestCase):
 
     def test_arguments_and_what_follows_them(self):
         start = (2).to_bytes(4, sys.byteorder) + b"/bin/made-up\0\0\0\0"
-        self.assertEqual(macos_probe.split_arguments(start + b"made-up\0\0A=1\0B=2\0"), ([b"made-up", b""], b"A=1\0B=2\0"))
+        self.assertEqual(macos_probe.split_arguments(start + b"made-up\0\0A=1\0B=2\0"), (b"/bin/made-up", [b"made-up", b""], b"A=1\0B=2\0"))
         # The system cuts it off here when it hides the variables.
-        self.assertEqual(macos_probe.split_arguments(start + b"made-up\0-x\0"), ([b"made-up", b"-x"], b""))
+        self.assertEqual(macos_probe.split_arguments(start + b"made-up\0-x\0"), (b"/bin/made-up", [b"made-up", b"-x"], b""))
+
+    def test_what_the_system_adds_after_the_variables(self):
+        self.assertEqual(macos_probe.added(b"\0\0a=1\0b=\0\0"), (2, ["a", "b"]))
+        self.assertEqual(macos_probe.added(b"a=1\0"), (0, ["a"]))
+        self.assertEqual(macos_probe.added(b""), (0, []))
+
+    def test_what_hidden_variables_mean(self):
+        for restricted, off, result in (
+            ({"a": "hidden"}, False, "PASS"), ({"a": "hidden"}, None, "PASS"), ({"a": "hidden", "b": "visible"}, None, "FAIL"),
+            ({"a": "visible"}, False, "FAIL"), ({"a": "visible"}, True, "NOT SHOWN"), ({"a": "visible"}, None, "NOT SHOWN"),
+            ({"a": "hidden", "b": "unclear"}, True, "FAIL"), ({}, False, "NOT SHOWN"),
+        ):
+            with self.subTest(restricted=restricted, off=off):
+                self.assertEqual(macos_probe.judge(restricted, off)[0], result)
+
+    def test_a_failure_is_not_an_empty_answer(self):
+        def answers(answer, number=0):
+            def made_up():
+                if number:
+                    ctypes.set_errno(number)
+                return answer
+            return made_up
+
+        # Left by something else.
+        ctypes.set_errno(errno.EPERM)
+        self.assertEqual(macos_probe.call(answers(0)), 0)
+        self.assertEqual(macos_probe.call(answers(5, errno.EPERM)), 5)
+        for answer in (0, -1):
+            with self.assertRaises(ProcessLookupError):
+                macos_probe.call(answers(answer, errno.ESRCH))
+
+    def test_an_answer_that_grows_is_asked_again(self):
+        def has(many):
+            def ask(buffer, size):
+                sizes.append(size)
+                buffer[:min(many, size)] = b"x" * min(many, size)
+                return min(many, size)
+            return ask
+
+        for many, expected in ((0, [4]), (3, [4]), (4, [4, 8]), (20, [4, 8, 16, 32])):
+            sizes = []
+            self.assertEqual(macos_probe.fetch(has(many), 4), b"x" * many)
+            self.assertEqual(sizes, expected)
+        with self.assertRaisesRegex(OSError, "does not fit in 32 bytes"):
+            macos_probe.fetch(has(32), 4)
 
     def test_what_makes_it_fail(self):
         def stops(report):
