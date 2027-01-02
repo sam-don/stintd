@@ -234,7 +234,8 @@ class Run(unittest.TestCase):
     def test_run(self):
         os.chdir("/")
         import helper
-        self.assertEqual(resource.getrlimit(resource.RLIMIT_AS)[0], {plant_faults.MAX_MEMORY})
+        if {sys.platform != "darwin"}:
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_AS)[0], {plant_faults.MAX_MEMORY})
         self.assertEqual(resource.getrlimit(resource.RLIMIT_FSIZE)[0], {plant_faults.MAX_FILE})
 """)
         self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())

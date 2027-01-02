@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import unittest
 from unittest import mock
 
@@ -17,6 +18,9 @@ from stintd.inputs import HELPER
 from stintd.store import SECOND, TURN_SETTLES_NS
 from stintd.sync import Collector
 from test_gemini_cli import LATER, START, Case
+
+# macOS has nothing that says whether another program has the file open. So stintd reads it there, and never empties it.
+needs_a_lease = unittest.skipUnless(sys.platform == "linux", "needs a lease of Linux to empty Gemini CLI's telemetry file")
 
 
 def call(when=11, asked=60, role="utility_tool", **more):
@@ -176,6 +180,7 @@ class Reading(OutfileCase):
 
 
 class Trimming(OutfileCase):
+    @needs_a_lease
     def test_it_is_emptied_once_its_calls_are_saved(self):
         for number in (1, 2, 3):
             self.add(*gemini_outfile()[:2], call(number, number))
@@ -185,6 +190,7 @@ class Trimming(OutfileCase):
                 self.restart()
         self.assertIsNone(self.db.db.execute("SELECT 1 FROM files WHERE path = ? AND size < 0", (str(self.path),)).fetchone())
 
+    @needs_a_lease
     def test_a_run_that_ends_like_the_one_before(self):
         """Same length, and the same end. Only what is before that differs."""
         runs = [whole_run(number) for number in (11, 12, 13, 14)]
@@ -201,6 +207,7 @@ class Trimming(OutfileCase):
                     file.write(whole_run(number))
                 self.assertEqual((self.look(), self.saved()), (1, list(range(11, number + 1))))
 
+    @needs_a_lease
     def test_nothing_is_remembered_of_what_was_taken_out(self):
         for how in ("emptied", "removed", "only its space"):
             with self.subTest(how):
@@ -216,6 +223,7 @@ class Trimming(OutfileCase):
                 self.assertEqual(state(follower), fresh)
                 self.path.unlink(missing_ok=True)
 
+    @needs_a_lease
     def test_a_restart_before_the_session_ends(self):
         for remove in (False, True):
             for command in (False, True):
@@ -242,6 +250,7 @@ class Trimming(OutfileCase):
                     self.assertEqual(self.path.exists(), not remove)
                     self.assertEqual(self.path.exists() and self.size(), 0)
 
+    @needs_a_lease
     def test_a_restart_after_the_calls_are_saved_and_before_they_are_taken_out(self):
         self.add(call(1, 1))
         self.long_ago()
@@ -255,6 +264,7 @@ class Trimming(OutfileCase):
         # So it is read again, and nothing counts twice.
         self.assertEqual((self.look(), self.look(), self.saved(), self.size()), (0, 0, [1], 0))
 
+    @needs_a_lease
     def test_while_a_session_has_it_open_only_its_space_is_given_back(self):
         """Gemini CLI goes on writing at the end, so the end must stay where it is."""
         big = gemini_outfile()[0].replace("SECRET", "x" * 100_000)
@@ -304,6 +314,7 @@ class Trimming(OutfileCase):
         self.look()
         self.assertEqual((self.path.stat().st_mtime_ns, self.path.stat().st_ctime_ns), (before.st_mtime_ns, before.st_ctime_ns))
 
+    @needs_a_lease
     def test_what_is_not_saved_yet_stays(self):
         # Without tokens, the event is only final after a while.
         unfinished = call(1800, role="utility_router").replace('"input_token_count"', '"other"')
@@ -313,6 +324,7 @@ class Trimming(OutfileCase):
         self.assertEqual((self.look(0), self.size()), (1, size))
         self.assertEqual((self.look(TURN_SETTLES_NS // SECOND + 1), self.size()), (1, 0))
 
+    @needs_a_lease
     def test_what_could_not_be_saved_stays(self):
         self.add(call())
         size = self.size()
@@ -322,6 +334,7 @@ class Trimming(OutfileCase):
         self.assertEqual(self.size(), size)
         self.assertEqual((self.look(), self.size()), (1, 0))
 
+    @needs_a_lease
     def test_what_arrives_after_it_was_read_stays(self):
         self.add(call(1, 1))
         real = self.source.clean
@@ -353,6 +366,7 @@ class Trimming(OutfileCase):
                     self.assertEqual(self.look(), 1)
         self.assertEqual(self.saved(), [1, 2, 3])
 
+    @needs_a_lease
     def test_it_is_removed_when_gemini_cli_no_longer_writes_it(self):
         self.settings.write_text("{}")
         for number, restarts in enumerate((False, True), 1):
@@ -427,6 +441,7 @@ class Trimming(OutfileCase):
                 self.look()
                 self.assertEqual(self.source._telemetry.tail.offset, self.size())
 
+    @needs_a_lease
     def test_a_program_that_opens_it_meanwhile_waits_and_ends_nothing(self):
         self.path.touch()
         handle = os.open(self.path, os.O_RDWR)

@@ -113,9 +113,11 @@ class ProjectExport(unittest.TestCase):
     def test_home_symlink_uses_the_resolved_folder(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        real = Path(temp.name) / HOME_USER
+        # On macOS, the folder for temporary files is behind a link itself.
+        top = Path(temp.name).resolve()
+        real = top / HOME_USER
         real.mkdir()
-        link = Path(temp.name) / "home-link"
+        link = top / "home-link"
         link.symlink_to(real)
         with mock.patch.dict(os.environ, HOME=str(link)):
             recorded = attributes(otlp.span(turn(str(real)), project_path="folder"))

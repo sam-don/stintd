@@ -116,9 +116,10 @@ class Counting(Case):
             "tool", "compressor", "summarizer", "router", "loop_detector", "next_speaker", "edit_corrector", "autocomplete",
             "fast_ack_helper", "state_snapshot_processor")}
         # What is not known to be missing from the files could be in them.
-        for role in (*sorted(counted), "main", "subagent", None, "", "utility_", "utility_new", "UTILITY_TOOL", ["utility_tool"], 5):
+        roles = (*sorted(counted), "main", "subagent", None, "", "utility_", "utility_new", "UTILITY_TOOL", ["utility_tool"], 5)
+        for number, role in enumerate(roles):
             with self.subTest(role=role):
-                self.spool = self.temp / f"role {role}"
+                self.spool = self.temp / f"role {number}"
                 batch, source = self.send(*gemini_response(G_DEMO, 11, role, usage))
                 known = isinstance(role, str) and role in counted
                 self.assertEqual((len(source.find()), batch.rejected), (1, 0) if known else (0, 1))

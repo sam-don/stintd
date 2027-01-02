@@ -113,7 +113,9 @@ class Runner(unittest.TextTestRunner):
 path, *limits = sys.argv[1:]
 for kind, most in zip((resource.RLIMIT_AS, resource.RLIMIT_FSIZE), map(int, limits)):
     most = min([most, *(limit for limit in resource.getrlimit(kind) if limit != resource.RLIM_INFINITY)])
-    resource.setrlimit(kind, (most, most))
+    # macOS refuses a limit of memory below what it reserves for every program, which is more than any test needs.
+    if kind != resource.RLIMIT_AS or sys.platform != "darwin":
+        resource.setrlimit(kind, (most, most))
 sys.argv = ["python -m unittest", "discover", "-s", "tests", "--failfast"]
 # As with -m, so that imports still work after a test changes folder.
 sys.path[0] = os.getcwd()

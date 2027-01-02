@@ -16,6 +16,7 @@ from stintd import cli, gemini_telemetry, init
 from stintd.gemini_outfile import NAME
 from stintd.gemini_telemetry import BACKUP, FILE, GeminiSettings
 from stintd.settings import Settings
+from test_gemini_outfile import needs_a_lease
 from test_init import InitCase
 
 UNDO = "stintd init --non-interactive --mode local --gemini-telemetry off"
@@ -51,6 +52,7 @@ class Changing(unittest.TestCase):
     def mode(self, path):
         return stat.S_IMODE(path.stat().st_mode)
 
+    @needs_a_lease
     def test_on_and_off_again(self):
         text = '{"ui": {"theme": "Größe ✓"},\n\n   "telemetry": {"traces": true}, "x": [1, 2.50]}'
         self.write(text)
@@ -69,6 +71,7 @@ class Changing(unittest.TestCase):
         self.off()
         self.assertEqual((self.path.read_text("utf-8"), self.mode(self.path), list(self.folder.iterdir())), (text, 0o644, [self.path]))
 
+    @needs_a_lease
     def test_without_a_file(self):
         self.assertFalse(self.open().is_on)
         self.assertEqual(list(self.on()), ["telemetry"])
@@ -217,6 +220,7 @@ class Changing(unittest.TestCase):
             found.save()
         self.assertEqual((self.path.read_text(), self.backup.exists()), ('{"new": 1}', False))
 
+    @needs_a_lease
     def test_revert(self):
         for text in (None, '{"a": 1}'):
             with self.subTest(text=text):
