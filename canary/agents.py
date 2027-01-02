@@ -1,6 +1,6 @@
 """Run the real agents against a fake model, and check that stintd understands them.
 
-    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex] [copilot-cli]
+    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex] [copilot-cli] [gemini-cli]
 
 Each agent gets an empty home folder, so your own sessions, settings and passwords are
 neither read nor changed. No account is needed. An agent that is not installed fails,
@@ -23,12 +23,21 @@ import fake_model  # noqa: E402
 
 SOURCE = Path(__file__).parents[1] / "src"
 PROMPT = "Run the canary command, then say how it went."
+# Where Gemini CLI writes its telemetry, in its home folder.
+TELEMETRY = ".gemini/stintd-telemetry.log"
 TIMEOUT_SECONDS = 60
 
 
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def only_nearby(url):
+    """The fake model is also a proxy that refuses every other server."""
+    nearby = "127.0.0.1,localhost"
+    proxies = {name: url for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for name in (proxy, proxy.lower())}
+    return {**proxies, "NO_PROXY": nearby, "no_proxy": nearby}
 
 
 def claude(home, url):
@@ -78,11 +87,9 @@ wire_api = "responses"
 [analytics]
 enabled = false
 """)
-    # It looks for plugins on GitHub with git. The fake model is also a proxy that refuses every other server.
-    nearby = "127.0.0.1,localhost"
-    proxies = {name: url for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for name in (proxy, proxy.lower())}
+    # It looks for plugins on GitHub with git.
     return ["exec", "--skip-git-repo-check", PROMPT], {
-        "CANARY_KEY": "canary", **proxies, "NO_PROXY": nearby, "no_proxy": nearby,
+        "CANARY_KEY": "canary", **only_nearby(url),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
 
 
@@ -93,9 +100,47 @@ def copilot(home, url):
         "COPILOT_PROVIDER_BASE_URL": f"{url}/v1", "COPILOT_PROVIDER_API_KEY": "canary", "COPILOT_MODEL": "gpt-5.5", "COPILOT_OFFLINE": "true"}
 
 
+def gemini_problems(events, home):
+    """Whether Gemini CLI still marks the calls that are in its files as such, in the log records of its telemetry.
+
+    stintd adds other calls from there, so these would count twice. See docs/decisions/0020-gemini-cli-from-its-files.md.
+    The simple turn has no other calls. So the same records are then read with another mark, as if it had.
+    """
+    text, decoder, place, found = (home / TELEMETRY).read_text(encoding="utf-8"), json.JSONDecoder(), 0, []
+    while place < len(text.rstrip()):
+        record, place = decoder.raw_decode(text, place + len(text[place:]) - len(text[place:].lstrip()))
+        about = record.get("attributes") or {}
+        if about.get("event.name") == "gemini_cli.api_response":
+            found.append((about.get("role"), about.get("session.id")))
+    expected = [("main", e["session_id"]) for e in events if e["type"] == "model_call"]
+    if found != expected:
+        return [f"expected the telemetry to have the calls {expected}, found {found}"]
+    write(home / TELEMETRY, text.replace('"role": "main"', '"role": "utility_tool"'))
+    used = [[(e["session_id"], e["model"], e["tokens"]) for e in some if e["type"] == "model_call" and e["id"].startswith(start)]
+            for some, start in ((events, ""), (read_events("gemini-cli", home), "otlp:helper-"))]
+    return [] if used[0] == used[1] else [f"expected to read the calls {used[0]} from the telemetry, found {used[1]}"]
+
+
+def gemini(home, url):
+    import hooks
+    # Its files do not say what it does, so the hooks in the docs do.
+    write(home / ".gemini/settings.json", {
+        **hooks.AGENTS["gemini-cli"].settings, **hooks.snippets()["gemini-cli"],
+        "telemetry": {"enabled": True, "target": "local", "outfile": f"$HOME/{TELEMETRY}", "logPrompts": False}})
+    command = home / "bin" / "stintd"
+    write(command, f'#!/bin/sh\nPYTHONPATH="{SOURCE}" exec "{sys.executable}" -m stintd "$@"\n')
+    command.chmod(0o755)
+    # The fake model ignores this name. It is pinned only so that Gemini CLI does not pick one itself.
+    return ["-m", "gemini-3.5-flash-lite", "--approval-mode", "yolo", "-p", PROMPT], {
+        "GEMINI_API_KEY": "canary", "GOOGLE_GEMINI_BASE_URL": url, **only_nearby(url), "PATH": f"{command.parent}:{os.environ['PATH']}"}
+
+
 # {agent: (command, how to run it)}
 AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
-          "antigravity": ("agy", antigravity), "codex": ("codex", codex), "copilot-cli": ("copilot", copilot)}
+          "antigravity": ("agy", antigravity), "codex": ("codex", codex),
+          "copilot-cli": ("copilot", copilot), "gemini-cli": ("gemini", gemini)}
+# What to check of one agent only.
+MORE = {"gemini-cli": gemini_problems}
 
 
 def clean_environment(home, more=()):
@@ -209,7 +254,10 @@ def check(agent, home):
     problems = [f"doctor says: {c['message']}" for c in report if c["status"] != "ok"]
     events = read_events(agent, home)
     details += "\n--- events\n" + "\n".join(map(json.dumps, events))
-    return version, problems + problems_with(events, statuses) + project_problems(events, work), details
+    problems += problems_with(events, statuses) + project_problems(events, work)
+    if agent in MORE:
+        problems += MORE[agent](events, home)
+    return version, problems, details
 
 
 def project_problems(events, work):

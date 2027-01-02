@@ -15,7 +15,7 @@ import json
 import re
 import shlex
 
-from stintd.inputs import default_input
+from stintd.inputs import HELPER, default_input
 from stintd.mask import prepare, prepare_data
 from stintd.otlp import SCOPE
 from stintd.otlp_in import finite
@@ -41,6 +41,15 @@ OPERATIONS = {
     "chat": "model_call", "generate_content": "model_call", "text_completion": "model_call",
     "embeddings": "model_call", "invoke_agent": "turn", "execute_tool": "tool_call",
 }
+# Calls that Gemini CLI makes for itself, by the name in its log events. Its files have only the calls of a
+# conversation, which are "main" and "subagent". Others count with the files only if they are listed here.
+# From packages/core/src/telemetry/llmRole.ts in version 0.74.1.
+GEMINI_HELPERS = frozenset(f"utility_{role}" for role in (
+    "tool", "compressor", "summarizer", "router", "loop_detector", "next_speaker", "edit_corrector", "autocomplete",
+    "fast_ack_helper", "state_snapshot_processor",
+))
+# Its safety checker calls itself a subagent, but has no conversation, and so no file. These are its prompt ids.
+GEMINI_CHECKS = frozenset({"conseca-policy-generation", "conseca-policy-enforcement"})
 INFERENCE_EVENT = "gen_ai.client.inference.operation.details"
 # Token histograms, with the kind of token, or None when an attribute says it.
 TOKEN_METRICS = {
@@ -291,7 +300,9 @@ def _log_row(log, agent, mode):
         # It also logs INFERENCE_EVENT for the same request, without cached and thinking tokens.
         if event != "gemini_cli.api_response":
             return None
-        return {**row, "kind": "model_call", "turn": name(get("prompt_id")), "took": count(get("duration_ms")),
+        role, prompt = name(get("role")), name(get("prompt_id"))
+        return {**row, "kind": "model_call", "turn": prompt, "took": count(get("duration_ms")),
+                "helper": role in GEMINI_HELPERS or role == "subagent" and prompt in GEMINI_CHECKS,
                 "model": name(get("model")), "tokens": _gemini_tokens(get), "stop": _first(get("finish_reasons")),
                 **_content(mode, output=get("response_text"))}
     if event != INFERENCE_EVENT:
@@ -321,9 +332,12 @@ class Batch:
     def message(self):
         return "; ".join(self.reasons)
 
+    def chosen(self, agent):
+        return self.inputs.get(agent) or default_input(agent)
+
     def wanted(self, signal, agent):
         """Whether this signal is the one input that counts for the agent."""
-        chosen = self.inputs.get(agent) or default_input(agent)
+        chosen = self.chosen(agent)
         if chosen == signal:
             return True
         where = "is not counted" if chosen == "off" else f"is counted from its {chosen}"
@@ -364,7 +378,16 @@ class Batch:
         for log in logs:
             agent = agent_of(log, log.name, log.attributes.get("event.name"), log.body)
             row = _log_row(log, agent, self.mode)
-            if row is None or not self.wanted("logs", agent):
+            if row is None:
+                continue
+            helper = row.pop("helper", None)
+            if helper is not None and self.chosen(agent) == "files":
+                if not helper:
+                    self.reject(f"{agent} is counted from its files, and from logs only the calls that the files do not have")
+                    continue
+                # The files have its turn, but under an id that the event does not know.
+                row["turn"] = None
+            elif not self.wanted("logs", agent):
                 continue
             # Agents log a request when it ends.
             start = max(1, log.end_ns - (row.pop("took", None) or 0) * MILLISECOND) if log.end_ns else 0
@@ -373,7 +396,7 @@ class Batch:
                 made = _hash(agent, log.resource.get("service.instance.id"), log.end_ns, log.trace_id, log.name,
                              log.body, log.attributes)
                 self.files.setdefault(("logs", _hash(agent, row["session"] or log.end_ns // DAY)), []).append(
-                    {**row, "agent": agent, "start": start, "end": log.end_ns, "id": f"{MADE}{made}"})
+                    {**row, "agent": agent, "start": start, "end": log.end_ns, "id": f"{HELPER if helper else MADE}{made}"})
 
     def _metrics(self, points):
         """One row for the input and output tokens of the same requests.

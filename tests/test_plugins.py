@@ -32,6 +32,7 @@ from stintd.claude_transcript import Claude, Cowork
 from stintd.codex import Codex
 from stintd.copilot import CopilotCli
 from stintd.events import Turn, to_json
+from stintd.gemini_cli import GeminiCli
 from stintd.otlp_source import OtlpSource, spool_dir
 from stintd.settings import Settings
 from stintd.source import Source, SourceError
@@ -240,6 +241,7 @@ class Contract(unittest.TestCase):
             (None, "", lambda c: Codex(FIXTURES / "codex")),
             (None, "", lambda c: CopilotCli(FIXTURES / "copilot-cli")),
             (test_copilot.State, "test_it_waits_for_the_user", lambda c: CopilotCli(c.home)),
+            (None, "", lambda c: GeminiCli(FIXTURES / "gemini-cli")),
             (test_codex.State, "test_an_editor_or_terminal_owns_its_process", lambda c: Codex(c.home)),
             (None, "", lambda c: AntigravityAcp(FIXTURES / "antigravity-acp" / "providers" / "antigravity")),
         ):
@@ -310,6 +312,7 @@ class Contract(unittest.TestCase):
         for kind, folder, expected in ((Claude, FIXTURES / "claude", FIXTURES / "claude"),
                                        (Codex, FIXTURES / "codex", FIXTURES / "codex"),
                                        (CopilotCli, FIXTURES / "copilot-cli", FIXTURES / "copilot-cli"),
+                                       (GeminiCli, FIXTURES / "gemini-cli", FIXTURES / "gemini-cli"),
                                        (AntigravityAcp, FIXTURES / "antigravity-acp" / "providers" / "antigravity",
                                         FIXTURES / "antigravity-acp")):
             source = guard.Guarded(kind, folder)

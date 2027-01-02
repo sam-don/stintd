@@ -25,6 +25,7 @@ Each step is useful by itself.
   - [x] Local agents of Grok Build's SDK (`@cursor/sdk`), as T3 Code runs them
   - [x] OpenAI Codex, also its desktop app
   - [x] GitHub Copilot CLI
+  - [x] Gemini CLI, with its live state from hooks, and the calls that its files leave out from its telemetry
 - [x] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.
   - [x] Dashboards
@@ -42,7 +43,7 @@ Each step is useful by itself.
   - [x] Content from every agent, not only Claude Code
   - [x] Titles, prompts, replies and tool details in the timeline panel
 - [x] **Receiving telemetry.** Any program on this computer that sends OpenTelemetry data, such as
-  Gemini CLI or a script, counted once. See [the receiver](receiver.md).
+  another agent or a script, counted once. See [the receiver](receiver.md).
 - [x] **Live state from hooks.** Any agent or script with hooks can show what it is doing. See
   [hooks](hooks.md).
 - [ ] **5. Settings app.** *Done when* a new user gets from install to first trace

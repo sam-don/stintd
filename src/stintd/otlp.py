@@ -21,7 +21,7 @@ SCOPE = {"name": "stintd", "version": __version__}
 MESSAGE_CONTENT = ("stintd.session.title", "gen_ai.input.messages", "gen_ai.output.messages")
 TOOL_CONTENT = ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
 # Grok Build and Codex are not here, because they also run models of other makers.
-PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai"}
+PROVIDERS = {"claude": "anthropic", "antigravity": "gcp.gen_ai", "gemini-cli": "gcp.gen_ai"}
 PROJECT_MODES = ("none", "folder", "full")
 DEFAULT_PROJECT = "none"
 PROJECT_NAME = "stintd.project.name"
@@ -134,6 +134,10 @@ def _own_id(event):
     if event.agent == "copilot-cli":
         # A turn goes before the id of a tool call, and stintd makes that of a model call. See copilot.py.
         return event.id.partition("/")[2].partition("#")[0] or None if event.type == "tool_call" else None
+    if event.agent == "gemini-cli" and event.type == "tool_call":
+        # The answer that asked for it comes first. See gemini_cli.py.
+        _, mark, own = event.id.partition("/")
+        return event.id if not mark else None if own.startswith("#") else own
     return event.id
 
 

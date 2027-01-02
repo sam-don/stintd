@@ -21,7 +21,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests
   both. To test a newer agent, change its version in the docs and in
   `canary/pinned/<command>/package.json`, and run `npm install --package-lock-only --ignore-scripts` there.
 - To add an agent, follow [Adding an agent](docs/adding-an-agent.md).
-- To change the Claude, Codex, Copilot CLI, Antigravity ACP, or Grok Build SDK parser, change
+- To change the Claude, Codex, Copilot CLI, Gemini CLI, Antigravity ACP, or Grok Build SDK parser, change
   `tests/make_fixtures.py` too, run it, and check how `expected.jsonl` changed.
   For Antigravity CLI, Grok CLI, the desktop apps, OpenCode, and Cowork, change the
   made-up data in `tests/test_agents.py`, `tests/test_apps.py`, and
@@ -70,7 +70,8 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
 - The same code and `--seed` always give the same faults. A slow computer may not reach all of
   them, and the report says how many it did not try.
 - Without file names it covers delivery (`otlp`, `otlp_proto`, `sender`, `store`, `sync`),
-  masking (`mask`), pricing (`pricing`), the parsers, the receiver (`inputs`, `receiver`), and hooks (`hook`). Add a new parser to
+  masking (`mask`), pricing (`pricing`), the parsers, the receiver (`inputs`, `receiver`,
+  `gemini_telemetry`), and hooks (`hook`). Add a new parser to
   `TARGETS` in the script.
 - For each missed fault, add a test that fails with the changed line. If the change makes no
   difference that matters, add its id to `tools/harmless_faults.json` with a reason:
@@ -119,7 +120,10 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 ```
 
 - `agents.py` runs the real CLIs in an empty home folder against a fake model, and checks the
-  turn, tokens, tool, project folder and live state that stintd reads.
+  turn, tokens, tool, project folder and live state that stintd reads. The live state of Gemini CLI comes from
+  its snippet in [docs/hooks.md](docs/hooks.md), because its files do not say it. For Gemini CLI it also checks that
+  the telemetry still marks the calls in the files as `main`, and that stintd can read such records, but not which
+  marks the calls have that are in no file.
 - `hooks.py` puts each snippet in an empty home folder, and checks what the hooks say, in which order, for
   which process, and what `stintd status` shows while the agent waits for a permission. It uses pinned
   versions, so that it fails when a snippet is wrong and not when an agent is new. It also fails when an agent

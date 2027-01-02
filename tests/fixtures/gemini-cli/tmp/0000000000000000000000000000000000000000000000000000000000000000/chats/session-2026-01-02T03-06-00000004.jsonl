@@ -1,0 +1,10 @@
+{"sessionId": "00000004-0000-4000-8000-000000000000", "projectHash": "e7bb0277ca5d3be96c6d62b21c1d87319c4448447806674f5dab84a9951f1b4d", "startTime": "2026-01-02T03:06:40.000Z", "lastUpdated": "2026-01-02T03:06:40.000Z", "kind": "main", "summary": "Old"}
+{"id": "p10", "timestamp": "2026-01-02T03:06:42.000Z", "type": "user", "content": "an old one"}
+{"id": "d1", "timestamp": "2026-01-02T03:06:44.000Z", "type": "gemini", "content": "", "thoughts": [{"subject": "SECRET", "description": "thought", "timestamp": "2026-01-02T03:06:44.000Z"}], "tokens": {"input": 300, "output": 6, "cached": 0, "thoughts": 0, "tool": 0, "total": 306}, "model": "gemini-2.5-flash-lite", "toolCalls": [{"id": "t1", "name": "read_file", "args": {"file_path": "c"}, "status": "success", "timestamp": "2026-01-02T03:06:45.000Z", "displayName": "read_file", "description": "SECRET description", "renderOutputAsMarkdown": false, "result": [{"functionResponse": {"id": "t1", "name": "read_file", "response": {"output": "c"}}}], "resultDisplay": "SECRET display"}]}
+{"id": "d1-back", "timestamp": "2026-01-02T03:06:45.000Z", "type": "user", "content": [{"functionResponse": {"id": "t1", "name": "read_file", "response": {"output": "c"}}}]}
+{"id": "d2", "timestamp": "2026-01-02T03:06:47.000Z", "type": "gemini", "content": "Old answer.", "thoughts": [{"subject": "SECRET", "description": "thought", "timestamp": "2026-01-02T03:06:47.000Z"}], "tokens": {"input": 400, "output": 7, "cached": 300, "thoughts": 0, "tool": 0, "total": 407}, "model": "gemini-2.5-flash-lite"}
+{"$set": {"sessionId": "00000004-0000-4000-8000-000000000000"}}
+{"id": "p11", "timestamp": "2026-01-02T03:08:21.000Z", "type": "user", "content": [{"text": "and a new one"}]}
+{"$set": {"lastUpdated": "2026-01-02T03:08:21.000Z"}}
+{"id": "d3", "timestamp": "2026-01-02T03:08:23.000Z", "type": "gemini", "content": "New answer.", "thoughts": [{"subject": "SECRET", "description": "thought", "timestamp": "2026-01-02T03:08:23.000Z"}], "tokens": {"input": 500, "output": 8, "cached": 400, "thoughts": 0, "tool": 0, "total": 508}, "model": "gemini-3.5-flash-lite"}
+{"$set": {"lastUpdated": "2026-01-02T03:08:23.000Z"}}

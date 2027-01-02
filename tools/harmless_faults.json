@@ -1,3 +1,7 @@
 {
-  "7f8acc17f9": {"file": "src/stintd/codex.py", "reason": "Only changes how far back in a very large file the last turn is looked for."}
+  "7f8acc17f9": {"file": "src/stintd/codex.py", "reason": "Only changes how far back in a very large file the last turn is looked for."},
+  "c48307644d": {"file": "src/stintd/gemini_outfile.py", "reason": "One byte more to compare. What two runs have in common is far shorter."},
+  "7e3eac18bd": {"file": "src/stintd/gemini_outfile.py", "reason": "On a 64-bit system with glibc both names are the same function."},
+  "dbe705b93d": {"file": "src/stintd/gemini_outfile.py", "reason": "The next lines set the permissions of the empty file again, also if it was there before."},
+  "e15911fedd": {"file": "src/stintd/gemini_outfile.py", "reason": "Python has no line buffering for binary files, so it only warns."}
 }

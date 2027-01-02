@@ -170,16 +170,24 @@ class Tail:
 
     def __init__(self, path):
         self.path = Path(path)
+        self.reset()
+
+    def reset(self):
+        """Know nothing about the file, so that it is read from the start."""
         self.offset = 0
         self.inode = None
         self.before_offset = b""
+
+    def start(self, handle):
+        """Where a file that was not read before begins."""
+        return 0
 
     def read(self, restart, line):
         """Call line() for each new line, after restart() if the file was replaced."""
         with self.path.open("rb") as handle:
             if not self._same_file(handle):
+                self.offset = self.start(handle)
                 restart()
-                self.offset = 0
                 self.inode = os.fstat(handle.fileno()).st_ino
             handle.seek(self.offset)
             for text in handle:

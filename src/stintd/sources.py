@@ -15,6 +15,7 @@ from stintd.claude_transcript import Claude
 from stintd.codex import ARCHIVED, SESSIONS, Codex, thread_of
 from stintd.copilot import SESSIONS as COPILOT_SESSIONS
 from stintd.copilot import CopilotCli
+from stintd.gemini_cli import GeminiCli, home_of
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_app import NAME as GROK_APP
 from stintd.grok_app import GrokApp
@@ -284,6 +285,8 @@ def source_for(path, sources=None):
         return Codex(above.parent if above else path.parent), path
     if path.parts[-3:-2] == (COPILOT_SESSIONS,) and (session := (copilot := CopilotCli(path.parents[2])).source_of(path)):
         return copilot, session
+    if home := home_of(path):
+        return GeminiCli(home), path
     if path.name in (USAGE, DATABASE):
         path = path.parent
     if (path / DATABASE).exists() or (path / USAGE).exists():

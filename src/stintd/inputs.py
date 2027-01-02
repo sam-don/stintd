@@ -4,6 +4,9 @@ The same request can reach stintd as a file that the agent writes and as traces,
 and metrics that it exports. Only one of them counts for each agent. When the user
 changes which one, the old input keeps what happened until then, and the new one gets
 what happens from then on. See docs/decisions/0016-loopback-otlp-receiver.md.
+
+Calls that an agent marks as missing from its files are the exception. They count from its logs
+beside the files. See docs/decisions/0020-gemini-cli-from-its-files.md.
 """
 
 import json
@@ -17,6 +20,8 @@ INPUTS = ("files", *SIGNALS, "off")
 KEY = "inputs"
 # These put their tokens in log events of their own, with more detail than in their spans.
 DEFAULTS = {"codex": "logs", "gemini-cli": "logs"}
+# What the id of a received call starts with if the agent's files never have that call.
+HELPER = "otlp:helper-"
 
 
 @cache
@@ -108,11 +113,13 @@ def check_files(agent, readable):
 def received_since(db, agent):
     """When the first event of this agent that was received and saved began, or None.
 
-    It may be saved under another name, from before stintd knew that it is the same agent.
+    It may be saved under another name, from before stintd knew that it is the same agent. Calls that
+    count beside the files do not show that the files did not count.
     """
     names = [agent, *(other for other, name in ALIASES.items() if name == agent)]
     parts = " UNION ALL ".join(
-        f"SELECT min(start_ns) AS first FROM {table} WHERE agent = ? AND id >= 'otlp:' AND id < 'otlp;'"
+        f"SELECT min(start_ns) AS first FROM {table} WHERE agent = ? AND id >= 'otlp:' AND id < 'otlp;' "
+        f"AND substr(id, 1, {len(HELPER)}) != '{HELPER}'"
         for table in ("turns", "model_calls", "tool_calls") for _ in names)
     return db.execute(f"SELECT min(first) FROM ({parts})", names * 3).fetchone()[0]
 
@@ -129,17 +136,18 @@ def counts_from(event, source_input, periods):
     """Whether this input is the one that counts for the event.
 
     An event that began before a change and ended after it belongs to neither. Both
-    inputs can hold it, with different ids, so counting it could count it twice.
+    inputs can hold it, with different ids, so counting it could count it twice. A call that
+    the files never have has only one id, and counts while either the files or its input do.
     """
+    names = {source_input, "files"} if event.id.startswith(HELPER) else {source_input}
     # What was received before stintd knew the agent keeps the name it had.
     agent = ALIASES.get(event.agent, event.agent)
     spans = periods.get(agent)
     if spans is None:
         # Only a source that reads the files of this agent gives events from files.
-        return source_input == ("files" if source_input == "files" else default_input(agent))
+        return source_input == "files" or default_input(agent) in names
     first = event.start_ns or event.end_ns or 0
     last = max(first, event.end_ns or 0)
-    for (since, name), following in zip(spans, [*spans[1:], None]):
-        if name == source_input and since <= first and (following is None or last < following[0]):
-            return True
-    return False
+    during = [name for (since, name), following in zip(spans, [*spans[1:], None])
+              if since <= last and (following is None or first < following[0])]
+    return bool(during) and names.issuperset(during)
