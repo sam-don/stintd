@@ -9,6 +9,7 @@ import re
 import resource
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -309,7 +310,7 @@ class Files(Case):
         # Left by someone while the folder was open to others.
         def owner(descriptor):
             found = real(descriptor)
-            return found if os.path.isdir(f"/proc/self/fd/{descriptor}") else os.stat_result([*found[:4], mine + 1, *found[5:]])
+            return found if stat.S_ISDIR(found.st_mode) else os.stat_result([*found[:4], mine + 1, *found[5:]])
 
         with mock.patch.object(os, "fstat", owner):
             self.assertEqual(self.seen(), [])

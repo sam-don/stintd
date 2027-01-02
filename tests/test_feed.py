@@ -152,9 +152,12 @@ class Feeding(unittest.TestCase):
             self.until(lambda: self.looks == looks)
 
     def test_a_watcher_with_nothing_to_report(self):
+        asked = []
         tell = self.wakes_up(platforms.Watcher, {b"0": (set(), False), b"1": ({Path("changed")}, False), b"2": (set(), True)},
-                             add=lambda *_: True)
+                             add=lambda *_: True, __init__=lambda _, look_seconds: asked.append(look_seconds))
         self.only_looks_for(tell, b"0", b"1", b"2")
+        # A system that has to look regularly does it more often than for the service.
+        self.assertEqual(asked, [1])
 
     def test_exits_with_nothing_to_report(self):
         tell = self.wakes_up(platforms.Exits, {b"0": set(), b"1": {7}}, follow=lambda *_: True)

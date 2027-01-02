@@ -24,6 +24,8 @@ NAME = "stintd.sock"
 LOOK_AFTER_SECONDS = 0.1
 LOOK_APART_SECONDS = 0.5
 LOOK_ANYWAY_SECONDS = 10
+# For a system that does not say when a file grew. There are few folders, and someone is watching.
+LOOK_AT_FILES_SECONDS = 1
 MAX_CLIENTS = 32
 
 
@@ -227,7 +229,7 @@ class Feed(threading.Thread):
             self.watcher = None
             self.replace_watches = False
         if self.watcher is None:
-            self.watcher = platforms.watcher()
+            self.watcher = platforms.watcher(look_seconds=LOOK_AT_FILES_SECONDS)
         if self.exits is None:
             self.exits = platforms.exits()
         # Before reading, so that no change is missed. Adding one again does nothing.
