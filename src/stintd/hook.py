@@ -32,6 +32,7 @@ VERSION = 1
 MAX_INPUT = 16 * 1024 * 1024
 INPUT_SECONDS = 5
 LOCK_SECONDS = 2
+LOCK_TRIES = 10
 MAX_RECORD = 32 * 1024
 MAX_SESSIONS = 256
 MAX_TTL = 24 * 3600
@@ -208,11 +209,20 @@ def prepare(folder=None):
         pass
 
 
+def _open_lock(folder):
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    for _ in range(LOCK_TRIES - 1):
+        # macOS can say that it is not there when several hooks make it at the same time.
+        with suppress(FileNotFoundError):
+            return os.open(".lock", flags, 0o600, dir_fd=folder)
+    return os.open(".lock", flags, 0o600, dir_fd=folder)
+
+
 @contextmanager
 def _locked(folder):
     # The agent waits for this, so it does not wait for long.
     deadline = time.monotonic() + LOCK_SECONDS
-    lock = os.open(".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    lock = _open_lock(folder)
     try:
         if _check(lock, stat.S_ISREG):
             os.fchmod(lock, 0o600)
