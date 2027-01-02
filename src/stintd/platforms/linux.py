@@ -242,8 +242,14 @@ class LinuxExits(base.Exits):
             except OSError:
                 complete = False
                 continue
+            try:
+                self.epoll.register(descriptor, select.EPOLLIN)
+            except OSError:
+                # Linux limits how much one user can wait for, in fs.epoll.max_user_watches.
+                os.close(descriptor)
+                complete = False
+                continue
             self.descriptors[pid] = descriptor
-            self.epoll.register(descriptor, select.EPOLLIN)
         return complete
 
     def _drop(self, pid):

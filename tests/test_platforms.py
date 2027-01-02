@@ -4,6 +4,7 @@ Interface asks the system that runs the tests, about real processes and locks, a
 """
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -17,6 +18,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 import isolated  # noqa: F401
 import test_codex
@@ -24,6 +26,7 @@ import test_copilot
 import test_live
 from stintd import claude_state, live, platforms, processes
 from stintd.platforms import Held, linux
+from watching import changes
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 GONE = 2 ** 22 + 1
@@ -159,14 +162,7 @@ class Watching(unittest.TestCase):
         self.addCleanup(self.watcher.close)
 
     def until(self, told):
-        """(every changed file, whether to look again) up to the moment when told(changed, look again)."""
-        changed, look_again, deadline = set(), False, time.monotonic() + 10
-        while not told(changed, look_again):
-            if not select.select([self.watcher], [], [], max(0, deadline - time.monotonic()))[0]:
-                self.fail(f"told only {changed}, {look_again}")
-            more, again = self.watcher.read()
-            changed, look_again = changed | more, look_again or again
-        return changed, look_again
+        return changes(self.watcher, told)
 
     def test_a_file_that_is_made_grows_or_is_replaced(self):
         path, new = self.top / "log.jsonl", self.top / "log.new"
@@ -203,6 +199,12 @@ class Watching(unittest.TestCase):
         self.until(lambda _, look_again: look_again)
         (made / "a").touch()
         self.until(lambda changed, _: made / "a" in changed)
+        # It can go and come back.
+        shutil.rmtree(self.top / "new")
+        made.mkdir(parents=True)
+        self.until(lambda _, look_again: look_again)
+        (made / "b").touch()
+        self.until(lambda changed, _: made / "b" in changed)
 
     def test_a_new_folder_that_is_not_wanted(self):
         self.assertTrue(self.watcher.add_tree(self.top, lambda path: path.name != "no"))
@@ -334,6 +336,50 @@ class Ending(unittest.TestCase):
             # A system can say so at once, or as for one that ends later.
             if self.exits.follow({program.pid}):
                 self.assertEqual(self.ended(), {program.pid})
+
+
+@unittest.skipUnless(sys.platform == "linux", "epoll")
+class NoRoomInEpoll(unittest.TestCase):
+    """Linux limits how much one user can wait for, in fs.epoll.max_user_watches."""
+
+    def test_it_is_tried_again_and_nothing_is_left_open(self):
+        class Limited:
+            """An epoll that says for each of the next calls whether there is room."""
+
+            def __init__(self):
+                self.real, self.room = real(), []
+
+            def register(self, *arguments):
+                if not self.room.pop(0):
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+                self.real.register(*arguments)
+
+            def __getattr__(self, name):
+                return getattr(self.real, name)
+
+        real = select.epoll
+        programs = [child(self), child(self)]
+        pids = {program.pid for program in programs}
+        before = len(os.listdir("/dev/fd"))
+        with mock.patch.object(linux.select, "epoll", Limited):
+            exits = platforms.exits()
+        try:
+            for room, followed in (([False, False], 0), ([False, True], 1), ([False], 1)):
+                exits.epoll.room = room
+                self.assertFalse(exits.follow(pids))
+                # One for the epoll, and one for each process that is followed.
+                self.assertEqual(len(os.listdir("/dev/fd")), before + 1 + followed)
+            exits.epoll.room = [True]
+            self.assertTrue(exits.follow(pids))
+            for program in programs:
+                program.kill()
+                program.wait(10)
+            self.assertEqual(exits.read(), pids)
+            exits.epoll.room = [True, False]
+            self.assertFalse(exits.follow({os.getpid(), os.getppid()}))
+        finally:
+            exits.close()
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
 
 
 class Waking(unittest.TestCase):
