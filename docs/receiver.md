@@ -150,12 +150,13 @@ new version could change them. There are no turns.
 
 ## Gemini CLI
 
-stintd reads Gemini CLI's files, which have the turns, the tools, the project, and the model calls of the
-conversation. But Gemini CLI also calls models for work of its own, such as a web search, and [does not write those calls
-down](events.md#gemini-cli). Its log records have them. With its telemetry on, stintd adds these calls to what it
-reads from the files. Everything else in the telemetry is left out, because the files have it already.
+stintd reads Gemini CLI's session files, which have the turns, the tools, the project, and the model calls of the
+conversation. They [leave out its helper calls](events.md#gemini-cli): web search and fetch, routing, compression, and
+summaries. Without its telemetry, the tokens and costs of those calls are missing. With it, stintd adds only those calls.
+Everything else in the telemetry is left out, because the files have it already, so nothing is counted twice.
 
-`stintd init` turns this on when it finds Gemini CLI, if you agree. A `.gemini` folder that only Antigravity uses does not
+`stintd init` offers to turn this on when it finds Gemini CLI. Before it asks, it shows why, which file and settings change,
+what that costs, and the command that undoes it. Enter means yes. A `.gemini` folder that only Antigravity uses does not
 count. Without questions it changes nothing, unless you ask for it:
 
 ```bash
@@ -185,13 +186,24 @@ It turns on the receiver, and changes the `telemetry` block of `~/.gemini/settin
   not changed, because they would be lost. Then add the block yourself.
 - Gemini CLI reads its settings when it starts. Variables such as `GEMINI_TELEMETRY_ENABLED` and
   `OTEL_EXPORTER_OTLP_ENDPOINT`, and the settings of a project, win over this file.
-- **While stintd does not run, Gemini CLI waits for it.** Each `gemini -p` then takes about eight seconds longer to end, and
-  prints errors, some of them where the reply goes. So undo this before you remove stintd or turn off the receiver.
+- **While stintd is not running, or its receiver is off, Gemini CLI waits a few seconds longer to exit and may print export
+  errors.** With `gemini -p` that was about eight seconds, and some of the errors came where the reply goes. So undo this
+  before you remove stintd or turn off the receiver.
 
-**To undo it**, run `stintd init` again and say no, or use `--gemini-telemetry off`. If nothing else in the file has changed
+**To undo it**, run this, or run `stintd init` again and say no:
+
+```bash
+stintd init --non-interactive --mode local --gemini-telemetry off    # --mode otlp if you send to a backend
+```
+
+If nothing else in the file has changed
 since, you get back the same file. Otherwise only these settings go back to what they were. By hand, remove the
-`telemetry` block, or copy `settings.json.before-stintd` over `settings.json`. If you turn off the receiver or change its port
-without changing this too, `stintd init` says so.
+`telemetry` block, or copy `settings.json.before-stintd` over `settings.json`. The receiver stays on, unless you add
+`--otlp-receiver off`.
+
+`stintd config set otlp-receiver off` and `stintd service remove` warn you, with the command that undoes it, while Gemini CLI
+still sends to stintd. They know that only from its `settings.json`, and not from variables or from a file with comments. If you
+change the port of the receiver without changing this too, `stintd init` says so.
 
 What is added, by the `role` in the record `gemini_cli.api_response`:
 

@@ -111,8 +111,8 @@ stay off unless you turn them on, and it shows where they would go first. Then i
 the settings, runs the checks of `stintd doctor`, and offers to start the service. It also asks
 whether other programs may send their [own telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md) to stintd, which is off unless you say yes.
 
-If you use Gemini CLI, it offers to turn on [its telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md#gemini-cli) to stintd, because Gemini CLI's files leave
-out some model calls. That changes `~/.gemini/settings.json`, and a later no undoes it.
+If you use Gemini CLI, it offers to turn on [its telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md#gemini-cli) to stintd, because Gemini CLI's session files
+leave out its helper calls, such as web searches. Before it asks, it shows which file changes, what that costs, and the command that undoes it.
 
 It knows the addresses of the [Compose example](https://github.com/sam-don/stintd/tree/main/examples/compose), an OpenTelemetry Collector on this
 computer, and Grafana Cloud. You can also give your own. Nothing is written until the end,

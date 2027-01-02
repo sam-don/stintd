@@ -16,7 +16,7 @@ from pathlib import Path, PurePath
 
 from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
-from stintd import doctor, history, hook, live, service, systemd
+from stintd import doctor, gemini_telemetry, history, hook, live, service, systemd
 from stintd.inputs import DEFAULTS, INPUTS, check_files, current_input, file_agents, had_files, load as load_periods, readers
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
@@ -749,7 +749,15 @@ def set_receiver(settings, name, value):
         print(f"Programs on this computer can send OTLP over HTTP to http://127.0.0.1:{port}.")
         if settings.receiver_token():
             print("They must send the saved token.")
+    elif name == "otlp-receiver":
+        warn_gemini(settings)
     return 0
+
+
+def warn_gemini(settings):
+    """Gemini CLI waits for a receiver that is gone."""
+    for line in gemini_telemetry.warning(settings):
+        print(f"stintd: {printable(line)}", file=sys.stderr)
 
 
 def receiver_token(args):
@@ -1084,7 +1092,10 @@ def install_service(args):
 
 
 def remove_service(args):
+    installed = systemd.unit_path().exists()
     print(systemd.remove())
+    if installed:
+        warn_gemini(Settings())
     return 0
 
 

@@ -35,12 +35,16 @@ ran at once, `auto`, and shortened conversations confirmed it call by call.
   session, the model, and the time. With subagents that run at once, that can mean several requests.
 - **`stintd init` offers to turn the telemetry on, in Gemini CLI's own settings.** Otherwise few would find it, and the totals
   would be too low without a sign. It is the first time that stintd writes a file of an agent, so:
-  - It asks first, and says which file and settings change, and that the receiver is turned on. Without questions only
-    `--gemini-telemetry` changes anything.
+  - It asks first, and the default is yes. So before the question it says in short, literal words why: the session files leave
+    out the helper calls, and nothing is counted twice. It says what changes: the path of the file, each setting, the
+    receiver, and the path of the copy. And it says what it costs, and the exact command that undoes it. Without questions
+    only `--gemini-telemetry` changes anything.
   - Only the `telemetry` block changes. The file as it was is kept beside it. All files are written at once at the end, or none.
   - `logPrompts` is off, so no content is sent even to this computer.
-  - A later no, or `--gemini-telemetry off`, undoes it. What the user changed since stays. If the receiver goes off or
-    its port changes without that, `init` says so.
+  - A later no, or `--gemini-telemetry off`, undoes it. What the user changed since stays.
+  - While Gemini CLI still sends to stintd, `stintd config set otlp-receiver off` and `stintd service remove` do what they
+    are told, and then warn about the cost and show the command that undoes it. They do not change the file of an agent
+    without being asked. If the port of the receiver changes, `init` says so.
   - If the telemetry already goes elsewhere, the default is no. A file with comments is not changed, because Python's library
     would lose them.
 - **There is no live state without hooks.** The files name no process, and no file is locked or kept open. A turn without
@@ -71,7 +75,7 @@ ran at once, `auto`, and shortened conversations confirmed it call by call.
 - *Guessing the live state from the age of the last row.* A long tool or a question looks the same as a crash.
 
 **Cost:** without the telemetry, totals are lower than what Google counts, mostly for someone who searches the web a lot or
-uses long conversations. Failed attempts are missing always. While stintd does not run, Gemini CLI with telemetry takes about
-eight seconds longer to end and prints errors, so `init` says that too. The format of the files is undocumented and can change,
+uses long conversations. Failed attempts are missing always. While stintd is not running, or its receiver is off, Gemini CLI with
+telemetry waits about eight seconds longer to exit and may print export errors. The format of the files is undocumented and can change,
 which the canary notices for a simple turn only. It also notices when the calls in the files are no longer `main`, but not when
 a helper call gets a new role.

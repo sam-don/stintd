@@ -609,16 +609,7 @@ class Wizard:
                 return False
             return None
         others = list(dict.fromkeys(filter(None, (settings.elsewhere() for settings in self.gemini))))
-        say("\nGemini CLI\nIts files leave out the model calls that it makes for itself, such as web searches and "
-            "summaries. Its telemetry has them, so with both stintd counts everything but failed attempts.\n"
-            f"This turns on stintd's receiver at {gemini_telemetry.endpoint(port)}, for programs on this computer only, and "
-            "changes these settings of Gemini CLI:")
-        for settings in self.gemini:
-            say(f"  {settings.path}")
-        say("    telemetry: enabled, target, otlpEndpoint, otlpProtocol, and logPrompts, which is off so that no prompts "
-            f"are sent. otlpHeaders if the receiver has a token\n  All else is kept, with a copy of the file beside it as "
-            f"{gemini_telemetry.BACKUP}. A no to this question undoes it later.\n"
-            "While stintd does not run, Gemini CLI takes some seconds longer to end, and prints errors.")
+        self.explain_gemini(port)
         for other in others:
             say(f"Gemini CLI now sends its telemetry to {other}. That would stop.")
         if given == "on":
@@ -626,6 +617,31 @@ class Wizard:
         if was_on:
             return self.confirm("Keep the telemetry of Gemini CLI to stintd on?", True)
         return self.confirm("Turn on the telemetry of Gemini CLI to stintd?", not others)
+
+    def explain_gemini(self, port):
+        """Why the telemetry is needed, everything that a yes changes, and what it costs."""
+        say("\nGemini CLI\n"
+            "Why: Gemini CLI's session files leave out its helper calls: web search and fetch, routing, compression, and "
+            "summaries. Without its telemetry, the tokens and costs of those calls are missing. With it, stintd adds only "
+            "those calls, so nothing is counted twice.\n"
+            "What changes:")
+        for settings in self.gemini:
+            say(f"  {settings.path} is edited. In its telemetry block:")
+            say(f"    enabled true, target local, otlpEndpoint {gemini_telemetry.endpoint(port)}, otlpProtocol http")
+            if settings.logs_prompts:
+                say("    logPrompts stays on, as you set it, so Gemini CLI sends prompts to stintd")
+            else:
+                say("    logPrompts false, so prompts are not logged")
+            say("    otlpHeaders, only if the receiver has a token")
+            if gone := [key for key in gemini_telemetry.REMOVED if key in settings.block]:
+                say(f"    removed: {', '.join(gone)}")
+            if settings.saved is not None or not settings.is_on:
+                say(f"  {settings.backup} keeps the file as it was")
+        receiver = f"stintd's receiver at {gemini_telemetry.endpoint(port)}, for programs on this computer only,"
+        say(f"  {receiver} {'stays' if self.draft.receiver()[0] else 'is turned'} on")
+        say(f"Cost: {gemini_telemetry.COST}\n"
+            f"Undo: {gemini_telemetry.undo_command(self.draft)}\n"
+            "  Add --otlp-receiver off if no other program uses the receiver.")
 
     def change_gemini(self, wanted, receiver_was_on, port):
         """Change the settings of Gemini CLI in memory. Without the receiver there is nothing to send to."""
@@ -804,8 +820,8 @@ class Wizard:
     def warn_gemini(self):
         """Gemini CLI waits for a receiver that is not there."""
         if any(settings.sends_to(self.draft.receiver()[1]) for settings in self.gemini):
-            say("Until stintd runs, Gemini CLI takes some seconds longer to end, and prints errors about its telemetry. "
-                "If you do not want to start stintd, undo that with `stintd init` and a no to Gemini CLI's telemetry.")
+            say(f"Gemini CLI sends its telemetry to stintd. {gemini_telemetry.COST}\n"
+                f"To undo that, run: {gemini_telemetry.undo_command(self.draft)}")
 
 
 def forget_failed_install():
@@ -934,7 +950,7 @@ def run(args):
         say()
         failed = check()
         say()
-        if not wizard.service():
+        if not wizard.service() or not wizard.draft.receiver()[0]:
             wizard.warn_gemini()
     except (EOFError, KeyboardInterrupt):
         print("\nstintd: stopped. The settings are saved, but setup did not finish.", file=sys.stderr)

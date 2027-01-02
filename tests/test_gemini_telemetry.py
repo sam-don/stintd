@@ -1,5 +1,7 @@
 """Gemini CLI's own settings, and how `stintd init` turns its telemetry on and off. Everything here is made up."""
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -10,10 +12,12 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import gemini_telemetry, init, settings, systemd
-from stintd.gemini_telemetry import BACKUP, FILE, GeminiSettings
+from stintd import cli, gemini_telemetry, init, settings, systemd
+from stintd.gemini_telemetry import BACKUP, COST, FILE, GeminiSettings
 from stintd.settings import Settings
 from test_init import InitCase
+
+UNDO = "stintd init --non-interactive --mode local --gemini-telemetry off"
 
 
 class Changing(unittest.TestCase):
@@ -228,6 +232,7 @@ class Changing(unittest.TestCase):
 class Asking(InitCase):
     """`stintd init`. The answers are: sources, mode, content, project, then Gemini CLI."""
     BEFORE = '{"ui": {"theme": "made up"}}'
+    WARNING = f"Gemini CLI sends its telemetry to stintd. {COST}\nTo undo that, run: {UNDO}"
 
     def setUp(self):
         super().setUp()
@@ -250,8 +255,20 @@ class Asking(InitCase):
         self.assertRegex(self.out, r"Turn on the telemetry of Gemini CLI to stintd\? \[Y/n\]")
         # It says what it will do before it asks.
         question = self.out.index("Turn on the telemetry of Gemini")
-        for text in (str(self.path), "logPrompts", "receiver at http://127.0.0.1:4319", BACKUP, "undoes it", "takes some seconds longer"):
+        for text in (
+            # Why.
+            "session files leave out its helper calls: web search and fetch, routing, compression, and summaries",
+            "the tokens and costs of those calls are missing", "stintd adds only those calls, so nothing is counted twice",
+            # What changes.
+            f"{self.path} is edited", "enabled true, target local, otlpEndpoint http://127.0.0.1:4319, otlpProtocol http",
+            "logPrompts false, so prompts are not logged", "otlpHeaders, only if the receiver has a token",
+            f"{self.backup} keeps the file as it was",
+            "stintd's receiver at http://127.0.0.1:4319, for programs on this computer only, is turned on",
+            # What it costs, and the way back.
+            COST, f"Undo: {UNDO}\n",
+        ):
             self.assertLess(self.out.index(text), question, text)
+        self.assertNotIn("removed:", self.out)
         self.assertNotIn("Turn on the receiver?", self.out)
         self.assertRegex(self.out, r"gemini-cli +telemetry to stintd on")
         config, block = Settings().load(), self.block()
@@ -261,7 +278,7 @@ class Asking(InitCase):
                                  "logPrompts": False})
         self.assertEqual((stat.S_IMODE(self.path.stat().st_mode), self.backup.read_text()), (0o600, self.BEFORE))
         # The service was not installed.
-        self.assertIn("Until stintd runs, Gemini CLI takes", self.out)
+        self.assertEqual(self.out.count(COST), 2)
         # Enter keeps everything, and the token is known from the file.
         before = self.path.read_bytes()
         with self.unchanged():
@@ -332,7 +349,7 @@ class Asking(InitCase):
         self.assertUntouched()
         self.turn_on()
         self.assertEqual((Settings().load().otlp_receiver, self.block()["logPrompts"], self.token_shown()), (True, False, []))
-        self.assertIn("Until stintd runs", self.out)
+        self.assertIn(self.WARNING, self.out)
         self.assertEqual(self.quiet("--mode", "local"), 0, self.err)
         self.assertTrue(self.block()["enabled"])
         self.assertEqual(self.quiet("--mode", "local", "--gemini-telemetry", "off"), 0, self.err)
@@ -393,6 +410,97 @@ class Asking(InitCase):
         self.assertIn("now sends its telemetry to http://collector.example.invalid:4317. That would stop.", self.out)
         self.assertRegex(self.out, r"Turn on the telemetry of Gemini CLI to stintd\? \[y/N\]")
         self.assertUntouched(text)
+
+    def test_the_words_are_true_for_what_is_there_now(self):
+        self.path.write_text('{"telemetry": {"enabled": true, "otlpEndpoint": "http://127.0.0.1:4319", "logPrompts": true, "useCollector": true}}')
+        Settings().set_receiver(True)
+        self.assertEqual(self.answer("", "", "", "", "", "n", "n"), 1)
+        self.assertIn("logPrompts stays on, as you set it, so Gemini CLI sends prompts to stintd", self.out)
+        self.assertIn("removed: useCollector", self.out)
+        self.assertIn("for programs on this computer only, stays on", self.out)
+        self.assertNotIn("prompts are not logged", self.out)
+        self.assertNotIn(BACKUP, self.out)
+
+    def run_undo(self, text):
+        """Run the command exactly as it was shown."""
+        command, = re.findall(r"^(?:stintd: )?(?:Undo|To undo that, run): (stintd init .*)$", text, re.MULTILINE)
+        self.assertEqual(self.run_init(*command.split()[2:]), 0, self.err)
+        self.assertRegex(self.out, r"gemini-cli +telemetry to stintd off")
+
+    def test_the_undo_command_works_as_it_is_shown(self):
+        # With a backend, --mode local would be refused.
+        for urls in ({}, {"metrics_url": "https://metrics.example.invalid/v1/metrics"}):
+            with self.subTest(urls):
+                self.write(**urls)
+                before = Settings().load().backends
+                self.assertEqual(self.answer("", "", *[""] * bool(urls), "", "", "", "n", "y", "n"), 0, self.err)
+                self.assertTrue(self.block()["enabled"])
+                self.run_undo(self.out.partition("Turn on the telemetry")[0])
+                self.assertUntouched()
+                self.assertEqual(Settings().load().backends, before)
+
+    def command(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(list(arguments)), 0, err.getvalue())
+        return err.getvalue()
+
+    def remove_service(self):
+        systemd.unit_path().parent.mkdir(parents=True, exist_ok=True)
+        systemd.unit_path().write_text("")
+        with mock.patch.object(systemd, "_systemctl"):
+            return self.command("service", "remove")
+
+    def stops(self):
+        """Every way to stop receiving. Each gives what it says about Gemini CLI."""
+        return (lambda: self.command("config", "set", "otlp-receiver", "off"), lambda: self.command("config", "unset", "otlp-receiver"),
+                self.remove_service)
+
+    def test_a_warning_when_stintd_stops_receiving(self):
+        for stop in self.stops():
+            self.turn_on()
+            said = stop()
+            self.assertEqual(said, f"stintd: Gemini CLI still sends its telemetry to stintd, as set in {self.path}.\n"
+                                   f"stintd: {COST}\nstintd: To undo that, run: {UNDO}\n")
+            self.run_undo(said)
+            self.assertUntouched()
+            self.assertEqual(stop(), "")
+
+    def test_no_warning_when_the_telemetry_does_not_go_to_stintd(self):
+        for text in (self.BEFORE, '{"telemetry": {"enabled": true, "otlpEndpoint": "http://127.0.0.1:4318"}}',
+                     '{"telemetry": {"enabled": false, "otlpEndpoint": "http://127.0.0.1:4319"}}',
+                     '{"telemetry": {"enabled": true, "outfile": "x", "otlpEndpoint": "http://127.0.0.1:4319"}}', "{} // mine"):
+            self.path.write_text(text)
+            for stop in self.stops():
+                self.assertEqual(stop(), "", text)
+            self.assertUntouched(text)
+        # It was stintd's once, and the user has sent it to another program since.
+        self.path.write_text("{}")
+        self.turn_on()
+        self.path.write_text(self.path.read_text().replace(":4319", ":4318"))
+        for stop in self.stops():
+            self.assertEqual(stop(), "")
+        self.path.unlink()
+        for stop in self.stops():
+            self.assertEqual(stop(), "")
+
+    def test_no_warning_while_stintd_goes_on_receiving(self):
+        self.turn_on()
+        self.assertEqual(self.command("config", "set", "otlp-receiver", "on"), "")
+        # There was no service to remove.
+        self.assertEqual(self.command("service", "remove"), "")
+
+    def test_broken_settings_do_not_keep_the_service(self):
+        self.turn_on()
+        (self.directory / "config.json").write_text("not JSON")
+        self.assertEqual(self.remove_service(), "")
+        self.assertFalse(systemd.unit_path().exists())
+
+    def test_setup_that_turns_the_receiver_off_warns_while_the_service_runs(self):
+        self.turn_on()
+        with mock.patch.object(init.doctor, "is_running", return_value=True):
+            self.assertEqual(self.quiet("--mode", "local", "--otlp-receiver", "off"), 0, self.err)
+        self.assertIn(self.WARNING, self.out)
 
     def test_settings_that_stintd_cannot_change(self):
         text = '{"a": 1} // mine'
@@ -488,21 +596,21 @@ class Asking(InitCase):
     def test_with_the_service_there_is_no_warning(self):
         self.turn_on("--install-service")
         self.install.assert_called_once()
-        self.assertNotIn("Until stintd runs", self.out)
+        self.assertNotIn(self.WARNING, self.out)
         # It could not be started.
         self.install.side_effect = RuntimeError("made-up failure")
         self.turn_on("--install-service")
         self.assertIn("The service was not started: made-up failure", self.out)
-        self.assertIn("Until stintd runs", self.out)
+        self.assertIn(self.WARNING, self.out)
         # It was installed before, and does not run.
         systemd.unit_path().parent.mkdir(parents=True, exist_ok=True)
         systemd.unit_path().write_text("")
         self.turn_on()
         self.assertIn("already installed, but it is not running", self.out)
-        self.assertIn("Until stintd runs", self.out)
+        self.assertIn(self.WARNING, self.out)
         with mock.patch.object(init.doctor, "is_running", return_value=True):
             self.turn_on()
-        self.assertNotIn("Until stintd runs", self.out)
+        self.assertNotIn(self.WARNING, self.out)
 
 
 if __name__ == "__main__":

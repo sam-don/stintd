@@ -13,7 +13,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from stintd.settings import loads
+from stintd.settings import SIGNALS, loads
+from stintd.sources import folder_problem, resolved_directories
 
 FILE, BACKUP = "settings.json", "settings.json.before-stintd"
 BLOCK = "telemetry"
@@ -24,6 +25,8 @@ LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})/?
 BEARER = re.compile(r"Bearer (\S+)", re.IGNORECASE)
 # Variables win over the settings.
 VARIABLE = re.compile(r"GEMINI_TELEMETRY_\w+|OTEL_EXPORTER_OTLP_(ENDPOINT|HEADERS)")
+COST = ("While stintd is not running, or its receiver is off, Gemini CLI waits a few seconds longer to exit and may print "
+        "export errors.")
 
 
 def endpoint(port):
@@ -32,6 +35,28 @@ def endpoint(port):
 
 def variables(environ=os.environ):
     return sorted(name for name in environ if VARIABLE.fullmatch(name))
+
+
+def undo_command(settings):
+    """What takes the change back without asking anything. It must name the mode that stintd is in, or it is refused."""
+    mode = "otlp" if any(settings.url(signal) for signal in SIGNALS) else "local"
+    return f"stintd init --non-interactive --mode {mode} --gemini-telemetry off"
+
+
+def warning(settings):
+    """What to say when stintd stops receiving, as lines. There are none if Gemini CLI does not send to it."""
+    try:
+        port, folders = settings.receiver()[1], resolved_directories("gemini-cli", settings.load())
+        paths = [found.path for folder in dict.fromkeys(path for _, path in folders) if folder_problem(folder) is None
+                 and (found := GeminiSettings(folder, port)).sends_to(port)]
+        command = undo_command(settings)
+    except (OSError, ValueError):
+        # Nothing is known then, and this must not stop what the user asked for.
+        return []
+    if not paths:
+        return []
+    return [f"Gemini CLI still sends its telemetry to stintd, as set in {' and '.join(map(str, paths))}.", COST,
+            f"To undo that, run: {command}"]
 
 
 def _read(path):
@@ -99,6 +124,11 @@ class GeminiSettings:
     def changed(self):
         return (self.after, self.kept) != (self.before, self.saved)
 
+    @property
+    def logs_prompts(self):
+        """Who set this up before may have decided about prompts too."""
+        return self.is_on and self.block.get("logPrompts") or False
+
     @staticmethod
     def _sends(block, port):
         """Whether this telemetry goes to a port of this computer. None is any port."""
@@ -137,10 +167,8 @@ class GeminiSettings:
 
     def turn_on(self, port, token=None):
         block = {key: value for key, value in self.block.items() if key not in (*REMOVED, HEADERS)}
-        # Who set this up before may have decided about prompts too.
-        prompts = self.is_on and self.block.get("logPrompts") or False
         block |= {"enabled": True, "target": "local", "otlpEndpoint": endpoint(port), "otlpProtocol": "http",
-                  "logPrompts": prompts}
+                  "logPrompts": self.logs_prompts}
         if token:
             block[HEADERS] = {"Authorization": f"Bearer {token}"}
         if block == self.block:
