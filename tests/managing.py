@@ -6,6 +6,7 @@ the program that it starts.
 
 import os
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -72,6 +73,27 @@ esac
 """
 # The program that each service manager starts, and what it does in a test.
 TOOLS = {"linux": ("systemctl", SYSTEMCTL)}
+
+
+def _exists(ask):
+    try:
+        ask()
+    except platforms.Unsupported:
+        return False
+    return True
+
+
+# What stintd itself uses, and whether this system has one. Each follows from the code of stintd and not from the name of
+# the system. So when macOS gets one (issue 20, PR 5), the tests below and those of isolated.py use it without a change here.
+REAL = platforms.service_manager
+HAS_ONE = _exists(REAL)
+needs_a_real_one = unittest.skipUnless(HAS_ONE, "stintd has no service manager on macOS yet (issue 20, PR 5)")
+
+
+def stand_in():
+    """Use a MadeUp one in every test of this process, but only on a system without a real one."""
+    if not HAS_ONE:
+        platforms.service_manager = MadeUp
 
 
 def fail(folder, *commands):

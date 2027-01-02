@@ -9,7 +9,6 @@ import calendar
 import contextlib
 import errno
 import fcntl
-import functools
 import json
 import os
 import select
@@ -54,8 +53,6 @@ def date(pid, later):
 # What Claude Code would write down about a process that started this many seconds later than this one.
 # It is not made with start(), because that can have another form. Each system adds its own.
 WRITTEN_DOWN = {"linux": ticks, "darwin": date}
-# Remove this where it is used, when macOS has it. See https://github.com/Sam-Don/stintd/issues/20.
-not_on_macos_yet = functools.partial(unittest.skipIf, sys.platform == "darwin")
 
 
 def child(test, code="import sys; sys.stdin.read()", *arguments, **variables):
@@ -460,7 +457,6 @@ class Waking(unittest.TestCase):
         self.assertEqual(len(os.listdir("/dev/fd")), before)
 
 
-@not_on_macos_yet("stintd has no folders on macOS yet")
 class Folders(unittest.TestCase):
     """Where stintd keeps its own files, asked of the system that runs the tests."""
 
@@ -480,6 +476,12 @@ class Folders(unittest.TestCase):
             # An empty one counts as not set.
             self.assertEqual(ask({**self.HOME, name: ""}), ask(self.HOME))
         self.assertEqual(platforms.runtime_dir({**self.HOME, "XDG_RUNTIME_DIR": "/run/me"}), Path("/run/me"))
+
+    def test_a_relative_path_is_used_as_it_is(self):
+        """The same on every system. See decision 23."""
+        environ = {**self.HOME, "XDG_CONFIG_HOME": "c", "XDG_STATE_HOME": "s", "XDG_RUNTIME_DIR": "r"}
+        self.assertEqual([ask(environ) for ask in (platforms.config_dir, platforms.state_dir, platforms.runtime_dir)],
+                         [Path("c/stintd"), Path("s/stintd"), Path("r")])
 
     def test_the_variables_of_this_process_are_the_default(self):
         names = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
@@ -507,8 +509,17 @@ class Folders(unittest.TestCase):
             self.assertEqual(platforms.config_dir({}), home / ".config" / "stintd")
             self.assertEqual(platforms.state_dir({}), home / ".local" / "state" / "stintd")
 
+    @unittest.skipUnless(sys.platform == "darwin", "where they are on macOS")
+    def test_on_macos(self):
+        """See docs/decisions/0023-where-stintd-lives-on-macos.md. These never change either."""
+        usual = Path("/home/me/Library/Application Support/stintd")
+        self.assertEqual(platforms.config_dir(self.HOME), usual)
+        self.assertEqual(platforms.state_dir(self.HOME), usual / "state")
+        for environ in (self.HOME, {**self.HOME, "XDG_RUNTIME_DIR": ""}):
+            self.assertEqual(feed.socket_path(environ), usual / "state" / "run" / "stintd.sock")
 
-@not_on_macos_yet("stintd has no service manager on macOS yet")
+
+@managing.needs_a_real_one
 class Service(unittest.TestCase):
     """The service manager of the system that runs the tests, with a made-up program in place of its tool."""
 
@@ -568,7 +579,6 @@ class Service(unittest.TestCase):
         self.assertEqual((check.status, check.hint), ("fail", f"See why with `{self.manager.log_hint()}`."))
 
 
-@not_on_macos_yet("stintd has no folder for the socket on macOS yet")
 class LiveViewFolder(unittest.TestCase):
     """The service opens the socket where the system says, and makes the folder only if that says so."""
 
@@ -621,10 +631,13 @@ class LiveViewFolder(unittest.TestCase):
 
     def test_a_name_that_is_too_long(self):
         """A socket takes 107 bytes on Linux, and 103 on macOS."""
-        folder = self.home / ("long" * 30)
-        folder.mkdir()
-        os.environ["XDG_RUNTIME_DIR"] = str(folder)
-        self.assertIsNone(self.start())
+        most = {"linux": 107, "darwin": 103}[sys.platform]
+        for length in (most, most + 1):
+            folder = self.home / ("x" * (length - len(os.fsencode(self.home / "x" / feed.NAME)) + 1))
+            folder.mkdir()
+            os.environ["XDG_RUNTIME_DIR"] = str(folder)
+            self.assertEqual(len(os.fsencode(feed.socket_path())), length)
+            self.assertEqual(self.start() is not None, length == most, self.logged)
         self.assertRegex(self.logged[-1], "^live view: off: .*too long")
 
     def test_the_folder_of_the_user_is_not_made(self):

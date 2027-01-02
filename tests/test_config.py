@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,7 @@ from stintd.sources import _realpath, open_sources, source_for
 from stintd.store import SCHEMA_VERSION, Store
 from stintd.sync import Collector, sync
 from stintd import settings as settings_mod
+from test_platforms import WRITTEN_DOWN
 from test_sync import AFTER, BEFORE, HOUR, SyncCase, attributes
 from watching import check_watched
 
@@ -838,13 +840,11 @@ class LiveAndDoctor(SyncCase):
         self.assertTrue(any(c.name == "service" for c in checks))
 
     def test_symlink_dedup_in_live_view_and_doctor(self):
-        from stintd.processes import process_start
-
         other = self.state / "other-claude"
         (other / "sessions").mkdir(parents=True)
         (other / "projects").symlink_to(self.config / "projects")
         pid = os.getpid()
-        started = process_start(pid)
+        started = WRITTEN_DOWN[sys.platform](pid, 0)
         for root, session_id in ((self.config, "live-one"), (other, "live-two")):
             folder = root / "sessions"
             folder.mkdir(exist_ok=True)

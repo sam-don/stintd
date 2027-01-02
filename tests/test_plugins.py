@@ -412,6 +412,7 @@ class Discovery(PluginCase):
         self.assertEqual(self.run_cli("config", "source", "remove-dir", "fake", "/data/one")[0], 0)
         self.assertEqual(self.settings.source_entry("fake"), {"directories": ["default"]})
 
+    @managing.needs_a_real_one
     def test_its_variables(self):
         self.replace('environment = ("FAKE_HOME",)', 'inner = ("logs",)')
         self.assertEqual(variables(self.settings.load())["FAKE_HOME"], "fake")
@@ -1167,6 +1168,7 @@ class Guide(PluginCase):
         self.assertEqual(({s.session_id: s.state for s in sessions}, problems), ({"a": "working", "b": "unknown"}, []))
         self.assertEqual([c.status for c in self.checks("example")], ["ok"])
 
+    @managing.needs_a_real_one
     def test_the_canary(self):
         agent = self.temp / "bin" / "example-agent"
         agent.parent.mkdir()

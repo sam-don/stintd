@@ -16,6 +16,7 @@ from stintd import cli, gemini_telemetry, init
 from stintd.gemini_outfile import NAME
 from stintd.gemini_telemetry import BACKUP, FILE, GeminiSettings
 from stintd.settings import Settings
+from test_gemini_outfile import needs_a_lease
 from test_init import InitCase
 
 UNDO = "stintd init --non-interactive --mode local --gemini-telemetry off"
@@ -51,6 +52,7 @@ class Changing(unittest.TestCase):
     def mode(self, path):
         return stat.S_IMODE(path.stat().st_mode)
 
+    @needs_a_lease
     def test_on_and_off_again(self):
         text = '{"ui": {"theme": "Größe ✓"},\n\n   "telemetry": {"traces": true}, "x": [1, 2.50]}'
         self.write(text)
@@ -69,6 +71,7 @@ class Changing(unittest.TestCase):
         self.off()
         self.assertEqual((self.path.read_text("utf-8"), self.mode(self.path), list(self.folder.iterdir())), (text, 0o644, [self.path]))
 
+    @needs_a_lease
     def test_without_a_file(self):
         self.assertFalse(self.open().is_on)
         self.assertEqual(list(self.on()), ["telemetry"])
@@ -217,6 +220,7 @@ class Changing(unittest.TestCase):
             found.save()
         self.assertEqual((self.path.read_text(), self.backup.exists()), ('{"new": 1}', False))
 
+    @needs_a_lease
     def test_revert(self):
         for text in (None, '{"a": 1}'):
             with self.subTest(text=text):
@@ -320,6 +324,7 @@ class Asking(InitCase):
                     self.assertEqual(self.answer("", "", "", "", *[""] * shown, "n", "n", flags=flags), 0, self.err)
                     self.assertEqual("\nReceiver\n" in self.out, shown)
 
+    @needs_a_lease
     def test_a_folder_that_only_antigravity_uses_is_not_gemini_cli(self):
         self.path.unlink()
         for name in ("antigravity-cli", "antigravity"):
@@ -344,6 +349,7 @@ class Asking(InitCase):
                 self.assertEqual([path.name for path in self.gemini.iterdir()], [name])
                 (self.gemini / name).rmdir() if name == "tmp" else (self.gemini / name).unlink()
 
+    @needs_a_lease
     def test_a_later_no_undoes_it(self):
         self.turn_on()
         self.assertEqual(self.answer("", "", "", "", "", "n", "y", "n"), 0, self.err)
@@ -355,6 +361,7 @@ class Asking(InitCase):
             self.assertEqual(self.answer("", "", "", "", "", "y", "n"), 1)
         self.assertUntouched()
 
+    @needs_a_lease
     def test_without_questions_only_the_flag_changes_it(self):
         self.assertEqual(self.quiet("--mode", "local", "--otlp-receiver", "on"), 0, self.err)
         self.assertUntouched()
@@ -380,6 +387,7 @@ class Asking(InitCase):
         self.assertRegex(self.out, r"Turn on the telemetry of Gemini CLI for stintd\? \[y/N\]")
         self.assertUntouched(text)
 
+    @needs_a_lease
     def test_telemetry_that_goes_to_the_receiver_can_go_to_the_file(self):
         text = '{"telemetry": {"enabled": true, "otlpEndpoint": "http://127.0.0.1:5000", "otlpProtocol": "http"}}'
         self.path.write_text(text)
@@ -405,6 +413,7 @@ class Asking(InitCase):
         self.assertEqual(self.run_init(*command.split()[2:]), 0, self.err)
         self.assertRegex(self.out, r"gemini-cli +telemetry for stintd off")
 
+    @needs_a_lease
     def test_the_undo_command_works_as_it_is_shown(self):
         # With a backend, --mode local would be refused.
         for urls in ({}, {"metrics_url": "https://metrics.example.invalid/v1/metrics"}):
@@ -440,6 +449,7 @@ class Asking(InitCase):
                           lambda: self.command("config", "input", "unset", "gemini-cli")),
         }
 
+    @needs_a_lease
     def test_it_is_turned_off_when_stintd_stops_reading_it(self):
         """Nothing would keep the file small."""
         Settings().set_receiver(True)
@@ -452,6 +462,7 @@ class Asking(InitCase):
                 self.assertEqual(stop(), "")
                 self.assertEqual(go_on(), "")
 
+    @needs_a_lease
     def test_an_input_that_waits_for_the_receiver(self):
         self.turn_on()
         self.assertNotIn("Turned off", self.command("config", "input", "set", "gemini-cli", "logs"))
@@ -459,6 +470,7 @@ class Asking(InitCase):
         self.assertIn("Turned off", self.command("config", "set", "otlp-receiver", "on"))
         self.assertUntouched()
 
+    @needs_a_lease
     def test_each_folder_is_looked_at(self):
         other = self.home / "other"
         other.mkdir()
@@ -534,6 +546,7 @@ class Asking(InitCase):
         self.assertIn("its folder was not found", self.err)
         self.assertEqual(self.quiet("--mode", "local", "--gemini-telemetry", "off"), 0, self.err)
 
+    @needs_a_lease
     def test_files_that_do_not_count(self):
         Settings().set_receiver(True)
         for change, why in ((lambda: Settings().set_source_enabled("gemini-cli", False), "disabled"),
@@ -561,6 +574,7 @@ class Asking(InitCase):
         self.assertEqual(json.loads((other / ".gemini" / FILE).read_text())["telemetry"]["outfile"], str(other / ".gemini" / NAME))
         self.assertTrue((other / ".gemini" / NAME).exists())
 
+    @needs_a_lease
     def test_all_files_or_none(self):
         for broken, what in ((mock.patch.object(init, "_save", side_effect=OSError(28, "No space left on device")), "stintd"),
                              (mock.patch.object(gemini_telemetry, "_replace", side_effect=self.only_once()), "gemini")):
@@ -582,6 +596,7 @@ class Asking(InitCase):
         self.assertIn("run it again", self.err)
         self.assertUntouched('{"new": 1}')
 
+    @needs_a_lease
     def test_a_failure_without_a_file_leaves_none(self):
         self.path.unlink()
         with mock.patch.object(gemini_telemetry, "_replace", side_effect=self.only_once()), self.unchanged():

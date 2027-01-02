@@ -10,6 +10,7 @@ import pty
 import signal
 import socket
 import struct
+import sys
 import tempfile
 import termios
 import threading
@@ -585,6 +586,14 @@ class FeedAndPoll(Timed):
         self.assertIn("blocked (permission)", out.getvalue())
 
 
+def modes(terminal):
+    """How a terminal is set up. macOS itself turns PENDIN on and off there, which says that input waits to be read again."""
+    found = termios.tcgetattr(terminal)
+    if sys.platform == "darwin":
+        found[3] &= ~0x20000000
+    return found
+
+
 class Terminal(Timed):
     def test_interactive_mode_needs_a_terminal(self):
         err = io.StringIO()
@@ -616,7 +625,7 @@ class Terminal(Timed):
         self.addCleanup(os.close, master)
         stdin = os.fdopen(slave, "r", buffering=1)
         self.addCleanup(stdin.close)
-        before = termios.tcgetattr(slave)
+        before = modes(slave)
         previous_term = signal.getsignal(signal.SIGTERM)
 
         class Tty(io.StringIO):
@@ -639,7 +648,7 @@ class Terminal(Timed):
         self.assertIn(watch.ALT_ON, out.getvalue())
         self.assertIn(watch.ALT_OFF, out.getvalue())
         self.assertIn(watch.SHOW, out.getvalue())
-        self.assertEqual(termios.tcgetattr(slave), before)
+        self.assertEqual(modes(slave), before)
         self.assertEqual(signal.getsignal(signal.SIGTERM), previous_term)
 
         out = Tty()
@@ -651,7 +660,7 @@ class Terminal(Timed):
                          path=self._missing(), refresh=0.2)
         self.assertEqual(code, 0)
         self.assertIn(watch.ALT_OFF, out.getvalue())
-        self.assertEqual(termios.tcgetattr(slave), before)
+        self.assertEqual(modes(slave), before)
 
         out = Tty()
 
@@ -662,7 +671,7 @@ class Terminal(Timed):
             watch.run(stdin=stdin, stdout=out, stderr=io.StringIO(), poll=fail,
                       path=self._missing(), refresh=0.2)
         self.assertIn(watch.ALT_OFF, out.getvalue())
-        self.assertEqual(termios.tcgetattr(slave), before)
+        self.assertEqual(modes(slave), before)
 
         out = Tty()
 
@@ -675,13 +684,13 @@ class Terminal(Timed):
                          path=self._missing(), refresh=0.2, now_ms=NOW)
         self.assertEqual(code, 0)
         self.assertIn(watch.ALT_OFF, out.getvalue())
-        self.assertEqual(termios.tcgetattr(slave), before)
+        self.assertEqual(modes(slave), before)
         self.assertEqual(signal.getsignal(signal.SIGTERM), previous_term)
 
     def _stop_during_update(self, number, target):
         """Run the dashboard and raise the signal inside the given call to Watcher.update."""
         master, slave, stdin, Tty = self.tty_pair()
-        before = termios.tcgetattr(slave)
+        before = modes(slave)
         previous = signal.getsignal(number)
         out = Tty()
         update = watch.Watcher.update
@@ -705,7 +714,7 @@ class Terminal(Timed):
         self.assertIn(watch.ALT_ON, out.getvalue())
         self.assertIn(watch.ALT_OFF, out.getvalue())
         self.assertIn(watch.SHOW, out.getvalue())
-        self.assertEqual(termios.tcgetattr(slave), before)
+        self.assertEqual(modes(slave), before)
         self.assertEqual(signal.getsignal(number), previous)
 
     def test_stop_signal_during_first_update_returns_zero(self):

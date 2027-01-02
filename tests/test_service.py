@@ -4,6 +4,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,7 +18,8 @@ from unittest import mock
 import test_sync
 import isolated  # noqa: F401
 import managing
-from stintd import claude_transcript, cli, installing, platforms, service, store, systemd
+import stintd
+from stintd import claude_transcript, cli, feed, installing, platforms, service, store, systemd
 from stintd.claude_transcript import Claude, Follower, find, parse, read
 from stintd.events import without_content
 from stintd.settings import Settings
@@ -301,6 +303,41 @@ class Process(SyncCase):
         self.assertFalse((self.state / "stintd.sock").exists())
         self.assertIn("last", [attributes(s).get("gen_ai.response.id") for s in self.backend.spans()])
 
+    def test_with_only_a_home_folder(self):
+        """Nothing is set up and no service is installed. What it makes is in the usual folders of this system."""
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        # A short name, because macOS has the socket there too.
+        home = Path(temp.name).resolve()
+        shutil.copytree(self.config, home / ".claude")
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONPATH": str(Path(stintd.__file__).parent.parent)}
+        command = [sys.executable, "-m", "stintd"]
+        process = subprocess.Popen([*command, "run"], env=env, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.kill)
+        logged = []
+        # Written after every source was found, and after the live view was started.
+        while not logged or not logged[-1].startswith("content: "):
+            logged.append(line := process.stderr.readline())
+            self.assertTrue(line, logged)
+        state, socket_path = platforms.state_dir(env), feed.socket_path(env)
+        self.assertTrue((state / "state.db").exists())
+        if socket_path:
+            self.assertIn(f"live view: {socket_path}\n", logged)
+            self.assertEqual([p.stat().st_mode & 0o777 for p in (state, socket_path.parent, socket_path)], [0o700, 0o700, 0o600])
+        for options, shown in ((["status", "--json"], '"sessions"'), (["watch", "--once"], "feed" if socket_path else "standalone"),
+                               (["usage", "--json"], '"claude"')):
+            done = subprocess.run([*command, *options], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(shown, done.stdout)
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(10), 0)
+        self.assertFalse(socket_path and socket_path.exists())
+        # Everything is where the system says, and nothing is next to it.
+        made = {p for p in home.rglob("*") if p.is_file() and not p.is_relative_to(home / ".claude")}
+        self.assertTrue(made)
+        self.assertEqual([p for p in made if not p.is_relative_to(state)], [])
+
 
 class Installing(unittest.TestCase):
     def test_where_t3_code_is(self):
@@ -364,7 +401,7 @@ WantedBy=default.target
             with mock.patch.dict(os.environ, {"HOME": "/home/me", **more}, clear=True):
                 self.assertEqual(systemd.unit_path(), Path(path, "systemd/user/stintd.service"))
 
-    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    @unittest.skipUnless(sys.platform == "linux", "starts a made-up systemctl")
     def test_what_systemctl_is_asked(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -380,7 +417,7 @@ WantedBy=default.target
             self.assertEqual((tools / "calls").read_text().splitlines(), [
                 "--user disable --now stintd.service", "--user daemon-reload"])
 
-    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    @unittest.skipUnless(sys.platform == "linux", "starts a made-up systemctl")
     def test_an_install_that_fails_after_it_is_enabled(self):
         """It starts at the next login, so it is installed."""
         temp = tempfile.TemporaryDirectory()

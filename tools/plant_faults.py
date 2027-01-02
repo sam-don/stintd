@@ -113,7 +113,9 @@ class Runner(unittest.TextTestRunner):
 path, *limits = sys.argv[1:]
 for kind, most in zip((resource.RLIMIT_AS, resource.RLIMIT_FSIZE), map(int, limits)):
     most = min([most, *(limit for limit in resource.getrlimit(kind) if limit != resource.RLIM_INFINITY)])
-    resource.setrlimit(kind, (most, most))
+    # macOS refuses a limit of memory below what it reserves for every program, which is more than any test needs.
+    if kind != resource.RLIMIT_AS or sys.platform != "darwin":
+        resource.setrlimit(kind, (most, most))
 sys.argv = ["python -m unittest", "discover", "-s", "tests", "--failfast"]
 # As with -m, so that imports still work after a test changes folder.
 sys.path[0] = os.getcwd()
@@ -543,7 +545,9 @@ def check(args, root, work):
 def main(argv=None, root=ROOT):
     args = parse(argv)
     # Resolved, because the tests compare paths.
-    with tempfile.TemporaryDirectory(prefix="faults-", ignore_cleanup_errors=True) as work:
+    # The usual folder has a long name on macOS, and the tests make sockets below it. Their paths can have 103 bytes there.
+    short = "/tmp" if sys.platform == "darwin" else None
+    with tempfile.TemporaryDirectory(prefix="faults-", dir=short, ignore_cleanup_errors=True) as work:
         try:
             code, text = check(args, Path(root).resolve(), Path(work).resolve())
         except Problem as problem:

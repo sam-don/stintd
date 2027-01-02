@@ -240,6 +240,17 @@ def _write(name, folder, about):
     os.replace(".new", name, src_dir_fd=folder, dst_dir_fd=folder)
 
 
+def _remove(name, folder):
+    """Remove a file. It may be gone, or a folder, which stintd did not make, so that stays."""
+    with suppress(FileNotFoundError, IsADirectoryError):
+        try:
+            os.unlink(name, dir_fd=folder)
+        except PermissionError:
+            # macOS says this about a folder too.
+            if not stat.S_ISDIR(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+                raise
+
+
 def push(agent, session, state, reason=None, pid=None, cwd=None, ttl=None, folder=None, proc=PROC, up_ns=None, now_ms=None):
     """Save what was said at this moment. `state` is None when the session ended.
 
@@ -278,9 +289,7 @@ def push(agent, session, state, reason=None, pid=None, cwd=None, ttl=None, folde
             if kept and kept.needed(proc, boot, max(up_ns, kept.up_ns)):
                 others += 1
             else:
-                # It may be gone, or a folder, which stintd did not make.
-                with suppress(FileNotFoundError, IsADirectoryError):
-                    os.unlink(other, dir_fd=opened)
+                _remove(other, opened)
         if others >= MAX_SESSIONS:
             raise OSError(f"there are already {MAX_SESSIONS} sessions")
         _write(name, opened, {"version": VERSION, **vars(record)})

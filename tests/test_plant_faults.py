@@ -66,8 +66,9 @@ class Project(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def git(self, *args):
+        # Without maintenance, which goes on in the background after a commit and changes files.
         subprocess.run(["git", "-C", self.root, "-c", "user.name=Example", "-c", "user.email=me@example.com",
-                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+                        "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", *args], check=True, capture_output=True)
 
     def commit(self):
         self.git("add", "-A")
@@ -234,10 +235,26 @@ class Run(unittest.TestCase):
     def test_run(self):
         os.chdir("/")
         import helper
-        self.assertEqual(resource.getrlimit(resource.RLIMIT_AS)[0], {plant_faults.MAX_MEMORY})
+        if {sys.platform != "darwin"}:
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_AS)[0], {plant_faults.MAX_MEMORY})
         self.assertEqual(resource.getrlimit(resource.RLIMIT_FSIZE)[0], {plant_faults.MAX_FILE})
 """)
         self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())
+
+    def test_a_socket_fits_in_the_temporary_folder_of_macos(self):
+        """Its name is long there, and the path of a socket has little room."""
+        self.write("tests/test_shop.py", """\
+import os, tempfile, unittest
+
+class Run(unittest.TestCase):
+    def test_run(self):
+        with tempfile.TemporaryDirectory(prefix="stintd-tests-") as temp:
+            self.assertLessEqual(len(os.path.join(os.path.realpath(temp), "stintd.sock")), 103)
+""")
+        usual = self.root.parent / ("x" * 50)
+        usual.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(usual)), mock.patch.object(plant_faults.sys, "platform", "darwin"):
+            self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())
 
     def test_a_fault_that_only_skips_tests_is_missed(self):
         # Nobody would notice: the tests still pass.
