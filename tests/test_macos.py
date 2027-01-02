@@ -3,10 +3,12 @@
 Most of this needs a Mac. There, the answers are compared with those of ps and lsof.
 """
 
+import contextlib
 import os
 import resource
 import select
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -16,6 +18,7 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import isolated  # noqa: F401
@@ -73,6 +76,7 @@ class Forms(unittest.TestCase):
     def test_only_the_same_second_is_the_same_start(self):
         system = macos.MacProcesses()
         started = macos._seconds("Sat Jan  2 06:12:40 2027") * 1_000_000 + 999_999
+        self.addCleanup(time.tzset)
         for zone in ("UTC", "Australia/Melbourne"):
             with mock.patch.dict(os.environ, TZ=zone), mock.patch.object(macos, "_about", return_value=(1, started, "made-up")):
                 time.tzset()
@@ -80,7 +84,6 @@ class Forms(unittest.TestCase):
                                  [False, True, False])
                 self.assertIsNone(system.same_start(7, "made up"))
                 self.assertEqual((system.start(7), system.started_ms(7)), (str(started), started // 1000))
-        time.tzset()
         with mock.patch.object(macos, "_about", side_effect=ProcessLookupError):
             self.assertIs(system.same_start(7, "Sat Jan  2 06:12:40 2027"), False)
             self.assertIs(system.same_start(7, "made up"), False)
@@ -185,11 +188,126 @@ class WhoHasItOpen(unittest.TestCase):
             # Nobody has it open is another answer, which would be wrong.
             self.assertRaises(OSError, self.system.locks()._users, self.FILE)
 
+    def test_a_failure_is_not_remembered_as_nobody(self):
+        """One look is used for many files, and each of them is asked about after a failure."""
+        locks = self.system.locks()
+        with mock.patch.object(macos, "_every_pid", side_effect=OSError):
+            for _ in range(2):
+                self.assertRaises(OSError, locks._users, self.FILE)
+        self.assertEqual(locks._users(self.FILE), {7})
+
     def test_it_does_not_grow_forever(self):
         with mock.patch.object(macos, "REMEMBERED", 2):
             for inode in range(5):
                 self.system.locks()._only_user((1, inode))
         self.assertLessEqual(len(self.system.holders), 2)
+
+
+class Opening(unittest.TestCase):
+    """What a watcher opens, with a kqueue that never says anything. Every system drops the locks on a closed file."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.top = Path(temp.name).resolve()
+        self.events, self.opened, real = [], [], os.open
+
+        def opens(path, *arguments, **options):
+            self.opened.append(Path(path))
+            return real(path, *arguments, **options)
+
+        names = ("KQ_FILTER_TIMER", "KQ_FILTER_VNODE", "KQ_EV_ADD", "KQ_EV_CLEAR", "KQ_NOTE_WRITE", "KQ_NOTE_EXTEND",
+                 "KQ_NOTE_DELETE", "KQ_NOTE_RENAME", "KQ_NOTE_REVOKE")
+        queue = mock.Mock(control=lambda *_: [])
+        made_up = SimpleNamespace(kqueue=lambda: queue, kevent=lambda *event: self.events.append(event), **dict.fromkeys(names, 1))
+        for patch in (mock.patch.object(macos, "select", made_up), mock.patch.object(macos, "_descriptors", lambda: 100),
+                      # It is another flag elsewhere.
+                      mock.patch.object(macos, "O_EVTONLY", macos.O_EVTONLY if sys.platform == "darwin" else 0),
+                      mock.patch.object(os, "open", opens)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.watcher = macos.MacWatcher()
+        self.addCleanup(self.watcher.close)
+
+    @contextlib.contextmanager
+    def locked(self, path):
+        """A database that SQLite has locked in this process. It must still be locked at the end."""
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("CREATE TABLE t (n)")
+            db.execute("BEGIN IMMEDIATE")
+            yield
+            other = ("import sqlite3, sys; db = sqlite3.connect(sys.argv[1], timeout=0)\n"
+                     "try: db.execute('BEGIN IMMEDIATE')\n"
+                     "except sqlite3.OperationalError as error: print(error)")
+            done = subprocess.run([sys.executable, "-c", other, str(path)], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.stdout, done.stderr), ("database is locked\n", ""))
+
+    def test_a_database_in_place_of_a_folder(self):
+        path = self.top / "some.db"
+        with self.locked(path):
+            self.assertFalse(self.watcher.add(path))
+            self.assertFalse(self.watcher.add_tree(path, lambda path: True))
+        self.assertNotIn(path, self.opened)
+
+    def test_a_folder_that_becomes_a_database_just_before_it_is_opened(self):
+        path, folder = self.top / "some.db", self.top / "folder"
+        folder.mkdir()
+        about = os.stat(folder)
+        with self.locked(path), mock.patch.object(macos.os, "stat", return_value=about):
+            self.assertFalse(self.watcher.add(path))
+        self.assertEqual(self.watcher.descriptors, {})
+
+    def test_a_link_to_a_database(self):
+        """Its name says nothing about what it leads to."""
+        path, link = self.top / "some.db", self.top / "a.jsonl"
+        with self.locked(path):
+            link.symlink_to(path)
+            self.assertTrue(self.watcher.add(self.top))
+            self.watcher.close()
+        self.assertNotIn(link, self.watcher.descriptors)
+
+    def test_a_folder_behind_a_link(self):
+        (self.top / "real").mkdir()
+        (self.top / "link").symlink_to(self.top / "real")
+        self.assertTrue(self.watcher.add(self.top / "link"))
+        self.assertEqual(set(self.watcher.descriptors), {self.top / "link"})
+        self.watcher._choose()
+        self.assertEqual(set(self.watcher.descriptors), {self.top / "link"})
+
+    def test_what_cannot_be_added_changes_nothing(self):
+        file, folder = self.top / "a.json", self.top / "folder"
+        file.touch(), folder.mkdir()
+        self.assertTrue(self.watcher.add(self.top))
+        self.assertTrue(self.watcher.add(folder))
+        before = dict(self.watcher.descriptors)
+        self.assertEqual(set(before), {self.top, file, folder})
+        self.assertFalse(self.watcher.add(file))
+        # Its descriptor is what tells that it is gone.
+        folder.rmdir()
+        self.assertFalse(self.watcher.add(folder))
+        self.assertEqual(self.watcher.descriptors, before)
+
+    def test_a_folder_in_place_of_a_file(self):
+        path = self.top / "a.json"
+        path.touch()
+        self.assertTrue(self.watcher.add(self.top))
+        path.unlink()
+        path.mkdir()
+        self.assertTrue(self.watcher.add(path))
+        self.assertTrue(stat.S_ISDIR(os.fstat(self.watcher.descriptors[path]).st_mode))
+
+    def test_folders_that_are_named_one_at_a_time(self):
+        for name in ("a", "b", "c"):
+            (self.top / name).mkdir()
+            self.assertTrue(self.watcher.add(self.top / name))
+        self.watcher.remove(iter([self.top]), keep=iter([self.top / "c"]))
+        self.assertEqual(set(self.watcher.folders), {self.top / "c"})
+
+    def test_how_often_it_looks(self):
+        for options, pause in (({}, 5000), ({"look_seconds": None}, 5000), ({"look_seconds": 1}, 1000),
+                               ({"look_seconds": 0.0001}, 1)):
+            macos.MacWatcher(**options).close()
+            self.assertEqual(self.events[-1][-1], pause, options)
 
 
 @ON_A_MAC

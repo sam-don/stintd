@@ -268,14 +268,16 @@ class MacLocks(base.Locks):
 
     def _users(self, file):
         if self.used is None:
-            self.used = {}
+            used = {}
             for pid in _every_pid():
                 try:
                     for one in _used(pid):
-                        self.used.setdefault(one, set()).add(pid)
+                        used.setdefault(one, set()).add(pid)
                 except OSError:
                     # It has ended, or belongs to another user.
                     pass
+            # Only now, or a failure would look like files that nobody has open.
+            self.used = used
         return self.used.get(file, set())
 
     def users(self, database):
@@ -416,13 +418,15 @@ class MacWatcher(base.Watcher):
     # The descriptors of every watcher in this process.
     every = set()
 
-    def __init__(self, look_seconds=LOOK_SECONDS):
+    def __init__(self, look_seconds=None):
+        # Zero would make it look all the time.
+        pause = max(1, int((LOOK_SECONDS if look_seconds is None else look_seconds) * 1000))
         self.most = _descriptors()
         # {path: _Folder}, and {path: descriptor} and the other way around.
         self.folders, self.descriptors, self.paths = {}, {}, {}
         self.queue = select.kqueue()
         try:
-            self.queue.control([select.kevent(1, select.KQ_FILTER_TIMER, select.KQ_EV_ADD, 0, int(look_seconds * 1000))], 0)
+            self.queue.control([select.kevent(1, select.KQ_FILTER_TIMER, select.KQ_EV_ADD, 0, pause)], 0)
         except BaseException:
             self.queue.close()
             raise
@@ -439,12 +443,16 @@ class MacWatcher(base.Watcher):
         """How many more this one can have. The service must leave some for the live view, which has few folders."""
         return max(0, min(self.most * 3 // 4 - len(self.descriptors), self.most - len(self.every)))
 
-    def _hold(self, path):
-        """Be told about this at once, if there is room. Otherwise the next look finds what changes."""
+    def _hold(self, path, is_folder=False):
+        """Be told about this at once, if there is room. Otherwise the next look finds what changes.
+
+        Something else can be there by now. A file is not opened in place of a folder, nor what a link leads to in place
+        of a file, because either can be a database. See LOGS.
+        """
         if path in self.descriptors or not self._room():
             return
         try:
-            descriptor = os.open(path, O_EVTONLY | os.O_NONBLOCK)
+            descriptor = os.open(path, O_EVTONLY | os.O_NONBLOCK | (os.O_DIRECTORY if is_folder else os.O_NOFOLLOW))
         except OSError:
             return
         notes = (select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME
@@ -474,14 +482,22 @@ class MacWatcher(base.Watcher):
         folder = Path(folder)
         try:
             about = os.stat(folder)
-            known = self.folders.get(folder)
-            if known and known.identity == _identity(about):
-                known.wanted = wanted
-                return True
-            if known:
-                self._drop(folder)
-            # First, so that nothing is missed in between.
-            self._hold(folder)
+        except OSError:
+            # If it was watched, its descriptor still tells that it is gone.
+            return False
+        if not stat.S_ISDIR(about.st_mode):
+            return False
+        known = self.folders.get(folder)
+        if known and known.identity == _identity(about):
+            known.wanted = wanted
+            return True
+        if known:
+            self._drop(folder)
+        # That of a file that was here before.
+        self._release(folder)
+        # First, so that nothing is missed in between.
+        self._hold(folder, is_folder=True)
+        try:
             self.folders[folder] = _Folder(wanted, about, _entries(folder))
         except OSError:
             self._release(folder)
@@ -504,6 +520,7 @@ class MacWatcher(base.Watcher):
         return bool(results) and all(results)
 
     def remove(self, unwanted, keep=()):
+        unwanted, keep = list(unwanted), list(keep)
         for folder in list(self.folders):
             if any(folder.is_relative_to(top) for top in unwanted) and not any(folder.is_relative_to(top) for top in keep):
                 self._drop(folder)
@@ -596,7 +613,7 @@ class MacWatcher(base.Watcher):
         for path in self.descriptors.keys() - set(chosen):
             self._release(path)
         for path in chosen:
-            self._hold(path)
+            self._hold(path, is_folder=path in self.folders)
 
 
 class MacExits(base.Exits):
