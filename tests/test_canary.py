@@ -26,6 +26,7 @@ import agents  # noqa: E402
 import backends  # noqa: E402
 import fake_model  # noqa: E402
 import hooks  # noqa: E402
+import macos_probe  # noqa: E402
 import recipes  # noqa: E402
 
 TITLES = {"collector": "OpenTelemetry Collector", "jaeger": "Jaeger", "victoria": "VictoriaMetrics and VictoriaTraces"}
@@ -420,6 +421,32 @@ class ReadBack(unittest.TestCase):
             with self.subTest(name=name):
                 problems = recipes.check_spans([{**spans[0], name: ""}, *spans[1:]])
                 self.assertEqual(problems, [f"traces: {name} was sent although content is off"])
+
+
+
+class MacosProbe(unittest.TestCase):
+    """What needs no Mac."""
+
+    def test_the_sizes_are_those_of_the_headers(self):
+        self.assertEqual([macos_probe.BSD_INFO.size, macos_probe.FD_INFO.size, macos_probe.FILE_INFO.size, macos_probe.FLOCK.size],
+                         [136, 8, 1200, 24])
+
+    def test_arguments_and_what_follows_them(self):
+        start = (2).to_bytes(4, sys.byteorder) + b"/bin/made-up\0\0\0\0"
+        self.assertEqual(macos_probe.split_arguments(start + b"made-up\0\0A=1\0B=2\0"), ([b"made-up", b""], b"A=1\0B=2\0"))
+        # The system cuts it off here when it hides the variables.
+        self.assertEqual(macos_probe.split_arguments(start + b"made-up\0-x\0"), ([b"made-up", b"-x"], b""))
+
+    def test_what_makes_it_fail(self):
+        def stops(report):
+            raise OSError("made up")
+
+        for probe, code in ((lambda report: report.check("a", True), 0), (lambda report: report.say(macos_probe.NOT_SHOWN, "a"), 0),
+                            (lambda report: report.check("a", False), 1), (lambda report: None, 1), (stops, 1)):
+            report, printed = macos_probe.Report(), io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                report.run("made up", probe)
+                self.assertEqual(report.summary(), code, printed.getvalue())
 
 
 if __name__ == "__main__":
