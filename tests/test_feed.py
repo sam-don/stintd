@@ -116,38 +116,49 @@ class Feeding(unittest.TestCase):
             self.assertEqual(read()["sessions"][0]["session_id"], name)
             self.assertLess(time.monotonic() - began, 3)
 
-    def test_a_system_that_looks_for_itself(self):
-        """It wakes up the feed also when nothing changed. Reading every session then would be a waste."""
+    def wakes_up(self, kind, read, **others):
+        """Start with a made-up watcher or Exits. Returns what wakes it up with what read() is then given."""
         wake, waker = platforms.wake_pipe()
         self.addCleanup(os.close, waker)
         reads = []
 
-        class Looks(platforms.Watcher):
-            def fileno(self):
-                return wake
+        def reading(_):
+            reads.append(os.read(wake, 9))
+            return read[reads[-1]]
 
-            def add(self, folder, wanted=None):
-                return True
+        made_up = type("MadeUp", (kind,), {
+            "fileno": lambda _: wake, "read": reading, "close": lambda _: os.close(wake), **others})
+        patched = mock.patch.object(platforms, {platforms.Watcher: "watcher", platforms.Exits: "exits"}[kind], made_up)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.start()
+        self.connect()[1]()
+        self.until(lambda: self.looks == 1)
 
-            def read(self):
-                reads.append(os.read(wake, 9))
-                return ({Path("changed")} if reads[-1] == b"1" else set()), reads[-1] == b"2"
+        def tell(what):
+            told = len(reads)
+            os.write(waker, what)
+            self.until(lambda: len(reads) > told)
 
-            def close(self):
-                os.close(wake)
+        return tell
 
-        with mock.patch.object(platforms, "watcher", Looks):
-            self.start()
-            _, read = self.connect()
-            read()
-            self.until(lambda: self.looks == 1)
-            os.write(waker, b"0")
-            self.until(lambda: reads)
-            time.sleep(0.7)
-            self.assertEqual(self.looks, 1)
-            for looks, told in ((2, b"1"), (3, b"2")):
-                os.write(waker, told)
-                self.until(lambda: self.looks == looks)
+    def only_looks_for(self, tell, nothing, *something):
+        """A system can wake up the feed when nothing changed. Reading every session then would be a waste."""
+        tell(nothing)
+        time.sleep(0.7)
+        self.assertEqual(self.looks, 1)
+        for looks, what in enumerate(something, 2):
+            tell(what)
+            self.until(lambda: self.looks == looks)
+
+    def test_a_watcher_with_nothing_to_report(self):
+        tell = self.wakes_up(platforms.Watcher, {b"0": (set(), False), b"1": ({Path("changed")}, False), b"2": (set(), True)},
+                             add=lambda *_: True)
+        self.only_looks_for(tell, b"0", b"1", b"2")
+
+    def test_exits_with_nothing_to_report(self):
+        tell = self.wakes_up(platforms.Exits, {b"0": set(), b"1": {7}}, follow=lambda *_: True)
+        self.only_looks_for(tell, b"0", b"1")
 
     def test_it_rests_when_the_last_client_leaves(self):
         self.sessions = [Session("claude", "s", "idle", "native", pid=os.getpid())]

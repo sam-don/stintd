@@ -4,7 +4,6 @@ import json
 import os
 import re
 import select
-import shutil
 import signal
 import socket
 import subprocess
@@ -129,26 +128,6 @@ class Following(SyncCase):
         self.assertIsNone(follower.update().model_calls[0].parent_tool_id)
         meta.write_text(text)
         self.assertEqual(follower.update().model_calls[0].parent_tool_id, "t2")
-
-
-class Watching(SyncCase):
-    def test_changes_and_new_folders(self):
-        watcher = platforms.watcher()
-        self.addCleanup(watcher.close)
-        self.assertTrue(watcher.add_tree(self.config, lambda path: True))
-        self.assertEqual(watcher.read(), (set(), False))
-        path = self.config / "projects" / "demo" / "session-main.jsonl"
-        with path.open("a") as handle:
-            handle.write("\n")
-        self.assertEqual(watcher.read(), ({path}, False))
-        folder = self.config / "projects" / "demo" / "s" / "subagents"
-        folder.mkdir(parents=True)
-        self.assertTrue(watcher.read()[1])
-        (folder / "agent-x.jsonl").write_text("")
-        self.assertIn(folder / "agent-x.jsonl", watcher.read()[0])
-        shutil.rmtree(folder)
-        watcher.read()
-        self.assertNotIn(folder, [path for path, _ in watcher.folders.values()])
 
 
 class Loop(SyncCase):

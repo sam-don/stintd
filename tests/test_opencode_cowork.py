@@ -20,6 +20,7 @@ from stintd.sources import source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from test_agents import BASE, MS, Case, files_under
+from watching import check_watched
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude"
 T0 = BASE // MS
@@ -305,9 +306,7 @@ class ClaudeDesktop(Case):
         watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         self.assertTrue(watcher.add_tree(source.root, lambda p: source.watches(p.relative_to(source.root).parts)))
-        watched = {folder for folder, _ in watcher.folders.values()}
-        self.assertLessEqual({p.parent for p in found}, watched)
-        self.assertNotIn(plugin.parent, watched)
+        check_watched(self, watcher, {p.parent for p in found}, [plugin.parent])
 
     def test_the_code_tab_is_told_apart(self):
         config = self.temp / "claude"

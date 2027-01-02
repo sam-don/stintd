@@ -22,6 +22,7 @@ from stintd.sources import default_directory, inner_folder_hint, open_sources, s
 from stintd.store import SECOND, Store, _guess_root
 from stintd.sync import Collector, open_store
 from test_agents import BASE, AgyHome
+from watching import check_watched, rounds
 
 FIXTURES = Path(__file__).parent / "fixtures" / "antigravity-acp"
 LATER = BASE + 3600 * SECOND
@@ -294,7 +295,7 @@ class Upgrade(Case):
 
 
 class Running(Case):
-    """The service, with real notifications from Linux."""
+    """The service, with real notifications from the system."""
 
     def start(self):
         self.now = LATER
@@ -304,12 +305,21 @@ class Running(Case):
                                        lambda: self.now, [].append)
         self.service.work()
 
+    def step(self):
+        self.service.file_events()
+        self.now += 2 * SECOND
+        self.service.work()
+
     def settle(self):
         """A few seconds of running, which is less than the wait for a full look."""
         for _ in range(4):
-            self.service.file_events()
-            self.now += 2 * SECOND
-            self.service.work()
+            self.step()
+
+    def notices(self, *sessions):
+        """It saves these, and no others, before the next full look."""
+        rounds(self.watcher, self.step, lambda: set(sessions) <= self.sessions())
+        self.assertEqual(self.sessions(), set(sessions))
+        self.assertLess(self.now, LATER + service.LOOK_EVERY_NS)
 
     def sessions(self):
         return {session for session, in self.state.db.execute("SELECT session_id FROM turns")}
@@ -319,12 +329,11 @@ class Running(Case):
         self.start()
         self.assertEqual(self.sessions(), {"first"})
         self.talk(self.instance("bb"), "second")
-        self.settle()
-        self.assertEqual(self.sessions(), {"first", "second"})
+        self.notices("first", "second")
         # And then every change in it.
-        self.assertIn(self.instance("bb").log("second").parent, {folder for folder, _ in self.watcher.folders.values()})
+        check_watched(self, self.watcher, [self.instance("bb").log("second").parent])
         self.talk(self.instance("bb"), "third")
-        self.settle()
+        self.notices("first", "second", "third")
         self.assertEqual(self.saved(self.state), {(name, "acp", "t3code") for name in ("first", "second", "third")})
 
     def test_an_instance_that_is_made_step_by_step(self):

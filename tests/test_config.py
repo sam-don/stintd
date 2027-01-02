@@ -24,6 +24,7 @@ from stintd.sync import Collector, sync
 from stintd import settings as settings_mod
 from stintd import systemd
 from test_sync import AFTER, BEFORE, HOUR, SyncCase, attributes
+from watching import check_watched
 
 
 def write_config(directory, data):
@@ -762,10 +763,7 @@ class Reload(SyncCase):
                            ("claude-cowork", "antigravity", "antigravity-app", "antigravity-acp", "grok", "grok-app", "grok-sdk", "opencode", "codex", "copilot-cli", "gemini-cli")}},
         })
         self.service.load_settings()
-        watched = {folder for folder, _ in self.watcher.folders.values()}
-        self.assertIn(self.settings.directory, watched)
-        self.assertTrue(any(folder == nested / "projects" or folder.is_relative_to(nested / "projects")
-                            for folder in watched))
+        check_watched(self, self.watcher, [self.settings.directory, nested / "projects"], [self.config / "projects" / "demo"])
         self.assertEqual(self.service.look_at, 0)
 
     def test_unpinned_startup_collects(self):
@@ -995,14 +993,6 @@ class LiveAndDoctor(SyncCase):
             with mock.patch.dict(os.environ, env | {"T3CODE_HOME": str(folder)}):
                 checks = doctor.examine(None, settings, self.state, False, self.now)
             self.assertEqual(any(c.name == "T3CODE_HOME" for c in checks), warned)
-
-    def test_watcher_can_remove_a_folder(self):
-        watcher = platforms.watcher()
-        self.addCleanup(watcher.close)
-        folder = self.config / "projects"
-        self.assertTrue(watcher.add(folder))
-        watcher.remove([folder])
-        self.assertEqual(watcher.folders, {})
 
 
 if __name__ == "__main__":
