@@ -5,6 +5,7 @@ canary/macos_probe.py asks a Mac whether what this takes for granted is true. Th
 sys/proc_info.h, sys/sysctl.h, sys/fcntl.h, and sys/event.h.
 """
 
+import errno
 import fcntl
 import functools
 import os
@@ -97,12 +98,23 @@ def make_runtime_dir():
         return
     folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     folder.mkdir(exist_ok=True, mode=0o700)
-    # It may be from before, with other permissions.
-    about = os.lstat(folder)
-    if not stat.S_ISDIR(about.st_mode) or about.st_uid != os.getuid():
-        raise OSError(f"{folder} is not a folder of this user")
-    if about.st_mode & 0o077:
-        folder.chmod(0o700)
+    try:
+        # Everything below is about this descriptor, so nobody can swap the folder for a link meanwhile.
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as error:
+        # Which of the two a link gives depends on the system.
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise OSError(f"{folder} is not a folder of this user") from None
+        raise
+    try:
+        about = os.fstat(descriptor)
+        if about.st_uid != os.getuid():
+            raise OSError(f"{folder} is not a folder of this user")
+        # It may be from before, with other permissions.
+        if about.st_mode & 0o077:
+            os.fchmod(descriptor, 0o700)
+    finally:
+        os.close(descriptor)
 
 
 def service_manager():
