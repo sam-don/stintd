@@ -19,8 +19,8 @@ from stintd.store import SECOND, TURN_SETTLES_NS
 from stintd.sync import Collector
 from test_gemini_cli import LATER, START, Case
 
-# macOS has nothing that says whether another program has the file open. So stintd reads it there, and never empties it.
-needs_a_lease = unittest.skipUnless(sys.platform == "linux", "needs a lease of Linux to empty Gemini CLI's telemetry file")
+# Without a lease, stintd cannot tell whether Gemini CLI has the file open. So on macOS it never empties or removes it.
+needs_a_lease = unittest.skipUnless(sys.platform == "linux", "needs a lease of Linux to empty or remove Gemini CLI's telemetry file")
 
 
 def call(when=11, asked=60, role="utility_tool", **more):
@@ -417,7 +417,7 @@ class Trimming(OutfileCase):
             module.make(self.path)
 
     def test_a_system_that_cannot_do_any_of_this_still_counts_once(self):
-        with mock.patch.object(module.fcntl, "F_SETLEASE", -1), mock.patch.object(module, "_take_out"), \
+        with mock.patch.object(module.fcntl, "F_SETLEASE", -1, create=True), mock.patch.object(module, "_take_out"), \
                 mock.patch.object(os, "SEEK_DATA", -1):
             self.add(call(1, 1))
             self.assertEqual(self.look(), 1)

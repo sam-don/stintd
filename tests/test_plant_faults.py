@@ -66,8 +66,9 @@ class Project(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def git(self, *args):
+        # Without maintenance, which goes on in the background after a commit and changes files.
         subprocess.run(["git", "-C", self.root, "-c", "user.name=Example", "-c", "user.email=me@example.com",
-                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+                        "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", *args], check=True, capture_output=True)
 
     def commit(self):
         self.git("add", "-A")

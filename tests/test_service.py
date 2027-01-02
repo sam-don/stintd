@@ -401,7 +401,7 @@ WantedBy=default.target
             with mock.patch.dict(os.environ, {"HOME": "/home/me", **more}, clear=True):
                 self.assertEqual(systemd.unit_path(), Path(path, "systemd/user/stintd.service"))
 
-    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    @unittest.skipUnless(sys.platform == "linux", "starts a made-up systemctl")
     def test_what_systemctl_is_asked(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -417,7 +417,7 @@ WantedBy=default.target
             self.assertEqual((tools / "calls").read_text().splitlines(), [
                 "--user disable --now stintd.service", "--user daemon-reload"])
 
-    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    @unittest.skipUnless(sys.platform == "linux", "starts a made-up systemctl")
     def test_an_install_that_fails_after_it_is_enabled(self):
         """It starts at the next login, so it is installed."""
         temp = tempfile.TemporaryDirectory()
