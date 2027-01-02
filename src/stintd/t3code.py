@@ -14,6 +14,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from stintd.platforms import processes
 from stintd.processes import PROC, process_start, started_ms
 from stintd.session import Session
 from stintd.source import home_dir
@@ -60,7 +61,7 @@ def server(directory=None, proc=PROC):
     """The server that is running now, or None. A record left by a crash does not count."""
     directory = directory or state_dir()
     try:
-        boot = (proc / "sys/kernel/random/boot_id").read_text().strip()
+        boot = processes(proc).boot_id()
         paths = sorted((directory / PROCESSES).glob("*.json"))
     except OSError:
         return None

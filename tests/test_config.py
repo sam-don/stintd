@@ -841,7 +841,7 @@ class LiveAndDoctor(SyncCase):
         self.assertTrue(any(c.name == "service" for c in checks))
 
     def test_symlink_dedup_in_live_view_and_doctor(self):
-        from stintd.claude_state import process_start
+        from stintd.processes import process_start
 
         other = self.state / "other-claude"
         (other / "sessions").mkdir(parents=True)

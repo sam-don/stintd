@@ -54,6 +54,8 @@ TARGETS = {
     "parsers": (
         "antigravity", "claude_state", "claude_transcript", "codex", "copilot", "gemini_cli", "gemini_outfile", "grok",
         "grok_app", "grok_sdk", "opencode", "transcript", "wire", "orchestrator", "herdr", "processes", "t3code", "source", "registry", "guard",
+        # What the operating system says about their processes and locks.
+        "platforms/__init__", "platforms/linux",
         # What other programs send, from its bytes to events.
         "otlp_in", "otlp_rows", "otlp_source",
     ),

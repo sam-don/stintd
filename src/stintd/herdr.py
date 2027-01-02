@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stintd import claude_state
+from stintd.platforms import processes
 from stintd.processes import PROC, above, below, command, environment, open_files, parents, process_start
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text
@@ -58,12 +59,9 @@ class Terminal:
 def _core_runs(directory, proc):
     """Whether herdr-core holds its lock. If not, nobody updates what it saved."""
     try:
-        inode = os.stat(directory / LOCK).st_ino
-        lines = (proc / "locks").read_text().splitlines()
+        return processes(proc).locks().holder(directory / LOCK) is not None
     except OSError:
         return False
-    held = (line.split() for line in lines)
-    return any(len(p) == 8 and p[1] == "FLOCK" and p[5].rpartition(":")[2] == str(inode) for p in held)
 
 
 def terminals(directory=None, proc=PROC):
