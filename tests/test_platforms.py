@@ -340,6 +340,8 @@ class Waking(unittest.TestCase):
     def test_neither_end_blocks_or_is_passed_on(self):
         wake, waker = platforms.wake_pipe()
         try:
+            # First, or the rest would wait forever.
+            self.assertEqual([os.get_blocking(end) for end in (wake, waker)], [False, False])
             self.assertRaises(BlockingIOError, os.read, wake, 1)
             os.write(waker, b"!")
             self.assertTrue(select.select([wake], [], [], 5)[0])
