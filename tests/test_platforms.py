@@ -5,9 +5,11 @@ are the same for every system.
 """
 
 import ast
+import calendar
 import contextlib
 import errno
 import fcntl
+import functools
 import json
 import os
 import select
@@ -42,9 +44,18 @@ def ticks(pid, later):
     return str(int(fields[19]) + later * os.sysconf("SC_CLK_TCK"))
 
 
+def date(pid, later):
+    """In UTC, as "Sat Jan  2 06:12:40 2027"."""
+    listed = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env={"PATH": os.environ["PATH"], "TZ": "UTC", "LC_ALL": "C"},
+                            capture_output=True, text=True, check=True).stdout.strip()
+    return time.asctime(time.gmtime(calendar.timegm(time.strptime(listed)) + later))
+
+
 # What Claude Code would write down about a process that started this many seconds later than this one.
 # It is not made with start(), because that can have another form. Each system adds its own.
-WRITTEN_DOWN = {"linux": ticks}
+WRITTEN_DOWN = {"linux": ticks, "darwin": date}
+# Remove this where it is used, when macOS has it. See https://github.com/Sam-Don/stintd/issues/20.
+not_on_macos_yet = functools.partial(unittest.skipIf, sys.platform == "darwin")
 
 
 def child(test, code="import sys; sys.stdin.read()", *arguments, **variables):
@@ -144,6 +155,24 @@ class Interface(unittest.TestCase):
                 self.assertEqual(self.holder(path), Held(os.getpid()))
             self.assertIsNone(self.system.locks().holder(path))
         self.assertIsNone(self.system.locks().holder(self.temp / "missing.lock"))
+
+    def test_the_holder_is_another_process(self):
+        """This one looks at the file and watches it, which does not make it the holder. Nor does asking change anything."""
+        path = self.temp / "a.json"
+        path.touch()
+        watcher = platforms.watcher()
+        self.addCleanup(watcher.close)
+        self.assertTrue(watcher.add(self.temp))
+        program = child(self, "import fcntl, sys; file = open(sys.argv[1], 'a'); fcntl.flock(file, fcntl.LOCK_EX); "
+                              "print(flush=True); sys.stdin.read()", str(path))
+        program.stdout.readline()
+        for _ in range(2):
+            self.assertEqual(self.holder(path), Held(program.pid))
+        with path.open() as handle, self.assertRaises(BlockingIOError):
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        program.stdin.close()
+        program.wait(10)
+        self.assertIsNone(self.system.locks().holder(path))
 
     def test_who_has_a_database_open(self):
         path = self.temp / "some.db"
@@ -431,6 +460,7 @@ class Waking(unittest.TestCase):
         self.assertEqual(len(os.listdir("/dev/fd")), before)
 
 
+@not_on_macos_yet("stintd has no folders on macOS yet")
 class Folders(unittest.TestCase):
     """Where stintd keeps its own files, asked of the system that runs the tests."""
 
@@ -478,6 +508,7 @@ class Folders(unittest.TestCase):
             self.assertEqual(platforms.state_dir({}), home / ".local" / "state" / "stintd")
 
 
+@not_on_macos_yet("stintd has no service manager on macOS yet")
 class Service(unittest.TestCase):
     """The service manager of the system that runs the tests, with a made-up program in place of its tool."""
 
@@ -537,6 +568,7 @@ class Service(unittest.TestCase):
         self.assertEqual((check.status, check.hint), ("fail", f"See why with `{self.manager.log_hint()}`."))
 
 
+@not_on_macos_yet("stintd has no folder for the socket on macOS yet")
 class LiveViewFolder(unittest.TestCase):
     """The service opens the socket where the system says, and makes the folder only if that says so."""
 
@@ -606,13 +638,13 @@ class LiveViewFolder(unittest.TestCase):
 class OnePlace(unittest.TestCase):
     """What only one system has is used only in its own modules. See docs/decisions/0022-one-platform-layer.md."""
 
-    SYSTEM = {"platforms/linux.py", "systemd.py"}
+    SYSTEM = {"platforms/linux.py", "platforms/macos.py", "systemd.py"}
     WORDS = ("/proc", "pidfd", "inotify", "epoll", "pipe2", "CLOCK_BOOTTIME", "systemctl", "journalctl", "systemd",
-             "platforms.linux", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
+             "libproc", "proc_pid", "sysctl", "kqueue", "F_GETLK", "O_EVTONLY", "platforms.linux", "platforms.macos", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
     # How often each is used.
     ALLOWED = {
         # For this system, and for a path in place of `proc`.
-        "platforms/__init__.py": {"platforms.linux": 2},
+        "platforms/__init__.py": {"platforms.linux": 2, "platforms.macos": 1},
         # What the user can set for the service, by name.
         "installing.py": {"XDG_CONFIG_HOME": 1, "XDG_STATE_HOME": 1},
         # Says why there is no live view.
@@ -640,7 +672,7 @@ class OnePlace(unittest.TestCase):
             found.update(word for word in self.WORDS if word in said)
         return dict(found)
 
-    def test_nothing_else_asks_linux(self):
+    def test_nothing_else_asks_one_system(self):
         top = SRC / "stintd"
         names = {path.relative_to(top).as_posix(): path for path in top.rglob("*.py")}
         found = {name: self.used(path.read_text(encoding="utf-8")) for name, path in names.items() if name not in self.SYSTEM}
@@ -679,6 +711,15 @@ class WhatProcStandsFor(unittest.TestCase):
     def test_the_system_is_the_default(self):
         self.assertEqual(processes.process_start(os.getpid()), platforms.processes().start(os.getpid()))
         self.assertEqual(processes.process_start(os.getpid(), processes.PROC), platforms.processes().start(os.getpid()))
+
+    def test_only_this_system_is_loaded(self):
+        """`stintd hook` runs before and after every tool. ctypes takes longer to load than the rest of a module."""
+        code = ("import sys; from stintd import hook, platforms; platforms.uptime_ns()\n"
+                "print([name for name in ('linux', 'macos') if f'stintd.platforms.{name}' in sys.modules], 'ctypes' in sys.modules)")
+        done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(SRC)},
+                              capture_output=True, text=True, timeout=60)
+        mine = {"linux": "linux", "darwin": "macos"}[sys.platform]
+        self.assertEqual((done.stdout, done.stderr), (f"['{mine}'] False\n", ""))
 
     def test_another_system_fails_when_it_is_asked(self):
         """And not before, because most of stintd does not need this."""

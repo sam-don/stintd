@@ -171,9 +171,9 @@ class LinuxProcesses(base.Processes):
 
 
 class LinuxWatcher(base.Watcher):
-    """Python has no inotify module, so this calls the C library."""
+    """Python has no inotify module, so this calls the C library. It says everything, so nothing looks by itself."""
 
-    def __init__(self):
+    def __init__(self, look_seconds=None):
         # Takes several times as long as the rest of this module, and `stintd hook` does not watch anything.
         import ctypes
 

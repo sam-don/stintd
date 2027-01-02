@@ -151,6 +151,7 @@ class Runs(Project):
                 self.assertIn(f"\n::error title=Planted faults::Stopped: the tests {problem}", text)
                 self.assertNotIn("missed", text)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads its peak of memory in /proc/self/status")
     def test_many_threads_fit_in_the_memory_limit(self):
         # Like the connections of the receiver's tests, which once stopped every run.
         self.write("tests/test_shop.py", TESTS + """

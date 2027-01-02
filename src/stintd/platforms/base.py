@@ -29,7 +29,10 @@ class Locks:
     """The file locks at one moment."""
 
     def holder(self, path):
-        """Held if a program has locked the whole file with flock(), or None if nobody has."""
+        """Held if a program has locked the whole file with flock(), or None if nobody has.
+
+        A system that does not tell the kinds of locks apart says it for every kind. OSError if it cannot look.
+        """
         raise Unsupported()
 
     def users(self, database):
@@ -98,6 +101,9 @@ class Watcher:
 
     It can be ready with nothing to report, because some systems do not say everything and have to look now and then.
     """
+
+    def __init__(self, look_seconds=None):
+        """How often to look on such a system. Less often costs less, and then some changes are told later."""
 
     def fileno(self):
         raise Unsupported()

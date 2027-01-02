@@ -67,6 +67,9 @@ class Docs(unittest.TestCase):
                          {"Tempo and Prometheus", *TITLES.values()})
 
 
+LINUX = unittest.skipUnless(sys.platform == "linux", "canary/hooks.py reads /proc and starts setsid")
+
+
 class Hooks(unittest.TestCase):
     def test_the_docs_show_what_the_canary_runs(self):
         text = (ROOT / "docs" / "hooks.md").read_text(encoding="utf-8")
@@ -150,6 +153,7 @@ class Hooks(unittest.TestCase):
         # What it left behind was stopped.
         self.assertEqual(hooks.running_in(environment["HOME"]), [])
 
+    @LINUX
     def test_a_connection_to_another_computer_is_seen(self):
         # Connecting a UDP socket sends nothing. The address is one that is only for documentation.
         code = ("import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 9));"
@@ -168,6 +172,7 @@ class Hooks(unittest.TestCase):
                 self.assertEqual(len(watch.found), found)
                 self.assertEqual([one for one in watch.found if not one.endswith(" to 192.0.2.1:9")], [])
 
+    @LINUX
     def test_the_stand_in(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder).resolve()
@@ -197,6 +202,7 @@ class Hooks(unittest.TestCase):
             self.assertEqual((run.calls()[-1]["lost"], run.calls()[-1]["code"]), (["HOME"], None))
             self.assertEqual([state for state, _ in run.look()], ["idle"])
 
+    @LINUX
     def test_a_question_that_comes_in_pieces(self):
         with tempfile.TemporaryDirectory() as folder:
             terminal = hooks.Terminal(["true"], folder, {"PATH": os.environ["PATH"]})
@@ -208,10 +214,10 @@ class Hooks(unittest.TestCase):
             self.assertEqual([call.args[0][:4] for call in press.call_args_list], [b"\x1b[1;", b"\x1b[?6", b"\x1b]11"])
 
     def test_a_program_that_cannot_start_leaves_nothing_open(self):
-        before = len(os.listdir("/proc/self/fd"))
+        before = len(os.listdir("/dev/fd"))
         with self.assertRaises(OSError):
             hooks.Terminal(["true"], "/nonexistent", {})
-        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
 
     def test_an_unknown_way_is_a_mistake(self):
         for arguments, code in ((["--way", "nonsense"], 2), (["--way", "error", "codex"], None)):
