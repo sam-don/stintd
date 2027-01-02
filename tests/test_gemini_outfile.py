@@ -1,5 +1,6 @@
 """The telemetry that Gemini CLI writes to a file for stintd, and how that file stays small. Everything here is made up."""
 
+import contextlib
 import json
 import os
 import shutil
@@ -21,6 +22,17 @@ from test_gemini_cli import LATER, START, Case
 def call(when=11, asked=60, role="utility_tool", **more):
     """One record of a call, as text."""
     return gemini_outfile(*gemini_response(G_DEMO, when, role, gemini_usage(asked, 0, 7), **more))[2]
+
+
+def whole_run(number):
+    """A run with one call. Gemini CLI ends each with its metrics, and real ones had up to 614 bytes in common at the end."""
+    metrics = json.dumps({"startTime": [1767322800 + number, 0], "buckets": [0] * 150}, indent=2) + "\n"
+    return call(number, number) + metrics
+
+
+def state(follower):
+    """Everything that it knows about the file."""
+    return {**vars(follower), "tail": vars(follower.tail)}
 
 
 class OutfileCase(Case):
@@ -56,6 +68,11 @@ class OutfileCase(Case):
 
     def size(self):
         return self.path.stat().st_size
+
+    def long_ago(self):
+        """The file did not just change, so its time is remembered as it is."""
+        when = self.path.stat().st_mtime_ns - 10 * SECOND
+        os.utime(self.path, ns=(when, when))
 
     def on_disk(self):
         return self.path.stat().st_blocks * 512
@@ -99,6 +116,13 @@ class Reading(OutfileCase):
                     follower.forget(found.events())
                 self.assertEqual((seen, follower.done), ([1, 3], len(text)))
 
+    def test_a_first_line_that_is_still_being_written(self):
+        tail, lines, restarts = module._Tail(self.path), [], []
+        for text in ("made", " up", "\nnext\n"):
+            self.add(text)
+            tail.read(lambda: restarts.append(len(lines)), lines.append)
+        self.assertEqual((lines, restarts), ([b"made up\n", b"next\n"], [0]))
+
     def test_what_is_not_a_record_is_left_out(self):
         good = call()
         broken = [good.replace('"_hrTime": [', '"_hrTime": [7,'), good.replace('"_hrTime"', '"other"'), good.replace('"attributes": {', '"attributes": {{'),
@@ -111,6 +135,21 @@ class Reading(OutfileCase):
         self.path.write_text(call().replace('"role":', '"response_text": "made-up reply",\n    "role":'))
         self.assertEqual([self.source.read(self.path, content=mode).model_calls[0].output for mode in ("metadata_only", "no_tool_content")],
                          [None, "made-up reply"])
+
+    def test_zeros_before_the_data_are_skipped_however_many(self):
+        """Not every file system gives back whole blocks, or can say where the data begins."""
+        block = self.temp.stat().st_blksize
+        for zeros in (1, block - 1, block, block + 10, 40 * block + 7):
+            for tells in (True, False):
+                with self.subTest(zeros=zeros, tells=tells), mock.patch.object(os, "SEEK_DATA", os.SEEK_DATA if tells else -1):
+                    self.path.write_bytes(bytes(zeros) + call().encode())
+                    follower = module.Follower(self.path)
+                    self.assertEqual((len(follower.update().events()), follower.bad_lines), (1, 0))
+                    self.path.write_bytes(bytes(zeros))
+                    follower = module.Follower(self.path)
+                    follower.update()
+                    follower.forget([])
+                    self.assertEqual(follower.done, zeros)
 
     def test_a_record_without_a_session(self):
         self.path.write_text(call().replace('"session.id"', '"other"'))
@@ -145,6 +184,76 @@ class Trimming(OutfileCase):
             if number == 2:
                 self.restart()
         self.assertIsNone(self.db.db.execute("SELECT 1 FROM files WHERE path = ? AND size < 0", (str(self.path),)).fetchone())
+
+    def test_a_run_that_ends_like_the_one_before(self):
+        """Same length, and the same end. Only what is before that differs."""
+        runs = [whole_run(number) for number in (11, 12, 13, 14)]
+        self.assertEqual({(len(run), run[-614:]) for run in runs}, {(len(runs[0]), runs[0][-614:])})
+        for number, run in enumerate(runs, 11):
+            self.add(run)
+            self.assertEqual((self.look(), self.saved(), self.size()), (1, list(range(11, number + 1)), 0))
+
+    def test_a_run_that_ends_like_the_one_before_when_something_else_emptied_it(self):
+        with mock.patch.object(module, "_alone", return_value=False), mock.patch.object(module, "_take_out", return_value=False):
+            for number in (11, 12, 13):
+                # The same file, so its number does not show it.
+                with self.path.open("w") as file:
+                    file.write(whole_run(number))
+                self.assertEqual((self.look(), self.saved()), (1, list(range(11, number + 1))))
+
+    def test_nothing_is_remembered_of_what_was_taken_out(self):
+        for how in ("emptied", "removed", "only its space"):
+            with self.subTest(how):
+                self.settings.write_text("{}" if how == "removed" else module.NAME)
+                self.path.write_text("}\n" + whole_run(5) + call().replace('"attributes": {', "{{") + call()[:50] * (how == "only its space"))
+                follower = self.source.follow(self.path)
+                fresh = state(module.Follower(self.path))
+                follower.forget(follower.update().events())
+                self.assertNotEqual(state(follower), fresh)
+                with self.path.open("a") if how == "only its space" else contextlib.nullcontext():
+                    self.source.clean(self.db, self.now_ns)
+                self.assertEqual(self.path.exists() and self.size() > 0, how == "only its space")
+                self.assertEqual(state(follower), fresh)
+                self.path.unlink(missing_ok=True)
+
+    def test_a_restart_before_the_session_ends(self):
+        for remove in (False, True):
+            for command in (False, True):
+                with self.subTest(remove=remove, command=command):
+                    self.settings.write_text(module.NAME)
+                    self.restart()
+                    before = len(self.saved())
+                    with self.path.open("a") as session:
+                        session.write(whole_run(before + 1))
+                        session.flush()
+                        # The first look takes the data out, which changes the time. The second one finds nothing.
+                        for new in (1, 0):
+                            self.long_ago()
+                            self.assertEqual(self.look(), new)
+                    self.assertGreater(self.size(), 0)
+                    self.restart()
+                    if remove:
+                        self.settings.write_text("{}")
+                    if command:
+                        # As `stintd init` and `stintd service remove` do, which have read nothing.
+                        module.trim(self.path, None, remove)
+                    else:
+                        self.assertEqual(self.look(), 0)
+                    self.assertEqual(self.path.exists(), not remove)
+                    self.assertEqual(self.path.exists() and self.size(), 0)
+
+    def test_a_restart_after_the_calls_are_saved_and_before_they_are_taken_out(self):
+        self.add(call(1, 1))
+        self.long_ago()
+        with mock.patch.object(self.source, "clean"):
+            self.assertEqual(self.look(), 1)
+        self.restart()
+        size = self.size()
+        # Nobody has read it since, so what is in it is not known to be saved.
+        module.trim(self.path, None, True)
+        self.assertEqual(self.size(), size)
+        # So it is read again, and nothing counts twice.
+        self.assertEqual((self.look(), self.look(), self.saved(), self.size()), (0, 0, [1], 0))
 
     def test_while_a_session_has_it_open_only_its_space_is_given_back(self):
         """Gemini CLI goes on writing at the end, so the end must stay where it is."""
@@ -187,6 +296,13 @@ class Trimming(OutfileCase):
                 self.assertEqual(self.look(), 0)
             self.assertFalse(take_out.called)
             self.assertEqual(self.path.stat().st_mtime_ns, before)
+
+    def test_an_empty_file_is_left_alone(self):
+        module.make(self.path)
+        self.long_ago()
+        before = self.path.stat()
+        self.look()
+        self.assertEqual((self.path.stat().st_mtime_ns, self.path.stat().st_ctime_ns), (before.st_mtime_ns, before.st_ctime_ns))
 
     def test_what_is_not_saved_yet_stays(self):
         # Without tokens, the event is only final after a while.
@@ -299,6 +415,17 @@ class Trimming(OutfileCase):
             self.add(call(3, 3))
             self.assertEqual((self.look(), self.saved()), (1, [1, 2, 3]))
             self.assertGreater(self.size(), size)
+
+    def test_where_space_cannot_be_given_back_it_keeps_its_place(self):
+        """Or it would read the whole file again at every look."""
+        refuses = mock.Mock(fallocate64=mock.Mock(return_value=-1))
+        for name, libc in (("no such function", object()), ("the file system refuses", refuses)):
+            with (self.subTest(name), self.path.open("w") as session,
+                  mock.patch.object(module.ctypes, "CDLL", return_value=libc)):
+                session.write(call(1, 1))
+                session.flush()
+                self.look()
+                self.assertEqual(self.source._telemetry.tail.offset, self.size())
 
     def test_a_program_that_opens_it_meanwhile_waits_and_ends_nothing(self):
         self.path.touch()

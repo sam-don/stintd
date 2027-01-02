@@ -489,6 +489,9 @@ class GeminiCli(Source):
         """Keep the telemetry small, and remove it once Gemini CLI no longer writes it."""
         with suppress(OSError):
             gemini_outfile.trim(self.telemetry, self._telemetry, remove=not gemini_outfile.is_named(self.directory))
+        if self._telemetry is None:
+            # It was saved before stintd started again, so nobody read it since. Only who reads it can take it out.
+            store.forget_file(self.telemetry)
 
     def link(self, path, helper_id, start_ns):
         """What launched the subagent with this file, or None when the session that did is gone."""

@@ -8,6 +8,7 @@ stintd takes out what it has read and saved. It is the only file with an agent's
 import ctypes
 import errno
 import fcntl
+import io
 import json
 import os
 import signal
@@ -27,19 +28,29 @@ WANTED = b'"gemini_cli.api_response"'
 PUNCH_HOLE = 3
 
 
+def data_start(handle):
+    """Where the data begins, after the part that was taken out. That is the end if all of it was."""
+    try:
+        place = os.lseek(handle.fileno(), 0, os.SEEK_DATA)
+    except OSError as error:
+        # Nothing but space that was given back, or a system that cannot tell.
+        place = os.fstat(handle.fileno()).st_size if error.errno == errno.ENXIO else 0
+    # Zeros can be in place of some of it, because a file system gives back whole blocks, and they can be large.
+    handle.seek(place)
+    while data := handle.read(io.DEFAULT_BUFFER_SIZE):
+        rest = data.lstrip(b"\0")
+        place += len(data) - len(rest)
+        if rest:
+            break
+    return place
+
+
 class _Tail(Tail):
+    # Gemini CLI ends each run with its metrics, and two runs can have hundreds of bytes in common there.
+    CHECK_BYTES = 65536
+
     def start(self, handle):
-        """Where the data begins, after the part that was taken out. That is the end if all of it was."""
-        info = os.fstat(handle.fileno())
-        try:
-            place = os.lseek(handle.fileno(), 0, os.SEEK_DATA)
-        except OSError as error:
-            # A system that cannot tell could not take anything out either.
-            return info.st_size if error.errno == errno.ENXIO else 0
-        # Only whole blocks are taken out. Zeros are in place of the rest, which is less than a block.
-        handle.seek(place)
-        data = handle.read(info.st_blksize)
-        return place + len(data) - len(data.lstrip(b"\0"))
+        return data_start(handle)
 
 
 class Follower:
@@ -50,6 +61,11 @@ class Follower:
     def __init__(self, path, content=DEFAULT_CONTENT):
         self.path, self.content = Path(path), content
         self.tail = _Tail(path)
+        self._restart()
+
+    def reset(self):
+        """Know nothing, because what was read is no longer there. What is left is read again, from where it begins."""
+        self.tail.reset()
         self._restart()
 
     def _restart(self):
@@ -129,12 +145,13 @@ def _alone(handle):
 
 
 def _take_out(handle, end):
-    """Give back the space up to `end`, while Gemini CLI goes on writing. Not every file system can."""
+    """Give back the space up to `end`, while Gemini CLI goes on writing. Return whether this file system can."""
     libc = ctypes.CDLL(None)
     call = getattr(libc, "fallocate64", None) or getattr(libc, "fallocate", None)
-    if call:
-        call.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
-        call(handle, PUNCH_HOLE, 0, end)
+    if not call:
+        return False
+    call.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
+    return call(handle, PUNCH_HOLE, 0, end) == 0
 
 
 def trim(path, follower, remove):
@@ -146,14 +163,21 @@ def trim(path, follower, remove):
     with os.fdopen(handle, "r+b", buffering=0) as file:
         if os.fstat(handle).st_mode & 0o077:
             os.fchmod(handle, 0o600)
+        alone = _alone(handle)
         # Not when it is another file by now, or begins anew.
-        done = follower.done if follower and follower.tail._same_file(file) else 0
-        if _alone(handle) and os.fstat(handle).st_size == done:
+        known = follower is not None and follower.tail._same_file(file)
+        # Otherwise only what was taken out before is known to be saved.
+        done = follower.done if known else data_start(file)
+        if alone and os.fstat(handle).st_size == done:
             if remove:
                 os.unlink(path)
             elif done:
                 os.ftruncate(handle, 0)
-        elif done and done > follower.freed:
-            _take_out(handle, done)
+        elif not known or done <= follower.freed:
+            return
+        elif not _take_out(handle, done):
             follower.freed = done
-            follower.tail.remember(file)
+            return
+    if follower:
+        # The next run can look the same where this one ended.
+        follower.reset()

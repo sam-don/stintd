@@ -170,6 +170,10 @@ class Tail:
 
     def __init__(self, path):
         self.path = Path(path)
+        self.reset()
+
+    def reset(self):
+        """Know nothing about the file, so that it is read from the start."""
         self.offset = 0
         self.inode = None
         self.before_offset = b""
@@ -192,13 +196,9 @@ class Tail:
                     break
                 line(text)
                 self.offset += len(text)
-            self.remember(handle)
-
-    def remember(self, handle):
-        """What is before the place that was reached, to know the file by."""
-        start = max(0, self.offset - self.CHECK_BYTES)
-        handle.seek(start)
-        self.before_offset = handle.read(self.offset - start)
+            start = max(0, self.offset - self.CHECK_BYTES)
+            handle.seek(start)
+            self.before_offset = handle.read(self.offset - start)
 
     def _same_file(self, handle):
         """Whether the part already read is still there, not replaced or rewritten."""

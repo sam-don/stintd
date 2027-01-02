@@ -67,6 +67,8 @@ With no backend configured, the live view still works.
 - That file only ever grows, so stintd takes out what it has saved, at the look every five minutes. When no program has the
   file open, which a lease of Linux can tell, it is emptied. Otherwise the space of the part that was read is given back and the
   size stays, so Gemini CLI can go on writing at the end. What is not saved yet is never taken out.
+  After each of these stintd forgets what it knew about the file and finds its place again, because one run can end with the
+  same bytes as the one before.
 - The service keeps no more content in memory than the [mode](#privacy) allows, and only the
   start of long texts. It forgets an event once it is saved.
 
