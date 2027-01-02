@@ -15,13 +15,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stintd.platforms import processes
-from stintd.processes import PROC, process_start, started_ms
+from stintd.processes import PROC, process_start, ran_at, started_ms
 from stintd.session import Session
 from stintd.source import home_dir
 from stintd.transcript import as_dict, as_text, parse_time, read_only
 
 NAME = "t3code"
 DATABASE = "statev2.sqlite"
+# What the running server writes down about itself on every system, and removes when it stops.
+RUNNING = "server-runtime.json"
+# Which processes each server has started. T3 Code writes this on Linux only.
 PROCESSES = "provider-processes"
 # T3 Code sets this for every agent it starts.
 VARIABLE = "T3CODE_THREAD_ID"
@@ -57,9 +60,28 @@ class Server:
     started_ms: int = 0
 
 
+def _server_by_time(directory, proc):
+    """The server, where T3 Code does not write down which processes are its own.
+
+    Then only the server is known to belong to it. What it started is found from the parents, or from VARIABLE.
+    """
+    try:
+        about = as_dict(json.loads((directory / RUNNING).read_bytes()))
+    except (OSError, ValueError, RecursionError):
+        return None
+    pid = about.get("pid")
+    # After a crash or a restart of the computer, a program that has the number now has started later.
+    if type(pid) is not int or pid <= 0 or not ran_at(pid, parse_time(about.get("startedAt")) // MILLISECOND, proc):
+        return None
+    began = started_ms(pid, proc)
+    return Server(frozenset({pid}), pid, began) if began else None
+
+
 def server(directory=None, proc=PROC):
     """The server that is running now, or None. A record left by a crash does not count."""
     directory = directory or state_dir()
+    if not processes(proc).start_is_recorded:
+        return _server_by_time(directory, proc)
     try:
         boot = processes(proc).boot_id()
         paths = sorted((directory / PROCESSES).glob("*.json"))

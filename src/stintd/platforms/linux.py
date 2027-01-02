@@ -81,6 +81,8 @@ class LinuxLocks(base.Locks):
 
 
 class LinuxProcesses(base.Processes):
+    start_is_recorded = True
+
     def __init__(self, folder=PROC):
         self.folder = Path(folder)
 

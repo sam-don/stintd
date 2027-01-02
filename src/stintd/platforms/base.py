@@ -47,6 +47,10 @@ class Locks:
 class Processes:
     """What the system says about running processes. This is what `proc` stands for, wherever it is passed on."""
 
+    # Whether programs that write down when a process started use the text of start(), as they do on Linux. Elsewhere T3 Code
+    # and Grok Build's SDK write down nothing about it, so only the time of a record can tell whose it is.
+    start_is_recorded = False
+
     def start(self, pid):
         """When it started, or None if it is gone or has ended.
 
@@ -74,6 +78,10 @@ class Processes:
     def command(self, pid):
         """The short name of a program, or "" if it is gone."""
         raise Unsupported()
+
+    def named(self, pid, names):
+        """Whether a program goes by a name that begins with one of these, given as a tuple."""
+        return self.command(pid).startswith(names)
 
     def arguments(self, pid):
         """The command line of a program, or [] if it is gone."""

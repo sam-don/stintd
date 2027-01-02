@@ -129,6 +129,17 @@ class Interface(unittest.TestCase):
         self.assertEqual(self.system.arguments(program.pid)[-3:], ["two words", "", "last"])
         self.assertEqual(self.system.environment(program.pid)["MADE_UP"], "a=b c")
 
+    def test_the_name_of_a_program_behind_a_link(self):
+        """Linux takes the name of the link, and macOS that of the file."""
+        link = self.temp / "made-up-agent"
+        link.symlink_to("/bin/bash")
+        with subprocess.Popen([link, "-c", "echo; read line"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as program:
+            program.stdout.readline()
+            self.assertEqual([self.system.named(program.pid, names) for names in (("made-up",), ("x", "made-up-agent"), ("agent", "x"))],
+                             [True, True, False])
+            program.stdin.close()
+        self.assertFalse(self.system.named(program.pid, ("made-up",)))
+
     def test_open_files(self):
         path = self.temp / "a file"
         self.assertNotIn(str(path), self.system.open_files(os.getpid()))

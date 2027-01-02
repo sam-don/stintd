@@ -28,7 +28,7 @@ from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
 from stintd.platforms import processes
-from stintd.processes import PROC, arguments, command, process_start, started_ms
+from stintd.processes import PROC, arguments, command, process_start, ran_at, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text, parse_time, read_only
@@ -37,8 +37,8 @@ from stintd.wire import fields, message, whole
 MILLISECOND = 1_000_000
 
 
-def claude(config=None, proc=PROC):
-    return claude_state.read_sessions(config, proc)
+def claude(config=None, proc=PROC, unclear=None):
+    return claude_state.read_sessions(config, proc, unclear)
 
 
 def _programs(path, proc, names):
@@ -304,11 +304,14 @@ def opencode(root=None, proc=PROC, state_home=None):
 SDK_STATES = {"FINISHED": "idle", "CANCELLED": "idle", "EXPIRED": "idle", "ERROR": "error"}
 
 
-def _sdk_owner(run_id, about, resume, proc):
-    """The process of a run, or None if it is gone."""
+def _sdk_owner(run_id, about, resume, began, proc):
+    """The process of a run that began at this time, or None if it is gone."""
     owners = [as_dict(load(about).get("localRunOwner")), as_dict(load(resume).get("owner"))]
     owner = next((o for o in owners if o.get("runId") == run_id), {})
     pid, ticks = as_count(owner.get("pid")), owner.get("startTimeTicks")
+    if not processes(proc).start_is_recorded:
+        # Elsewhere the SDK writes down only the pid. A run began after its process did.
+        return pid if ran_at(pid, parse_time(began) // MILLISECOND, proc) else None
     start = process_start(pid, proc) if pid else None
     # A pid is used again, so the start time must match too. The SDK only leaves it out if it cannot read it.
     return pid if start is not None and (ticks is None or type(ticks) is int and ticks == int(start)) else None
@@ -335,7 +338,7 @@ def grok_sdk(home=None, proc=PROC):
             # It must not hide the others. The collector reports it.
             continue
         for agent_id, cwd, about, run_id, status, started, updated, resume in rows:
-            pid = _sdk_owner(run_id, about, resume, proc)
+            pid = _sdk_owner(run_id, about, resume, started, proc)
             if pid is None:
                 continue
             state, since = "working", started
@@ -524,6 +527,7 @@ def read_all(readers=None, sources=None, look=None):
         for source in default_sources() if sources is None else sources:
             try:
                 sessions += _live_one(source)
+                problems += [f"cannot read all {source.name} sessions: {why}" for why in getattr(source, "live_problems", ())]
             except (OSError, ValueError, sqlite3.Error) as error:
                 problems.append(f"cannot read {source.name} sessions: {error}")
     else:
