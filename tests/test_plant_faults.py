@@ -110,6 +110,31 @@ class Runs(Project):
         self.assertNotIn("caught", self.progress.getvalue())
         self.assertIn("Stopped", summary.read_text(encoding="utf-8"))
 
+    def test_many_threads_fit_in_the_memory_limit(self):
+        # Like the connections of the receiver's tests, which once stopped every run.
+        self.write("tests/test_shop.py", TESTS + """
+    def test_threads(self):
+        import threading
+        go, ready = threading.Event(), threading.Barrier(41, timeout=10)
+
+        def work():
+            [bytes(2000) for _ in range(50)]
+            ready.wait()
+            go.wait()
+
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(40)]
+        for thread in threads:
+            thread.start()
+        ready.wait()
+        go.set()
+        for thread in threads:
+            thread.join()
+        with open("/proc/self/status") as status:
+            peak = next(int(line.split()[1]) for line in status if line.startswith("VmPeak"))
+        self.assertLess(peak, 1 << 20)
+""")
+        self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())
+
     def test_a_project_without_tests_is_not_a_pass(self):
         self.write("tests/test_shop.py", "")
         self.assertEqual(self.run_tool()[0], 1)

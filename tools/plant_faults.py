@@ -72,8 +72,11 @@ EQUALITY = (ast.Eq, ast.NotEq, ast.Is, ast.IsNot, ast.In, ast.NotIn)
 FORMATTED = tuple(getattr(ast, name) for name in ("JoinedStr", "TemplateStr") if hasattr(ast, name))
 
 # For a fault that loops: how much memory it may reserve, and how large a file it may write.
-# The tests need less than 1 GiB, counting memory that is reserved but not used.
+# This counts memory that is reserved but not used. The tests reserve about 0.4 GiB.
 MAX_MEMORY = 2 << 30
+# By default, glibc reserves another 64 MiB for each thread that allocates, up to 8 times per
+# processor. The 32 connections of the receiver's tests then reserve over 2 GiB, and use 40 MiB.
+MALLOC_ARENAS = 1
 MAX_FILE = 64 << 20
 # How much of a test run's output to keep, from its end.
 MAX_OUTPUT = 4000
@@ -316,6 +319,7 @@ class Runner:
                 "HOME": str(folder / "home"), "TMPDIR": str(folder / "tmp"), "PYTHONPATH": str(copy / "src"),
                 # Cached bytecode could hide a fault of the same size and time.
                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0",
+                "MALLOC_ARENA_MAX": str(MALLOC_ARENAS),
             }
             with open(folder / "output", "w+b") as output:
                 process = subprocess.Popen(
