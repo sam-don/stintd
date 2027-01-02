@@ -852,8 +852,7 @@ def check():
 
 def prepare(args):
     """Collect the answers and save them. Return the wizard, or None if the user said no."""
-    # Before any question, and before a secret is read. A system without a service manager fails here.
-    platforms.service_manager()
+    # Before any question, and before a secret is read.
     refuse_unused(args, args.mode, args.preset)
     draft = Draft()
     draft.load()
@@ -880,6 +879,12 @@ def prepare(args):
 
 
 def run(args):
+    try:
+        # Before anything else is said about how to run this, because without one it never works.
+        platforms.service_manager()
+    except platforms.Unsupported as error:
+        print(f"stintd: {cli.printable(str(error))}\nstintd: nothing was changed", file=sys.stderr)
+        return 1
     if not args.non_interactive and not sys.stdin.isatty():
         print("stintd: setup asks questions, and stdin is not a terminal. Use --non-interactive with --mode.",
               file=sys.stderr)
