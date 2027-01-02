@@ -385,9 +385,12 @@ class Files(Case):
         with mock.patch("os.unlink", unlink):
             self.push(1, "idle")
             self.assertEqual(self.seen(1), [("s1", "idle", None)])
-            (self.folder / "damaged.json").write_text("made up")
-            with self.assertRaises(PermissionError):
-                self.push(2)
+            # A link to a folder is not one.
+            for make in (lambda path: path.write_text("made up"), lambda path: path.symlink_to(self.folder)):
+                make(self.folder / "damaged.json")
+                with self.assertRaises(PermissionError):
+                    self.push(2)
+                remove(self.folder / "damaged.json")
 
     def test_old_ones_are_removed(self):
         self.push(pid=10)

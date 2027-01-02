@@ -148,6 +148,7 @@ class WhereStintdLives(unittest.TestCase):
                     self.assertEqual([macos.config_dir(), macos.state_dir(), macos.runtime_dir()], [config, state, runtime])
 
     def test_without_home_the_system_knows_it(self):
+        self.assertEqual(macos.config_dir({"HOME": "/other"}), Path("/other/Library/Application Support/stintd"))
         del os.environ["HOME"]
         self.assertEqual(macos.config_dir(), Path.home() / "Library/Application Support/stintd")
 
