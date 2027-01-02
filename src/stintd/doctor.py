@@ -9,7 +9,9 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
+from stintd import platforms
 from stintd.events import DEFAULT_CONTENT
+from stintd.installing import PASSED_ON, passed_on
 from stintd.otlp_source import FOLDER, OtlpSource
 from stintd.receiver import NEEDS_TOKEN
 from stintd.sender import Refused, Unavailable, post, traces_key
@@ -18,7 +20,6 @@ from stintd.settings import SIGNALS, Backend
 from stintd.sources import folder_problem, is_external, open_sources, variables
 from stintd.store import SCHEMA_VERSION
 from stintd.transcript import read_only
-from stintd.systemd import PASSED_ON, passed_on, unit_path, unquote
 
 # How many of an agent's newest sessions to try.
 SAMPLE = 5
@@ -152,7 +153,7 @@ def check_service(directory, installed):
         return Check("service", "service", "ok", "running")
     if installed:
         return Check("service", "service", "fail", "installed but not running",
-                     "See why with `journalctl --user -u stintd`.")
+                     f"See why with `{platforms.service_manager().log_hint()}`.")
     return Check("service", "service", "warn", "not running", "Start it with `stintd service install`.")
 
 
@@ -389,24 +390,10 @@ def check_settings(settings):
     return checks, config
 
 
-def _unit_environment():
-    path = unit_path()
-    if not path.exists():
-        return {}
-    found = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("Environment="):
-            value = unquote(line.removeprefix("Environment="))
-            if "=" in value:
-                name, _, text = value.partition("=")
-                found[name] = text
-    return found
-
-
 def check_environment(config):
     checks = []
-    unit = _unit_environment()
-    if not unit:
+    given = platforms.service_manager().environment()
+    if not given:
         return checks
     uses_default = {name: (source_id, "default" in config.sources[source_id].directories)
                     for name, source_id in variables(config).items()}
@@ -417,7 +404,7 @@ def check_environment(config):
     for name in dict.fromkeys((*PASSED_ON, *uses_default)):
         if name in uses_default and not uses_default[name][1]:
             continue
-        shell, saved = passed.get(name), unit.get(name)
+        shell, saved = passed.get(name), given.get(name)
         if shell != saved and (shell or saved):
             checks.append(Check("settings", name, "warn", "the service and this shell disagree",
                                 "Reinstall the service after changing this variable."))

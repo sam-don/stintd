@@ -23,9 +23,10 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
+import managing
 import otlp_payloads as made
 from stintd import (
-    cli, doctor, feed, guard, history, init, live, platforms, receiver, registry, service, sync, systemd, watch,
+    cli, doctor, feed, guard, history, init, live, platforms, receiver, registry, service, sync, watch,
 )
 from stintd.antigravity import AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude, Cowork
@@ -415,10 +416,10 @@ class Discovery(PluginCase):
         self.replace('environment = ("FAKE_HOME",)', 'inner = ("logs",)')
         self.assertEqual(variables(self.settings.load())["FAKE_HOME"], "fake")
         self.assertEqual(inner_folder_hint("fake", "/x/logs"), Path("/x"))
+        managing.tool(self, self.temp)
         with mock.patch.dict(os.environ, FAKE_HOME="/data/fake"):
-            with mock.patch.object(systemd, "_systemctl"), mock.patch.object(systemd, "resolve_program", lambda: "/bin/stintd"):
-                systemd.install()
-            self.assertIn('Environment="FAKE_HOME=/data/fake"', systemd.unit_path().read_text())
+            platforms.service_manager().install()
+            self.assertEqual(platforms.service_manager().environment()["FAKE_HOME"], "/data/fake")
             found = lambda: [c.message for c in doctor.check_environment(self.settings.load()) if c.name == "FAKE_HOME"]
             self.assertEqual(found(), [])
             os.environ["FAKE_HOME"] = "/data/other"
@@ -966,7 +967,7 @@ class Received(PluginCase):
                                   f"    START = {made.NOON} + int(path.read_text()) * 10**9\n"))
 
     def start(self):
-        opened, watcher = sync.open_store(sync.state_dir(), self.now, known_sources()), platforms.watcher()
+        opened, watcher = sync.open_store(platforms.state_dir(), self.now, known_sources()), platforms.watcher()
         self.receiver = receiver.Receiver(self.logged.append, clock=lambda: self.now)
         self.service = service.Service(None, self.settings, opened, watcher, clock=lambda: self.now, log=self.logged.append,
                                        receiver=self.receiver)
@@ -1009,7 +1010,7 @@ class Received(PluginCase):
         return saved
 
     def reported(self):
-        with history.open_history(open_sources(self.settings.load()), self.now, sync.state_dir()) as report:
+        with history.open_history(open_sources(self.settings.load()), self.now, platforms.state_dir()) as report:
             return [(start - made.NOON) // SECOND for start, in report.db.execute(
                 "SELECT start_ns FROM model_calls WHERE agent = 'fake' ORDER BY start_ns")]
 
@@ -1088,8 +1089,8 @@ class Received(PluginCase):
         self.assertEqual(self.listed(), ("logs", "(chosen)"))
         self.settings.set_receiver(False)
         self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
-        sync.state_dir().mkdir(parents=True)
-        (sync.state_dir() / sync.STATE).write_text("not a database")
+        platforms.state_dir().mkdir(parents=True)
+        (platforms.state_dir() / sync.STATE).write_text("not a database")
         self.assertIn("cannot read the saved state", self.run_cli("config", "input", "list")[2])
         self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
 

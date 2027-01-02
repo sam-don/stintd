@@ -351,6 +351,7 @@ def start_feed(directory, sources=None):
     except OSError as error:
         log(f"live view: cannot use {hook.live_dir()}: {error.strerror or error}")
     try:
+        platforms.make_runtime_dir()
         if sources is None:
             started = feed.Feed(path, usage, log)
         else:

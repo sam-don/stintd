@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, feed, hook, live, service
+from stintd import cli, feed, hook, live, platforms, service
 from stintd.session import REASONS, Session
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -402,7 +402,7 @@ class Files(Case):
             self.assertEqual(len(self.names()), number + 1)
 
     def test_the_usual_folder(self):
-        self.assertEqual(hook.live_dir({"HOME": "/home/me"}), Path("/home/me/.local/state/stintd/live"))
+        self.assertEqual(hook.live_dir({"HOME": "/home/me"}), platforms.state_dir({"HOME": "/home/me"}) / "live")
         self.assertEqual(hook.live_dir({"HOME": "/home/me", "XDG_STATE_HOME": "/data"}), Path("/data/stintd/live"))
 
     def test_no_more_than_so_many(self):

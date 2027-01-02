@@ -15,7 +15,6 @@ import select
 import socket
 import threading
 import time
-from pathlib import Path
 
 from stintd import live, platforms
 
@@ -29,12 +28,13 @@ MAX_CLIENTS = 32
 
 
 def socket_path(environ=os.environ):
-    folder = environ.get("XDG_RUNTIME_DIR")
-    return Path(folder) / NAME if folder else None
+    """Where clients connect, or None if this computer has no folder for it."""
+    folder = platforms.runtime_dir(environ)
+    return folder / NAME if folder else None
 
 
 def listen(path):
-    """Open the socket. A leftover from a stintd that was killed is replaced."""
+    """Open the socket, in a folder that is there already. A leftover from a stintd that was killed is replaced."""
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         try:

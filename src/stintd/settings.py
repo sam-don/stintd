@@ -21,6 +21,7 @@ from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.inputs import check as check_input
 from stintd.mask import _SECRET_FIELD, mask
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
+from stintd.platforms import config_dir
 from stintd.registry import source_ids
 from stintd.sender import authorization_secrets, check_url
 from stintd.session import ALIASES
@@ -65,10 +66,6 @@ _RESERVED = {
 _NEVER_PUBLIC = {"cookie", "x-honeycomb-team", "signoz-ingestion-key"}
 MAX_HEADERS = 32
 MAX_HEADER_VALUE = 8192
-
-
-def settings_dir(environ=os.environ):
-    return Path(environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stintd"
 
 
 def file_stamp(path):
@@ -593,7 +590,7 @@ def _clean_entry(entry):
 
 class Settings:
     def __init__(self, directory=None):
-        self.directory = directory or settings_dir()
+        self.directory = directory or config_dir()
         self._is_alone = False
 
     @contextmanager

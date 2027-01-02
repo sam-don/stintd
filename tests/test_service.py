@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -15,7 +16,8 @@ from unittest import mock
 
 import test_sync
 import isolated  # noqa: F401
-from stintd import claude_transcript, cli, platforms, service, store, systemd
+import managing
+from stintd import claude_transcript, cli, installing, platforms, service, store, systemd
 from stintd.claude_transcript import Claude, Follower, find, parse, read
 from stintd.events import without_content
 from stintd.settings import Settings
@@ -300,19 +302,19 @@ class Process(SyncCase):
         self.assertIn("last", [attributes(s).get("gen_ai.response.id") for s in self.backend.spans()])
 
 
-class Systemd(unittest.TestCase):
-    def test_unusual_paths(self):
-        text = systemd.unit_text('/a b/$x/50%/stintd', {"CLAUDE_CONFIG_DIR": '/c "d"\\e'})
-        self.assertIn('ExecStart="/a b/$$x/50%%/stintd" run\n', text)
-        self.assertIn('Environment="CLAUDE_CONFIG_DIR=/c \\"d\\"\\\\e"\n', text)
-        self.assertEqual(systemd.unquote(systemd.quote('/c "d"\\e%')), '/c "d"\\e%')
-        with self.assertRaises(ValueError):
-            systemd.unit_text("/a\nExecStart=/evil", {})
-
+class Installing(unittest.TestCase):
     def test_where_t3_code_is(self):
         for value, kept in (("/data/t3", True), ("/home/me/.t3", False), ("/home/me/.t3/", False), (" ", False)):
             environ = {"HOME": "/home/me", "T3CODE_HOME": value}
-            self.assertEqual("T3CODE_HOME" in systemd.unit_text("/bin/stintd", environ), kept, value)
+            self.assertEqual("T3CODE_HOME" in installing.passed_on(environ), kept, value)
+
+    def test_it_runs_the_program_that_was_started(self):
+        """Another one can be first on the PATH. `python3 -m stintd` has another name, so it is looked up."""
+        for started, program in (("/opt/a/stintd", "/opt/a/stintd"), ("/opt/a/stintd/__main__.py", "/opt/b/stintd")):
+            with mock.patch("sys.argv", [started, "service", "install"]):
+                self.assertEqual(installing.resolve_program(which=lambda name: f"/opt/b/{name}"), Path(program))
+        with mock.patch("sys.argv", ["/opt/a/stintd/__main__.py"]), self.assertRaisesRegex(RuntimeError, "install stintd first"):
+            installing.resolve_program(which=lambda name: None)
 
     def test_refuses_ephemeral_runner_paths(self):
         for path in (
@@ -326,14 +328,79 @@ class Systemd(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(RuntimeError):
                 with mock.patch("tempfile.gettempdir", return_value="/elsewhere"):
-                    systemd.resolve_program(path)
+                    installing.resolve_program(path)
         for path in (
             "/home/me/.local/bin/stintd",
             "/home/me/.local/share/uv/tools/stintd/bin/stintd",
             "/home/me/.local/share/pipx/venvs/stintd/bin/stintd",
         ):
             with self.subTest(path=path), mock.patch("tempfile.gettempdir", return_value="/elsewhere"):
-                self.assertEqual(systemd.resolve_program(path), Path(path))
+                self.assertEqual(installing.resolve_program(path), Path(path))
+
+
+class Systemd(unittest.TestCase):
+    def test_the_unit_file(self):
+        """An update must not change what is installed already."""
+        environ = {"HOME": "/home/me", "CODEX_HOME": "/data/codex", "XDG_STATE_HOME": "/data/state", "OTHER": "x", "FAKE_HOME": "/f"}
+        self.assertEqual(systemd.unit_text("/home/me/.local/bin/stintd", environ, ("FAKE_HOME",)), """\
+[Unit]
+Description=Watch coding agents and send their usage to your own backends
+Documentation=https://github.com/sam-don/stintd
+
+[Service]
+ExecStart="/home/me/.local/bin/stintd" run
+Environment="CODEX_HOME=/data/codex"
+Environment="XDG_STATE_HOME=/data/state"
+Environment="FAKE_HOME=/f"
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
+""")
+        for more, path in (({}, "/home/me/.config"), ({"XDG_CONFIG_HOME": "/x"}, "/x")):
+            with mock.patch.dict(os.environ, {"HOME": "/home/me", **more}, clear=True):
+                self.assertEqual(systemd.unit_path(), Path(path, "systemd/user/stintd.service"))
+
+    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    def test_what_systemctl_is_asked(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        tools = managing.tool(self, temp.name)
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=temp.name):
+            manager = systemd.Systemd()
+            manager.install()
+            # It starts again, so that an update is used at once.
+            self.assertEqual((tools / "calls").read_text().splitlines(), [
+                "--user daemon-reload", "--user enable stintd.service", "--user restart stintd.service"])
+            (tools / "calls").unlink()
+            manager.remove()
+            self.assertEqual((tools / "calls").read_text().splitlines(), [
+                "--user disable --now stintd.service", "--user daemon-reload"])
+
+    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    def test_an_install_that_fails_after_it_is_enabled(self):
+        """It starts at the next login, so it is installed."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        tools = managing.tool(self, temp.name)
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=temp.name):
+            for command, stays in (("enable", False), ("restart", True)):
+                managing.fail(tools, command)
+                manager = systemd.Systemd()
+                self.assertRaisesRegex(RuntimeError, "made-up failure", manager.install)
+                manager.forget_failed_install()
+                self.assertEqual(manager.installed(), stays, command)
+
+    def test_unusual_paths(self):
+        text = systemd.unit_text('/a b/$x/50%/stintd', {"CLAUDE_CONFIG_DIR": '/c "d"\\e'})
+        self.assertIn('ExecStart="/a b/$$x/50%%/stintd" run\n', text)
+        self.assertIn('Environment="CLAUDE_CONFIG_DIR=/c \\"d\\"\\\\e"\n', text)
+        self.assertEqual(systemd.unquote(systemd.quote('/c "d"\\e%')), '/c "d"\\e%')
+        with self.assertRaises(ValueError):
+            systemd.unit_text("/a\nExecStart=/evil", {})
 
 
 if __name__ == "__main__":

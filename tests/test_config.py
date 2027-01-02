@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
+import managing
 from stintd import cli, doctor, live, otlp, platforms, service
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import ModelCall, Tokens, Turn
@@ -22,7 +23,6 @@ from stintd.sources import _realpath, open_sources, source_for
 from stintd.store import SCHEMA_VERSION, Store
 from stintd.sync import Collector, sync
 from stintd import settings as settings_mod
-from stintd import systemd
 from test_sync import AFTER, BEFORE, HOUR, SyncCase, attributes
 from watching import check_watched
 
@@ -968,10 +968,8 @@ class LiveAndDoctor(SyncCase):
 
     def test_doctor_environment_warnings(self):
         settings = Settings(self.state / "settings")
-        unit = self.state / "settings" / "systemd" / "user" / "stintd.service"
-        unit.parent.mkdir(parents=True)
-        quoted = systemd.quote('CLAUDE_CONFIG_DIR=/tmp/a%b\\c"d')
-        unit.write_text(f"[Service]\nEnvironment={quoted}\n", encoding="utf-8")
+        manager = managing.made_up(self)
+        manager.there, manager.given = True, {"CLAUDE_CONFIG_DIR": '/tmp/a%b\\c"d'}
         write_config(settings.directory, {
             "sources": {"claude": {"directories": [str(self.config)]},
                         "grok": {"directories": ["default"]}},

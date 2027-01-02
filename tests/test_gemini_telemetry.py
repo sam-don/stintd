@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, gemini_telemetry, init, systemd
+from stintd import cli, gemini_telemetry, init
 from stintd.gemini_outfile import NAME
 from stintd.gemini_telemetry import BACKUP, FILE, GeminiSettings
 from stintd.settings import Settings
@@ -424,10 +424,8 @@ class Asking(InitCase):
         return err.getvalue()
 
     def remove_service(self):
-        systemd.unit_path().parent.mkdir(parents=True, exist_ok=True)
-        systemd.unit_path().write_text("")
-        with mock.patch.object(systemd, "_systemctl"):
-            return self.command("service", "remove")
+        self.manager.there = True
+        return self.command("service", "remove")
 
     def ways_to_stop(self):
         """Every way to make stintd stop reading the file, and how to go on."""
@@ -514,7 +512,7 @@ class Asking(InitCase):
         self.directory.mkdir(parents=True, exist_ok=True)
         (self.directory / "config.json").write_text("not JSON")
         self.assertEqual(self.remove_service(), "")
-        self.assertFalse(systemd.unit_path().exists())
+        self.assertFalse(self.manager.there)
 
     def test_settings_that_stintd_cannot_change(self):
         text = '{"a": 1} // mine'

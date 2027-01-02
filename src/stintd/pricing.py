@@ -2,7 +2,7 @@
 
 This is an estimate. Someone on a subscription does not pay it.
 
-User prices in settings_dir()/prices.json replace whole bundled entries. The active
+User prices in config_dir()/prices.json replace whole bundled entries. The active
 table defaults to the bundled prices, so tests and make_fixtures never read a
 developer's file.
 """

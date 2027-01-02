@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import isolated
-from stintd import claude_state, feed, hook, orchestrator, settings, sources, sync, systemd
+from stintd import claude_state, feed, hook, orchestrator, platforms, sources, systemd
 from stintd import herdr, t3code
 
 # Runs alone in CI, without this folder on the path. It only converts made-up events.
@@ -14,8 +14,8 @@ ALONE = {"test_otlp_official.py"}
 
 class Isolated(unittest.TestCase):
     def test_every_folder_is_temporary(self):
-        found = [claude_state.config_dir(), feed.socket_path(), herdr.state_dir(), hook.live_dir(), settings.settings_dir(),
-                 sync.state_dir(), systemd.unit_path(), t3code.state_dir(), Path.home(),
+        found = [claude_state.config_dir(), feed.socket_path(), herdr.state_dir(), hook.live_dir(), platforms.config_dir(),
+                 platforms.state_dir(), systemd.unit_path(), t3code.state_dir(), Path.home(),
                  *(source.directory for source in sources.default_sources())]
         for path in found:
             self.assertTrue(path.is_relative_to(isolated.ROOT), path)

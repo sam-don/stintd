@@ -61,6 +61,8 @@ TARGETS = {
     ),
     "receiver": ("inputs", "receiver", "gemini_telemetry"),
     "hooks": ("hook",),
+    # Which folders the installed service reads. Its own are in platforms/linux.
+    "service": ("installing", "systemd"),
 }
 TARGET_FILES = tuple(f"src/stintd/{name}.py" for names in TARGETS.values() for name in names)
 
