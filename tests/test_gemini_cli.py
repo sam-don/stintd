@@ -633,7 +633,8 @@ class Helpers(Case):
     def test_a_tool_of_an_older_version_that_was_seen_while_it_ran(self):
         """Nothing says that it launches a subagent until it has ended."""
         chat = self.launcher(("t1", "codebase_investigator", {"objective": "SECRET"}))
-        helper, store = self.helper(60, 3, 50), self.store()
+        # It can begin at the same moment as its tool.
+        helper, store = self.helper(60, 2, 50), self.store()
         call = self.call(60)
         self.assertEqual((call.turn_id, call.subagent_name, call.parent_tool_id, call.complete), ("p1", None, None, False))
         # So its calls wait.
@@ -646,6 +647,8 @@ class Helpers(Case):
         for call in (call for call in self.of("model_call") if call.subagent_id):
             self.assertEqual((call.turn_id, call.subagent_name, call.parent_tool_id, call.complete),
                              ("p1", "codebase_investigator", "a1/t1", True))
+        # Only what still runs stays in memory.
+        self.assertEqual([follower.parser.tools for follower in self.source._parents.values()], [{}])
         self.collect(store)
         self.assertEqual(store.db.execute("SELECT id FROM model_calls ORDER BY id").fetchall(), [("a1",), ("h60-a",), ("h60-b",)])
 
