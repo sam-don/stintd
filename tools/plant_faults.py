@@ -47,7 +47,8 @@ OWN_TESTS = "tests/test_plant_faults.py"
 TARGETS = {
     # From saved events to a backend: the queue, its totals, both encodings, and the requests.
     "delivery": ("otlp", "otlp_proto", "sender", "store", "sync"),
-    "masking": ("mask",),
+    # Also which content an event may keep, and how its tokens add up.
+    "masking": ("mask", "events"),
     "pricing": ("pricing",),
     # Every module that reads an agent's files, and the helpers they share.
     "parsers": (
