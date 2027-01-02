@@ -477,6 +477,12 @@ class Folders(unittest.TestCase):
             self.assertEqual(ask({**self.HOME, name: ""}), ask(self.HOME))
         self.assertEqual(platforms.runtime_dir({**self.HOME, "XDG_RUNTIME_DIR": "/run/me"}), Path("/run/me"))
 
+    def test_a_relative_path_is_used_as_it_is(self):
+        """The same on every system. See decision 23."""
+        environ = {**self.HOME, "XDG_CONFIG_HOME": "c", "XDG_STATE_HOME": "s", "XDG_RUNTIME_DIR": "r"}
+        self.assertEqual([ask(environ) for ask in (platforms.config_dir, platforms.state_dir, platforms.runtime_dir)],
+                         [Path("c/stintd"), Path("s/stintd"), Path("r")])
+
     def test_the_variables_of_this_process_are_the_default(self):
         names = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
         with mock.patch.dict(os.environ, {name: f"/{name}" for name in names}):

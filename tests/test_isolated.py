@@ -3,8 +3,10 @@
 import ast
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolated
+import managing
 from stintd import claude_state, feed, hook, orchestrator, platforms, sources, systemd
 from stintd import herdr, t3code
 
@@ -20,6 +22,15 @@ class Isolated(unittest.TestCase):
         for path in found:
             self.assertTrue(path.is_relative_to(isolated.ROOT), path)
         self.assertEqual(orchestrator.folders(), [])
+
+    def test_a_made_up_service_manager_only_where_there_is_no_real_one(self):
+        """Or it would hide the real one."""
+        for has_one in (managing.HAS_ONE, True, False):
+            with self.subTest(has_one=has_one), mock.patch.object(managing, "HAS_ONE", has_one), \
+                    mock.patch.object(platforms, "service_manager", managing.REAL):
+                managing.stand_in()
+                self.assertIs(platforms.service_manager, managing.REAL if has_one else managing.MadeUp)
+        self.assertIs(platforms.service_manager, managing.REAL if managing.HAS_ONE else managing.MadeUp)
 
     def test_every_module_is_isolated(self):
         for path in Path(__file__).parent.glob("test_*.py"):

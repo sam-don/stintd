@@ -4,7 +4,6 @@ Most of this needs a Mac. There, the answers are compared with those of ps and l
 """
 
 import contextlib
-import io
 import os
 import resource
 import select
@@ -23,7 +22,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, platforms
+from stintd import platforms
 from stintd.platforms import Held, macos
 from test_platforms import SRC, child
 from watching import changes
@@ -125,9 +124,10 @@ class WhereStintdLives(unittest.TestCase):
     """See docs/decisions/0023-where-stintd-lives-on-macos.md. None of it needs a Mac."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        # Not in the usual folder for temporary files, whose name is long on macOS.
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name).resolve()
+        self.home, self.path = Path(temp.name).resolve(), os.environ["PATH"]
         patch = mock.patch.dict(os.environ, {"HOME": "/h"}, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
@@ -178,6 +178,29 @@ class WhereStintdLives(unittest.TestCase):
         with mock.patch.object(macos.os, "getuid", lambda: os.geteuid() + 1):
             self.assertRaisesRegex(OSError, "not a folder of this user", macos.make_runtime_dir)
 
+    def test_it_is_swapped_for_a_link_while_it_is_looked_at(self):
+        os.environ["XDG_STATE_HOME"] = str(self.home)
+        folder, moved, other = self.home / "stintd" / "run", self.home / "stintd" / "moved", self.home / "other"
+        folder.mkdir(parents=True)
+        for path in (folder, other):
+            path.mkdir(exist_ok=True)
+            path.chmod(0o755)
+
+        def swapping(look):
+            def swap(what, *args, **options):
+                found = look(what, *args, **options)
+                if not moved.exists():
+                    folder.rename(moved)
+                    folder.symlink_to(other)
+                return found
+            return swap
+
+        # However it looks at the folder, what the link leads to stays as it is.
+        with mock.patch("os.lstat", swapping(os.lstat)), mock.patch("os.fstat", swapping(os.fstat)):
+            macos.make_runtime_dir()
+        self.assertTrue(folder.is_symlink())
+        self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (moved, other)], [0o700, 0o755])
+
     def test_a_folder_that_the_user_names_is_not_made_or_changed(self):
         os.environ["XDG_RUNTIME_DIR"] = str(self.home / "r")
         macos.make_runtime_dir()
@@ -202,14 +225,30 @@ class WhereStintdLives(unittest.TestCase):
                             macos.make_runtime_dir()
                         self.assertFalse(Path(folder).exists())
 
+    def without_the_stand_in(self, code, *options):
+        """Run code in a new process that uses none of the modules of the tests, and takes itself to be on macOS."""
+        # On Linux, this part of Python cannot be loaded after that.
+        code = f"import sys, urllib.request; sys.platform = 'darwin'; {code}"
+        return subprocess.run([sys.executable, "-c", code, *options],
+                              env={"HOME": str(self.home), "PATH": self.path, "PYTHONPATH": str(SRC)}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_stintd_uses_these(self):
+        names = ("config_dir", "state_dir", "runtime_dir", "make_runtime_dir", "service_manager", "uptime_ns")
+        done = self.without_the_stand_in("from stintd import platforms; from stintd.platforms import macos\n"
+                                         f"print([getattr(platforms, n) is getattr(macos, n) for n in {names}])")
+        self.assertEqual((done.stdout, done.stderr), (f"{[True] * len(names)}\n", ""))
+
     def test_it_cannot_run_in_the_background_yet(self):
+        """The real commands. This must fail when one of them works, and then goes."""
         for options in (["service", "install"], ["service", "remove"], ["doctor"], ["doctor", "--json"],
-                        ["init", "--non-interactive", "--mode", "local"]):
-            with self.subTest(options), mock.patch.object(platforms, "service_manager", macos.service_manager), \
-                    mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
-                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual((cli.main(options), out.getvalue()), (1, ""))
-                self.assertRegex(err.getvalue(), "^stintd: stintd cannot run in the background on macOS yet, .*Use `stintd run`")
+                        # Also before it says how to answer its questions.
+                        ["init"], ["init", "--non-interactive", "--mode", "local"]):
+            with self.subTest(options):
+                done = self.without_the_stand_in("from stintd import cli; sys.exit(cli.main(sys.argv[1:]))", *options)
+                self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+                self.assertRegex(done.stderr, "^stintd: stintd cannot run in the background on macOS yet, .*Use `stintd run`")
+                self.assertNotIn("--non-interactive", done.stderr)
                 self.assertEqual(list(self.home.iterdir()), [])
 
 

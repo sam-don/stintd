@@ -29,7 +29,7 @@ for _name in UNSET:
 
 if sys.platform == "darwin":
     # stintd has no service manager there yet, so `stintd doctor` and `stintd init` stop at once. With a made-up one, the
-    # rest of them is tested. test_macos.py tests what they say without it.
+    # rest of them is tested. It does nothing once there is a real one. test_macos.py runs them without it.
     import managing
 
-    managing.platforms.service_manager = managing.MadeUp
+    managing.stand_in()
