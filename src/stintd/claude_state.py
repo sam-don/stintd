@@ -13,6 +13,7 @@ from pathlib import Path
 from stintd.platforms import PROC, processes
 from stintd.processes import ran_at
 from stintd.session import Session
+from stintd.transcript import as_count
 
 MAX_FILE_BYTES = 256 * 1024
 PID_FILE = re.compile(r"[0-9]{1,10}\.json")
@@ -72,8 +73,7 @@ def _runs(pid, record, proc):
     # A different start time means the pid now belongs to another program.
     same = system.same_start(pid, recorded) if recorded else None
     if same is None:
-        began = record.get("startedAt")
-        same = ran_at(pid, began, proc) if type(began) is int and began > 0 else None
+        same = ran_at(pid, as_count(record.get("startedAt")), proc)
     return False if same is None and system.start(pid) is None else same
 
 

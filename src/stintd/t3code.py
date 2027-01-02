@@ -71,7 +71,7 @@ def _server_by_time(directory, proc):
         return None
     pid = about.get("pid")
     # After a crash or a restart of the computer, a program that has the number now has started later.
-    if type(pid) is not int or pid <= 0 or not ran_at(pid, parse_time(about.get("startedAt")) // MILLISECOND, proc):
+    if type(pid) is not int or not ran_at(pid, parse_time(about.get("startedAt")) // MILLISECOND, proc):
         return None
     began = started_ms(pid, proc)
     return Server(frozenset({pid}), pid, began) if began else None

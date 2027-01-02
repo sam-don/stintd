@@ -56,7 +56,7 @@ class MadeUpMac(Case):
         (self.t3 / "provider-processes").rmdir()
 
     def about(self, pid):
-        if pid not in self.running:
+        if macos._number(pid) not in self.running:
             raise ProcessLookupError
         return self.running[pid]
 
