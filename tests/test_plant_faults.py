@@ -105,10 +105,35 @@ class Runs(Project):
         code, text = self.run_tool("--summary", str(summary))
         self.assertEqual(code, 1)
         self.assertIn("Stopped: the tests fail on the unchanged code", text)
+        # Only when asked.
+        self.assertNotIn("::error", text)
         self.assertNotIn("missed", text)
         self.assertIn("AssertionError", self.progress.getvalue())
         self.assertNotIn("caught", self.progress.getvalue())
         self.assertIn("Stopped", summary.read_text(encoding="utf-8"))
+
+    def test_the_result_can_be_an_annotation(self):
+        def last(*args, **options):
+            code, text = self.run_tool("--annotate", *args, **options)
+            return code, text.splitlines()[-1]
+
+        self.assertEqual(last("--max-faults", "50"), (
+            0, "::notice title=Planted faults::The tests missed 2 of 7 faults planted in these files. "
+               "Caught: 5, timed out: 0, crashed: 0, marked harmless: 0."))
+        self.assertEqual(last(files=()), (
+            0, "::notice title=Planted faults::There is nothing to plant a fault in: no code that this covers is "
+               "in these files."))
+        self.write("src/shop.py", SHOP.replace("return 4", "return 5"))
+        self.assertEqual(last(), (
+            1, "::error title=Planted faults::Stopped: the tests fail on the unchanged code. "
+               "No faults were planted, because every one would look caught."))
+        code, line = last("--base", "nowhere")
+        self.assertEqual(code, 2)
+        self.assertTrue(line.startswith("::error title=Planted faults::Stopped: git merge-base failed"), line)
+
+    def test_an_annotation_is_one_line(self):
+        self.assertEqual(plant_faults.annotation(2, "## Planted faults\n\n**Stopped:** 5%\r\nof `a`\n"),
+                         "::error title=Planted faults::Stopped: 5%25%0D%0Aof a")
 
     def test_many_threads_fit_in_the_memory_limit(self):
         # Like the connections of the receiver's tests, which once stopped every run.
@@ -375,18 +400,34 @@ class Mask(unittest.TestCase):
         self.assertLess(len(self.progress.getvalue()), 5000)
 
     def test_faults_past_the_budget_are_counted_as_not_tried(self):
-        run = plant_faults.Runner.run
+        with self.out_of_time_after(1):
+            code, text = self.run_tool("--max-faults", "3")
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r"missed \*\*[01] of 1\*\*")
+        self.assertIn("**2 were not tried**", text)
+
+    def test_a_budget_without_any_fault_is_not_a_pass(self):
+        with self.out_of_time_after(0):
+            code, text = self.run_tool("--max-faults", "3", "--annotate")
+        self.assertEqual(code, 1)
+        self.assertIn("**Stopped: the budget of 600 seconds ran out before any fault was planted.**", text)
+        self.assertIn("\n::error title=Planted faults::Stopped: the budget", text)
+        self.assertNotIn("missed", text)
+
+    @contextlib.contextmanager
+    def out_of_time_after(self, count):
+        """Let only this many faults run."""
+        run, planted = plant_faults.Runner.run, []
 
         def late(runner, fault=None):
             if fault:
-                runner.deadline = 0
+                if len(planted) == count:
+                    runner.deadline = 0
+                planted.append(fault)
             return run(runner, fault)
 
         with mock.patch.object(plant_faults.Runner, "run", late):
-            code, text = self.run_tool("--max-faults", "3")
-        self.assertEqual(code, 0)
-        self.assertIn("missed **0 of 0**", text)
-        self.assertIn("**3 were not tried**", text)
+            yield
 
 
 class ChangedLines(Project):
@@ -532,6 +573,12 @@ class Settings(unittest.TestCase):
         source = (ROOT / "src/stintd/sources.py").read_text(encoding="utf-8")
         read_with = set(re.findall(r"^from stintd\.(\w+) import", source, re.M)) - {"settings"}
         self.assertLessEqual(read_with, set(plant_faults.TARGETS["parsers"]))
+
+    def test_github_shows_a_run_that_planted_nothing_as_failed(self):
+        workflow = (ROOT / ".github/workflows/faults.yml").read_text(encoding="utf-8")
+        self.assertIn(" --annotate ", workflow)
+        # On the job, so that it blocks nothing, but not on a step, which would stay green.
+        self.assertEqual(re.findall(r"^( *)continue-on-error: true$", workflow, re.M), ["    "])
 
     def test_the_checked_in_harmless_file_is_valid(self):
         plant_faults.load_harmless(ROOT)

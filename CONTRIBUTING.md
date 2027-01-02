@@ -50,7 +50,8 @@ These checks must pass:
 
 The canary is not required, because it runs only on pull requests that change certain paths.
 
-The planted faults report is not required either, and never fails a pull request.
+The planted faults report is not required either, and a missed fault never fails it. When it is red,
+it planted nothing: see [Planted faults](#planted-faults).
 
 ## Planted faults
 
@@ -65,6 +66,8 @@ python3 tools/plant_faults.py src/stintd/pricing.py           # anywhere in one 
 python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again, by its id
 ```
 
+- The unchanged code is tested first. If that fails, or the time runs out before the first fault, nothing is
+  planted and the exit code is 1. Missed faults leave it at 0.
 - Every fault runs the whole test suite, stopping at the first failure. By default it tries 10
   faults, one at a time, for at most 10 minutes. See `--max-faults`, `--jobs`, and `--budget`.
 - The same code and `--seed` always give the same faults. A slow computer may not reach all of
@@ -83,8 +86,10 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
   If the function has several identical lines, adding or removing one can change it too.
 
 On a pull request that touches `src/stintd`, GitHub runs this on the changed lines and puts the
-report in the summary of the `faults` workflow. To repeat it, run
-`python3 tools/plant_faults.py --base origin/main --max-faults 20`.
+report in the summary of the `faults` workflow, with the result as an annotation. To repeat it, run
+`python3 tools/plant_faults.py --base origin/main --max-faults 20`. The check is red only when no fault
+could be tried or the script stopped on a mistake, such as a harmless mark without a reason. It blocks
+nothing, but there is no report until it is fixed. The log of the step says what failed.
 
 ## Updating bundled prices
 

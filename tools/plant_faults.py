@@ -9,8 +9,9 @@ The working tree is only read. Every test run gets a fresh copy of it, with an e
 home folder. The unchanged code is tested first, and nothing is planted if that fails,
 because then every fault would look caught.
 
-Missed faults never change the exit code. It is 1 when the unchanged code fails its
-tests, and 2 for a mistake in the options or in tools/harmless_faults.json.
+Missed faults never change the exit code. It is 1 when there were faults to plant but none
+was tried, because the unchanged code fails its tests or the time ran out. It is 2 for a
+mistake in the options or in tools/harmless_faults.json.
 """
 
 import argparse
@@ -410,6 +411,14 @@ def report(where, choice, results, harmless, marks, stale):
     return "\n".join(parts + show_stale(stale))
 
 
+def annotation(code, text):
+    """The first paragraph of a report, as a GitHub Actions command that shows it on the pull request."""
+    line = re.sub("[*`]", "", text.split("\n\n")[1]).strip()
+    for character, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        line = line.replace(character, escaped)
+    return f"::{'error' if code else 'notice'} title=Planted faults::{line}"
+
+
 def positive(text):
     number = int(text)
     if number < 1:
@@ -421,7 +430,7 @@ def parse(argv):
     parser = argparse.ArgumentParser(description="Plant small faults in a copy of the code, and report the ones "
                                                  "the tests miss.")
     parser.add_argument("files", nargs="*", help="files to plant faults in (default: delivery, masking, pricing, "
-                                                 "the parsers, and the receiver)")
+                                                 "the parsers, the receiver, and hooks)")
     parser.add_argument("--base", help="only change lines that differ from where the branch left this git ref")
     parser.add_argument("--seed", type=int, default=1, help="chooses the faults (default: %(default)s)")
     parser.add_argument("--max-faults", type=positive, default=10, metavar="N", help="default: %(default)s")
@@ -433,6 +442,8 @@ def parse(argv):
     parser.add_argument("--jobs", type=positive, default=1, metavar="N",
                         help="test runs at the same time (default: %(default)s)")
     parser.add_argument("--summary", metavar="FILE", help="also add the report to the end of this file")
+    parser.add_argument("--annotate", action="store_true",
+                        help="also print the result as a GitHub Actions annotation")
     return parser.parse_args(argv)
 
 
@@ -514,6 +525,9 @@ def check(args, root, work):
             runner.stopping.set()
             pool.shutdown(cancel_futures=True)
             raise
+    if all(outcome == "late" for _, outcome in results):
+        return 1, (f"## Planted faults\n\n**Stopped: the budget of {args.budget} seconds ran out before any fault "
+                   f"was planted.** This says nothing about the tests. {choice}\n")
     return 0, report(where, choice, results, harmless, marks, stale)
 
 
@@ -529,6 +543,8 @@ def main(argv=None, root=ROOT):
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as summary:
             summary.write(text + "\n")
+    if args.annotate:
+        print(annotation(code, text))
     return code
 
 
