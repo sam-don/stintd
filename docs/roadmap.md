@@ -24,6 +24,7 @@ Each step is useful by itself.
   - [x] Antigravity's ACP server, as T3 Code runs it
   - [x] Local agents of Grok Build's SDK (`@cursor/sdk`), as T3 Code runs them
   - [x] OpenAI Codex, also its desktop app
+  - [x] GitHub Copilot CLI
   - [x] Gemini CLI, with its live state from hooks, and the calls that its files leave out from its telemetry
 - [x] **3. Grafana.** Dashboards, a timeline panel, and a Compose example that works
   on a clean machine.

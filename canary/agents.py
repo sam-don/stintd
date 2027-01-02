@@ -1,6 +1,6 @@
 """Run the real agents against a fake model, and check that stintd understands them.
 
-    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex] [gemini-cli]
+    python3 canary/agents.py [claude] [opencode] [grok] [antigravity] [codex] [copilot-cli] [gemini-cli]
 
 Each agent gets an empty home folder, so your own sessions, settings and passwords are
 neither read nor changed. No account is needed. An agent that is not installed fails,
@@ -93,6 +93,13 @@ enabled = false
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
 
 
+def copilot(home, url):
+    write(home / ".copilot/config.json", {"trusted_folders": [str(home / "work")]})
+    # Offline, it only talks to the model that it is given.
+    return ["--allow-all-tools", "-p", PROMPT], {
+        "COPILOT_PROVIDER_BASE_URL": f"{url}/v1", "COPILOT_PROVIDER_API_KEY": "canary", "COPILOT_MODEL": "gpt-5.5", "COPILOT_OFFLINE": "true"}
+
+
 def gemini_problems(events, home):
     """Whether Gemini CLI still marks the calls that are in its files as such, in the log records of its telemetry.
 
@@ -125,7 +132,7 @@ def gemini(home, url):
 # {agent: (command, how to run it)}
 AGENTS = {"claude": ("claude", claude), "opencode": ("opencode", opencode), "grok": ("grok", grok),
           "antigravity": ("agy", antigravity), "codex": ("codex", codex),
-          "gemini-cli": ("gemini", gemini)}
+          "copilot-cli": ("copilot", copilot), "gemini-cli": ("gemini", gemini)}
 # What to check of one agent only.
 MORE = {"gemini-cli": gemini_problems}
 

@@ -18,7 +18,7 @@ FOLDERS = {
     "APPDATA": ROOT / "appdata",
 }
 # These replace a folder in HOME, so without them HOME decides.
-UNSET = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "GEMINI_CLI_HOME", "T3CODE_HOME")
+UNSET = ("CLAUDE_CONFIG_DIR", "GROK_HOME", "CODEX_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "T3CODE_HOME")
 
 for _name, _path in FOLDERS.items():
     _path.mkdir(mode=0o700)

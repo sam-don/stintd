@@ -1,0 +1,2 @@
+{"type": "session.start", "data": {"sessionId": "c0b17000-0000-4000-8000-000000000005", "version": 1, "producer": "copilot-agent", "copilotVersion": "1.0.129", "startTime": "2026-01-02T03:08:20.000Z", "context": {"cwd": "/work/demo"}}, "id": "00000005-0000-4000-8000-000000000001", "timestamp": "2026-01-02T03:08:20.000Z", "parentId": null}
+{"type": "system.message", "data": {"role": "system", "content": "SECRET instructions"}, "id": "00000005-0000-4000-8000-000000000002", "timestamp": "2026-01-02T03:08:20.000Z", "parentId": null}

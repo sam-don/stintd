@@ -23,6 +23,7 @@ from stintd.mask import _SECRET_FIELD, mask
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.registry import source_ids
 from stintd.sender import authorization_secrets, check_url
+from stintd.session import ALIASES
 from stintd.source import home_dir
 
 SIGNALS = ("traces", "metrics")
@@ -194,7 +195,10 @@ def check_inputs(value):
         return {}
     if not isinstance(value, dict):
         raise ValueError("inputs must be an object")
-    return {agent: check_input(agent, name) for agent, name in value.items()}
+    found = {agent: check_input(agent, name) for agent, name in value.items()}
+    # What the user said about the name that stintd uses counts more than an older one.
+    return {**{ALIASES.get(agent, agent): name for agent, name in found.items()},
+            **{agent: name for agent, name in found.items() if agent not in ALIASES}}
 
 
 def check_loop(backends, port):
@@ -714,7 +718,7 @@ class Settings:
     def set_input(self, agent, name):
         """Choose where an agent is counted from. None goes back to its default."""
         data = self._read(SETTINGS)
-        inputs = check_inputs(data.pop("inputs", None))
+        agent, inputs = ALIASES.get(agent, agent), check_inputs(data.pop("inputs", None))
         inputs.pop(agent, None)
         if name is not None:
             inputs[agent] = check_input(agent, name)

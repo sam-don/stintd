@@ -33,6 +33,7 @@ OPEN_FILES = (
     ("grok", "cli", None, re.compile(r"/session-(?:leases|writers)/([^/]+)\.lock")),
     ("antigravity", "cli", None, re.compile(r"/antigravity-cli/presence/([^/]+)\.lock")),
     ("antigravity", "cli", ("agy", "antigravity"), re.compile(r"/antigravity-cli/conversations/([^/]+)\.db")),
+    ("copilot-cli", "cli", None, re.compile(r"/session-state/([^/]+)/inuse\.\d+\.hold")),
     ("claude", None, ("claude",), re.compile(r"/\.claude/projects/[^/]+/([^/]+)\.jsonl")),
 )
 

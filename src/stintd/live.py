@@ -22,6 +22,8 @@ from stintd import claude_state, grok_app, hook, orchestrator, t3code
 from stintd.sources import default_sources, is_dir
 from stintd.antigravity import Antigravity, AntigravityAcp, AntigravityApp
 from stintd.codex import BEGAN, LOCKS, THREAD, Codex, client_of, helper_of, session_of
+from stintd.copilot import CLIENTS as COPILOT_CLIENTS
+from stintd.copilot import CopilotCli, workspace
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
@@ -437,6 +439,35 @@ def codex(home=None, proc=PROC, source=None):
         if holders.count(session.pid) > 1 or "app-server" in arguments(session.pid, proc):
             found[session_id] = replace(session, pid=None)
     return [found[session_id] for session_id in sorted(found)]
+
+
+def copilot(home=None, proc=PROC, source=None):
+    source, locks = source or CopilotCli(home), lock_holders(proc)
+    # Copilot warns before it opens a session that another program has open, but does it.
+    held = {}
+    for hold in source.holds():
+        if (pid := _holder(hold, locks)) is not None:
+            held.setdefault(hold.parent, []).append(pid)
+    every, found = [pid for pids in held.values() for pid in pids], []
+    for folder, look in source.looks(sorted(held)).items():
+        pids, about = held[folder], workspace(folder)
+        state, reason, since = ("unknown", None, None) if isinstance(look, Exception) else look.now()
+        since = since // MILLISECOND if since else None
+        if state in ("working", "blocked"):
+            started = min(filter(None, (started_ms(pid, proc) for pid in pids)), default=None)
+            if not started:
+                # The program has just ended, or nothing says when it started.
+                state, reason, since = "unknown", None, None
+            elif (since or 0) < started // 1000 * 1000:
+                # From before any of the programs started, so it was cut off by a crash.
+                state, reason, since = "idle", None, None
+        # The program that has it open now, which may not be the one that made it.
+        client = COPILOT_CLIENTS.get(about.get("last_client_name") or about.get("client_name"))
+        found.append(Session(CopilotCli.agent, folder.name, state, "native", reason, since,
+                             # Other programs use a server that can run many sessions, and so does the CLI after a fork.
+                             pids[0] if client == "cli" and len(pids) == 1 and every.count(pids[0]) == 1 else None,
+                             as_text(about.get("cwd")), client=client))
+    return found
 
 
 def _live_one(source, proc=PROC):

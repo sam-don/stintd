@@ -5,8 +5,9 @@ events format for comparing parser output. `stintd events FILE...`
 prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
 An implementation is correct when it turns `tests/fixtures/claude`, `tests/fixtures/codex`,
-`tests/fixtures/gemini-cli`, and `tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte. The same goes for
-`tests/fixtures/grok-sdk`, whose databases `make_sdk()` in `tests/make_fixtures.py` writes.
+`tests/fixtures/copilot-cli`, `tests/fixtures/gemini-cli`, and `tests/fixtures/antigravity-acp` into the `expected.jsonl` in
+each, byte for byte. The same goes for `tests/fixtures/grok-sdk`, whose databases `make_sdk()` in `tests/make_fixtures.py`
+writes.
 
 ## Shared rules
 
@@ -100,15 +101,15 @@ agent does not say.
 
 ## What each agent records
 
-| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | Grok Build SDK | OpenCode 2 | Codex |
-|---|---|---|---|---|---|---|---|
-| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its databases | Its database | Its rollout files |
-| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | One sum per run | Each one | Each one |
-| `reasoning` | Yes | `null` | Yes | Not recorded | Yes | Yes | Yes |
-| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
-| Subagents | Yes | Yes | Not recognised yet | Yes | Not recognised yet | Yes | Yes |
-| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes, the name of the agent | Yes | Yes (`session_index.jsonl`) |
-| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| | Claude Code and Desktop | Antigravity CLI, app, and ACP server | Grok Build CLI 2 | Grok Build app | Grok Build SDK | OpenCode 2 | Codex | Copilot CLI |
+|---|---|---|---|---|---|---|---|---|
+| Read from | Transcript | Transcript, and exact times from its database | `usage.json` and the session database | Its database | Its databases | Its database | Its rollout files | `events.jsonl` of each session |
+| Model calls | Each one | Each one | One sum per turn and model | One per turn, without tokens | One sum per run | Each one | Each one | Each one |
+| `reasoning` | Yes | `null` | Yes | Not recorded | Yes | Yes | Yes | Yes, or `null` |
+| Cache writes | 5 minutes and 1 hour | Not recorded | A total, kept as `cache_write_5m` | Not recorded | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` | A total, kept as `cache_write_5m` |
+| Subagents | Yes | Yes | Not recognised yet | Yes | Not recognised yet | Yes | Yes | Yes |
+| Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes, the name of the agent | Yes | Yes (`session_index.jsonl`) | Yes (`workspace.yaml`) |
+| Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 
 - Gemini CLI has [a section of its own](#gemini-cli).
 - An Antigravity or Grok turn that never got a final answer before the next one is
@@ -188,6 +189,47 @@ Not read:
   them. Codex 0.180.0 only does this when it is turned on. `stintd doctor` says how many there are.
 - Sessions that are not saved (`--ephemeral`), and those in OpenAI's cloud.
 - A model call that was cut off or came without token counts. Codex does not write down what it used.
+
+### GitHub Copilot CLI
+
+stintd reads `session-state/<id>/events.jsonl` in `~/.copilot`, or in `$COPILOT_HOME`
+([decision 21](decisions/0021-copilot-cli-from-its-files.md)). The format is undocumented. It was read from what
+version 1.0.129 writes. The agent is `copilot-cli`. In settings and hooks, `copilot` and `github-copilot` mean the same.
+
+| `client` | The program that made the session, in `client_name` of `workspace.yaml` |
+|---|---|
+| `cli` | `github/cli` |
+| `app` | `github/autopilot`, the Copilot app. **Not checked** |
+| `ide` | `vscode-agent-host`, VS Code. **Not checked** |
+| `null` | Anything else. Programs that use its ACP server or SDK write a name of their own |
+
+- A prompt and everything until the next one is a turn. A message that the user sends while the agent works belongs to
+  the same turn. Summarising the conversation (`/compact`) and a command that the user runs (`!`) are not turns. The
+  model calls of a summary count, without a turn when the user asked for it. They are saved as one sum.
+- `origin` is `human` for a prompt in the CLI, `system` when Copilot goes on by itself, and `agent` when another agent wrote
+  the prompt. In other programs it is `unknown`.
+- A turn that was running when the program was killed is `interrupted` once the session is opened again. Its running tool
+  never gets an end, because Copilot does not know it.
+- A fork (`/fork`) begins with a copy of the other session. What was copied keeps its ids and counts once, for the
+  session it came from. Going back (`/rewind`) removes nothing from the file, so what was used still counts.
+- With `COPILOT_SESSION_EVENT_LOG_ROTATION_BYTES`, Copilot splits a large file into `events.1.jsonl` and so on, and repeats
+  the conversation in the new one. stintd reads all parts and skips what is repeated.
+- Calls and tools of a subagent belong to the turn at the top.
+- Copilot counts cached tokens as part of the input. stintd takes them apart. `reasoning` is `null` when the model or its
+  provider does not report it.
+- **The cost is an estimate at the public API price, not the AI credits that GitHub charges.** For a few models that is
+  GitHub's own published price. There is none for a model without a published price, and for a cache write of a model that
+  you bring yourself when it depends on how long the cache keeps it.
+- Checked with the real CLI: turns, tools, a subagent, a summary, a fork, going back, a message during a turn, a split file,
+  an interrupted and a failed turn, a killed program, and waiting for a permission and for an answer. Except for a few small
+  requests this was with a fake model. The Copilot app, VS Code, the Copilot SDK, and T3 Code were not checked.
+
+Not read:
+
+- Sessions of versions that do not write down what each call used (`session.usage_record`). They have turns and tools,
+  but no model calls. Which version began with it is not known.
+- A model call that failed or was cut off. Copilot does not write down what it used.
+- Copilot's cloud agent, code review, and completions in an editor.
 
 ### Gemini CLI
 

@@ -44,7 +44,7 @@ The first live view is an Omarchy bar plugin, kept in its own repository
 PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-For the Claude, Codex, Gemini CLI, Antigravity ACP, and Grok Build SDK parsers, change
+For the Claude, Codex, Copilot CLI, Gemini CLI, Antigravity ACP, and Grok Build SDK parsers, change
 `tests/make_fixtures.py` and regenerate `expected.jsonl`:
 
 ```bash

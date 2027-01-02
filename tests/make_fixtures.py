@@ -18,6 +18,7 @@ import otlp_payloads
 from stintd.antigravity import LOG, AntigravityAcp
 from stintd.claude_transcript import find, read, remove_copies
 from stintd.codex import Codex
+from stintd.copilot import CopilotCli
 from stintd.events import to_json
 from stintd.gemini_cli import GeminiCli
 from stintd.grok_sdk import GrokSdk, database
@@ -35,6 +36,7 @@ ACP = Path(__file__).parent / "fixtures" / "antigravity-acp"
 ACP_SOURCE = ACP / "providers" / "antigravity"
 GROK_SDK = Path(__file__).parent / "fixtures" / "grok-sdk"
 CODEX = Path(__file__).parent / "fixtures" / "codex"
+COPILOT = Path(__file__).parent / "fixtures" / "copilot-cli"
 GEMINI = Path(__file__).parent / "fixtures" / "gemini-cli"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
 
@@ -756,6 +758,238 @@ def write_codex():
     (CODEX / "expected.jsonl").write_text(codex_events(CODEX), encoding="utf-8")
 
 
+def copilot_session(number):
+    return f"c0b17000-0000-4000-8000-{number:012}"
+
+
+def copilot_usage(asked, cached, written, output, reasoning=None):
+    found = {"inputTokens": asked, "cacheReadTokens": cached, "cacheWriteTokens": written, "outputTokens": output}
+    return found if reasoning is None else {**found, "reasoningTokens": reasoning}
+
+
+class CopilotLog:
+    """The folder of one session of GitHub Copilot CLI, with what version 1.0.129 writes."""
+
+    def __init__(self, home, number, when, client="github/cli", name=None, cwd="/work/demo", start=True):
+        self.id, self.number = copilot_session(number), number
+        self.folder = Path(home) / "session-state" / self.id
+        self.path = self.folder / "events.jsonl"
+        self.about = {"id": self.id, "cwd": cwd, "client_name": client, "last_client_name": client, "name": name, "fork_count": 0}
+        self.rows, self.made, self.used = [], 0, {}
+        self.turn = self.usage_id = None
+        self.provider = {"id": "copilot", "kind": "copilot", "label": "GitHub Copilot"}
+        if start:
+            self.start(when)
+
+    def add(self, when, kind, data, agent=None, millis=0, **more):
+        self.made += 1
+        row = {"type": kind, "data": data, "id": f"{self.number:08}-0000-4000-8000-{self.made:012}", "timestamp": at(when, millis),
+               "parentId": None, **more}
+        self.rows.append({**row, "agentId": agent} if agent else row)
+
+    def start(self, when):
+        self.add(when, "session.start", {"sessionId": self.id, "version": 1, "producer": "copilot-agent", "copilotVersion": "1.0.129",
+                                         "startTime": at(when), "context": {"cwd": self.about["cwd"]}})
+        self.add(when, "system.message", {"role": "system", "content": "SECRET instructions"})
+
+    def resume(self, when, **more):
+        self.add(when, "session.resume", {"resumeTime": at(when), "eventCount": len(self.rows), "context": {"cwd": self.about["cwd"]},
+                                          "alreadyInUse": False, **more})
+
+    def asks(self, when, turn, text, agent=None, **more):
+        """A prompt, and the start of the first loop."""
+        if not agent:
+            self.turn = turn
+        self.add(when, "user.message", {"content": text, "transformedContent": f"SECRET {text}", "delivery": "idle", "interactionId": turn,
+                                        "turnId": "0", **more}, agent)
+        if more.get("delivery") != "steering":
+            self.loops(when, turn, agent=agent)
+
+    def loops(self, when, turn=None, number=0, agent=None):
+        self.add(when, "assistant.turn_start", {"turnId": str(number), "interactionId": turn or self.turn}, agent)
+
+    def used_tokens(self, when, usage, model="gpt-6.2-sol", agent=None, session=None, usage_id=None, stop="stop", duration=1500):
+        session = session or self.id
+        self.used[session] = number = self.used.get(session, 0) + 1
+        self.usage_id = usage_id or f"resp_{session[-1]}_{number}"
+        about = {"accounting": {"sourceSessionId": session, "sequence": number, "usageId": self.usage_id}, "model": model,
+                 "aiCreditsStatus": "complete", "copilotUsage": {"totalNanoAiu": 123456}, "cost": 1, "duration": duration,
+                 "finishReason": stop, **usage}
+        self.add(when, "session.usage_record", {"usage": {**about, "provider": self.provider} if self.provider else about}, agent)
+
+    def says(self, when, text="", *tools, agent=None, turn=None):
+        """A reply. `tools` has (id, name, arguments) of what it asks for."""
+        self.add(when, "assistant.message", {
+            "content": text, "toolRequests": [{"toolCallId": i, "name": name, "arguments": asked} for i, name, asked in tools],
+            "interactionId": turn or self.turn, "turnId": "0", "apiCallId": self.usage_id}, agent, millis=5)
+        for i, name, asked in tools:
+            self.add(when, "tool.execution_start", {"toolCallId": i, "toolName": name, "arguments": asked, "turnId": "0"}, agent, millis=10)
+
+    def gives(self, when, call_id, text=None, error=None, agent=None, turn=None):
+        about = {"error": {"message": error}} if error else {"result": {"content": text}}
+        self.add(when, "tool.execution_complete", {
+            "toolCallId": call_id, "interactionId": turn or self.turn, "success": error is None, **about}, agent)
+
+    def ends(self, when, agent=None):
+        self.add(when, "assistant.turn_end", {"turnId": "0"}, agent, millis=20)
+
+    def shuts(self, when):
+        self.add(when, "session.shutdown", {"shutdownType": "routine", "totalPremiumRequests": 1})
+
+    def write(self, tail="", name="events.jsonl"):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / name).write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in self.rows) + tail, encoding="utf-8")
+        (self.folder / "workspace.yaml").write_text(
+            "".join(f"{key}: {value}\n" for key, value in self.about.items() if value is not None), encoding="utf-8")
+
+
+COPILOT_DEMO, COPILOT_FORK, COPILOT_ROTATED, COPILOT_IDE, COPILOT_EMPTY = map(copilot_session, range(1, 6))
+
+
+def make_copilot(home):
+    demo = CopilotLog(home, 1, 0, name="Größe prüfen ✓")
+    demo.asks(1, "turn-a", "Größe prüfen ✓")
+    demo.used_tokens(3, copilot_usage(1200, 1000, 50, 40, 10), stop="tool_calls")
+    demo.says(3, "Looking.", ("call_1", "bash", {"command": "ls"}), ("call_2", "files-read", {"path": "a.txt"}))
+    demo.gives(5, "call_1", error="ls: cannot open")
+    demo.gives(6, "call_2", "one")
+    demo.ends(6)
+    demo.loops(6, number=1)
+    demo.used_tokens(8, copilot_usage(1400, 1200, 0, 20, 0))
+    demo.says(8, "Two files.")
+    demo.ends(8)
+    demo.add(8, "session.usage_checkpoint", {"totalNanoAiu": 246912, "totalPremiumRequests": 1})
+    # The user writes more while the agent works. Its subagent gets the same id for a tool call as the agent.
+    demo.asks(20, "turn-b", "Search everywhere")
+    demo.used_tokens(21, copilot_usage(300_000, 200_000, 0, 100), stop="tool_calls")
+    demo.says(21, "", ("call_1", "task", {"prompt": "Search"}))
+    helper, own = "helper-1", copilot_session(99)
+    demo.add(22, "subagent.started", {"toolCallId": "call_1", "agentName": "explore", "interactionId": "turn-b"}, helper)
+    demo.asks(22, "turn-b", "Search", helper, source=f"agent-{demo.id}")
+    demo.used_tokens(23, copilot_usage(800, 0, 0, 8), "claude-haiku-5.5", helper, own, stop="tool_calls")
+    demo.says(23, "", ("call_1", "grep", {"pattern": "x"}), agent=helper, turn="turn-b")
+    demo.gives(24, "call_1", "a.txt", agent=helper, turn="turn-b")
+    demo.ends(24, helper)
+    demo.loops(24, "turn-b", 1, helper)
+    demo.used_tokens(25, copilot_usage(900, 800, 0, 9), "claude-haiku-5.5", helper, own)
+    demo.says(25, "In a.txt.", agent=helper, turn="turn-b")
+    demo.ends(25, helper)
+    demo.add(25, "subagent.completed", {"toolCallId": "call_1", "agentName": "explore", "interactionId": "turn-b"}, helper)
+    demo.gives(26, "call_1", "In a.txt.")
+    demo.asks(26, "turn-b", "And in b.txt", delivery="steering", turnId="1")
+    demo.ends(26)
+    demo.loops(26, number=1)
+    demo.used_tokens(28, copilot_usage(1000, 0, 0, 10), "made-up-model")
+    demo.says(28, "Only there.")
+    demo.ends(28)
+    # The user stops it, so the tool has no end.
+    demo.asks(40, "turn-c", "Wait")
+    demo.used_tokens(41, copilot_usage(1000, 0, 0, 10), "mai-code-2-flash", stop="tool_calls")
+    demo.says(41, "", ("call_9", "bash", {"command": "sleep 9"}))
+    demo.add(43, "abort", {"reason": "user_initiated"})
+    demo.ends(43)
+    # The model failed.
+    demo.asks(50, "turn-d", "Again")
+    demo.ends(51)
+    demo.add(51, "session.error", {"errorType": "query", "message": "SECRET error", "statusCode": 400, "turnId": "0"}, millis=30)
+    # The user asked for a summary, which is not a turn. Its tokens count.
+    demo.add(60, "session.compaction_complete", {
+        "success": True, "summaryContent": "SECRET summary",
+        "compactionTokensUsed": {"requestCount": 2, "model": "gpt-6.2-sol", "duration": 2000, **copilot_usage(2000, 0, 0, 300)}})
+    # A command of the user, without a model.
+    demo.add(62, "tool.user_requested", {"toolCallId": "own-1", "toolName": "local_shell", "arguments": {"command": "SECRET"}})
+    demo.add(63, "tool.execution_complete", {"toolCallId": "own-1", "success": True, "result": {"content": "SECRET"}})
+    # Copilot goes on by itself, and these numbers contradict each other.
+    demo.asks(70, "turn-e", "Continue", isAutopilotContinuation=True)
+    demo.used_tokens(71, copilot_usage(10, 50, 0, 5))
+    demo.says(71, "Done.")
+    demo.ends(71)
+    copied = list(demo.rows)
+    demo.asks(90, "turn-f", "And now?")
+    demo.used_tokens(91, copilot_usage(1000, 500, 0, 10))
+    demo.write('[]\n{"type":"user.message","data":null}\n{"type":"assistant.mess')
+
+    # A fork begins with the rows of the other session, and only its first row is its own.
+    fork = CopilotLog(home, 2, 200, name="'It''s: another'")
+    fork.rows = [{**copied[0], "data": {**copied[0]["data"], "sessionId": fork.id}, "timestamp": at(200)}, *copied[1:]]
+    # It was made while the agent worked.
+    fork.asks(90, "turn-f", "And now?")
+    fork.resume(201)
+    fork.asks(202, "turn-g", "Try it another way")
+    fork.used_tokens(203, copilot_usage(700, 0, 0, 7))
+    fork.says(203, "Done.")
+    fork.ends(203)
+    fork.shuts(204)
+    fork.write()
+
+    # The user has turned on that large files are split. What moved leaves a copy, without what the calls used.
+    split = CopilotLog(home, 3, 300, cwd="/work/api", name='"Two: \\"parts\\""')
+    split.asks(301, "turn-h", "First")
+    split.used_tokens(302, copilot_usage(3000, 1000, 1000, 50), "claude-sonnet-4.6")
+    split.says(302, "One.")
+    split.ends(302)
+    moved = list(split.rows)
+    split.write(name="events.1.jsonl")
+
+    def goes_on(previous):
+        split.rows = []
+        split.add(310, "session.journal_link", {"version": 1, "sessionId": split.id, "previousFile": previous})
+        split.rows += [{**row, "checkpoint": True} for row in moved if row["type"] != "session.usage_record"]
+
+    goes_on("events.1.jsonl")
+    # The computer stopped while a tool was running. Nobody knows when that ended.
+    split.asks(311, "turn-i", "Second")
+    split.used_tokens(312, copilot_usage(3100, 3000, 0, 20), "claude-sonnet-4.6", stop="tool_calls")
+    split.says(312, "", ("call_1", "bash", {"command": "sleep 99"}))
+    moved += split.rows[len(moved):]
+    split.write(name="events.2.jsonl")
+    goes_on("events.2.jsonl")
+    split.resume(320)
+    split.add(320, "tool.execution_complete", {"toolCallId": "call_1", "model": "resumed", "interactionId": "resume", "success": False,
+                                               "error": {"message": "Tool execution was interrupted", "code": "interrupted"}})
+    split.asks(321, "turn-j", "Third")
+    split.used_tokens(322, copilot_usage(3200, 3100, 0, 10), "claude-sonnet-4.6")
+    split.says(322, "Three.")
+    split.ends(322)
+    split.write()
+
+    # An editor, with a model that the user brought. Nobody says for how long its cache keeps a prompt.
+    ide = CopilotLog(home, 4, 400, client="vscode-agent-host", cwd="relative")
+    ide.provider = None
+    ide.asks(401, "turn-k", "Hello")
+    ide.used_tokens(402, copilot_usage(500, 0, 400, 30), "claude-sonnet-5-6", usage_id="msg_0", stop="tool_calls")
+    ide.says(402, "", ("call_0", "view", {"path": "a"}))
+    ide.gives(403, "call_0", "a")
+    ide.ends(403)
+    ide.loops(403, number=1)
+    ide.used_tokens(404, copilot_usage(600, 400, 0, 10), "claude-sonnet-5-6", usage_id="msg_0", stop="tool_calls")
+    ide.says(404, "", ("call_0", "view", {"path": "b"}))
+    ide.gives(405, "call_0", "b")
+    ide.ends(405)
+    ide.loops(405, number=2)
+    ide.used_tokens(406, copilot_usage(0, 0, 0, 0), "claude-sonnet-5-6", usage_id="msg_0")
+    ide.says(406, "Hi.")
+    ide.ends(406)
+    # Another agent wrote this prompt.
+    ide.asks(410, "turn-l", "Report", agentAuthored=True)
+    ide.shuts(411)
+    ide.write()
+
+    # It was opened and never used.
+    CopilotLog(home, 5, 500).write()
+
+
+def copilot_events(home):
+    source = CopilotCli(home)
+    return "".join(to_json(e) + "\n" for _, t in source.originals([source.read(p) for p in source.find()]) for e in t.events())
+
+
+def write_copilot():
+    shutil.rmtree(COPILOT, ignore_errors=True)
+    make_copilot(COPILOT)
+    (COPILOT / "expected.jsonl").write_text(copilot_events(COPILOT), encoding="utf-8")
+
+
 # Gemini CLI. One file for each session and each subagent, below a folder for each project.
 
 def gemini_id(number):
@@ -1069,6 +1303,7 @@ def main_():
     write_acp()
     write_sdk()
     write_codex()
+    write_copilot()
     write_gemini()
     project = ROOT / "projects" / "demo"
     shutil.rmtree(ROOT, ignore_errors=True)

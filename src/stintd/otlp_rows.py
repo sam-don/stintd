@@ -19,6 +19,7 @@ from stintd.inputs import HELPER, default_input
 from stintd.mask import prepare, prepare_data
 from stintd.otlp import SCOPE
 from stintd.otlp_in import finite
+from stintd.session import ALIASES
 from stintd.transcript import as_json_text, clip
 
 MILLISECOND = 1_000_000
@@ -32,7 +33,7 @@ UNKNOWN = "unknown"
 # Ids that stintd made itself, so that they are not sent on as the agent's.
 MADE = "otlp:"
 CODEX = re.compile(r"codex(_cli_rs|_exec|_vscode|[-_](cli|tui|app[-_]server))?")
-NAMES = {"claude-code": "claude", "claude-code-desktop": "claude"}
+NAMES = {"claude-code": "claude", "claude-code-desktop": "claude", **ALIASES}
 # What the names of an agent's own spans and events start with.
 PREFIXES = {"claude_code.": "claude", "codex.": "codex", "gemini_cli.": "gemini-cli"}
 

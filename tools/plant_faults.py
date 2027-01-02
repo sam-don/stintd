@@ -50,7 +50,7 @@ TARGETS = {
     "pricing": ("pricing",),
     # Every module that reads an agent's files, and the helpers they share.
     "parsers": (
-        "antigravity", "claude_state", "claude_transcript", "codex", "gemini_cli", "grok", "grok_app", "grok_sdk", "opencode",
+        "antigravity", "claude_state", "claude_transcript", "codex", "copilot", "gemini_cli", "grok", "grok_app", "grok_sdk", "opencode",
         "transcript", "wire", "orchestrator", "herdr", "processes", "t3code", "source", "registry", "guard",
         # What other programs send, from its bytes to events.
         "otlp_in", "otlp_rows", "otlp_source",

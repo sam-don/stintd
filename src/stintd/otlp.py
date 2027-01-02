@@ -131,6 +131,9 @@ def _own_id(event):
         # stintd puts the thread or turn before it, because not every provider gives unique ones. See codex.py.
         _, mark, own = event.id.partition(":" if event.type == "model_call" else "/")
         return own.partition("#")[0] or None if mark else None
+    if event.agent == "copilot-cli":
+        # A turn goes before the id of a tool call, and stintd makes that of a model call. See copilot.py.
+        return event.id.partition("/")[2].partition("#")[0] or None if event.type == "tool_call" else None
     if event.agent == "gemini-cli" and event.type == "tool_call":
         # The answer that asked for it comes first. See gemini_cli.py.
         _, mark, own = event.id.partition("/")

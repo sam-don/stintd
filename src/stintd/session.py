@@ -6,6 +6,8 @@ from stintd.events import ORCHESTRATORS
 
 STATES = ("blocked", "working", "done", "idle", "error", "unknown")
 REASONS = ("permission", "question", "approval", "dialog", "background", "other")
+# Other names of an agent, such as the one in its telemetry, and the one that stintd uses.
+ALIASES = {"copilot": "copilot-cli", "github-copilot": "copilot-cli"}
 STATE_SOURCES = ("native", "log", "herdr", "t3code", "hook", "inferred")
 
 

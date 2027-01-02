@@ -63,7 +63,7 @@ and in a metric. So each agent is counted from exactly **one input**:
 
 | Agent | Default | Why |
 |---|---|---|
-| `claude`, `codex`, `gemini-cli`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
+| `claude`, `codex`, `copilot-cli`, `gemini-cli`, `antigravity`, `grok`, `opencode` | `files` | stintd reads their files, which say more |
 | Every other agent | `traces` | The standard place for them |
 
 Gemini CLI is the one exception: beside its files, stintd counts [the calls that its files never
@@ -91,7 +91,7 @@ stintd config input unset claude         # back to the default
 
 An agent is known by `service.name`. Claude Code, Codex, and Gemini CLI are also recognised by
 the names of their own spans and events, so a different `service.name` does not make them a
-second agent.
+second agent. GitHub Copilot CLI calls itself `github-copilot`, and is `copilot-cli` here.
 
 stintd cannot notice everything. If your program runs Claude Code and also describes Claude's
 requests in spans of its own, those have another agent name, and count as well. Leave one out

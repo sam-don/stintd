@@ -13,6 +13,7 @@ import json
 from functools import cache
 
 from stintd import registry
+from stintd.session import ALIASES
 
 SIGNALS = ("traces", "logs", "metrics")
 INPUTS = ("files", *SIGNALS, "off")
@@ -112,19 +113,23 @@ def check_files(agent, readable):
 def received_since(db, agent):
     """When the first event of this agent that was received and saved began, or None.
 
-    Calls that count beside the files do not show that the files did not count.
+    It may be saved under another name, from before stintd knew that it is the same agent. Calls that
+    count beside the files do not show that the files did not count.
     """
+    names = [agent, *(other for other, name in ALIASES.items() if name == agent)]
     parts = " UNION ALL ".join(
-        f"SELECT min(start_ns) AS first FROM {table} WHERE agent = :agent AND id >= 'otlp:' AND id < 'otlp;' "
+        f"SELECT min(start_ns) AS first FROM {table} WHERE agent = ? AND id >= 'otlp:' AND id < 'otlp;' "
         f"AND substr(id, 1, {len(HELPER)}) != '{HELPER}'"
-        for table in ("turns", "model_calls", "tool_calls"))
-    return db.execute(f"SELECT min(first) FROM ({parts})", {"agent": agent}).fetchone()[0]
+        for table in ("turns", "model_calls", "tool_calls") for _ in names)
+    return db.execute(f"SELECT min(first) FROM ({parts})", names * 3).fetchone()[0]
 
 
 def load(db):
     """The saved periods, from an open state database."""
     row = db.execute("SELECT value FROM meta WHERE key = ?", (KEY,)).fetchone()
-    return json.loads(row[0]) if row else {}
+    saved = json.loads(row[0]) if row else {}
+    return {**{ALIASES.get(agent, agent): spans for agent, spans in saved.items()},
+            **{agent: spans for agent, spans in saved.items() if agent not in ALIASES}}
 
 
 def counts_from(event, source_input, periods):
@@ -135,10 +140,12 @@ def counts_from(event, source_input, periods):
     the files never have has only one id, and counts while either the files or its input do.
     """
     names = {source_input, "files"} if event.id.startswith(HELPER) else {source_input}
-    spans = periods.get(event.agent)
+    # What was received before stintd knew the agent keeps the name it had.
+    agent = ALIASES.get(event.agent, event.agent)
+    spans = periods.get(agent)
     if spans is None:
         # Only a source that reads the files of this agent gives events from files.
-        return source_input == "files" or default_input(event.agent) in names
+        return source_input == "files" or default_input(agent) in names
     first = event.start_ns or event.end_ns or 0
     last = max(first, event.end_ns or 0)
     during = [name for (since, name), following in zip(spans, [*spans[1:], None])

@@ -316,6 +316,7 @@ class Traces(SpoolCase):
     def test_agent_names(self):
         for service, expected in {
             None: "unknown", "unknown_service:python": "unknown", "codex_cli_rs": "codex", "codex-notes": "codex-notes",
+            "github-copilot": "copilot-cli",
             " a\nb ": "ab", "x" * 500: "x" * 64,
             # Cut at a space. `stintd config input set` refuses a name that ends in one.
             "x" * 63 + " y": "x" * 63,

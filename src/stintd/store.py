@@ -318,9 +318,9 @@ class Store:
         installed = self.db.execute("SELECT value FROM meta WHERE key = 'installed_ns'").fetchone()[0]
         known = {(source, path) for source, path in self.db.execute("SELECT source, path FROM roots")}
         files = [Path(path) for (path,) in self.db.execute("SELECT path FROM files")]
-        # Those versions could not read grok-sdk, codex, gemini-cli or antigravity-acp, only one instance of the last that
+        # Those versions could not read grok-sdk, codex, copilot-cli, gemini-cli or antigravity-acp, only one instance of the last that
         # the user had added to antigravity. So their older usage must not count as today's.
-        newer = ("antigravity-acp", "grok-sdk", "codex", "gemini-cli")
+        newer = ("antigravity-acp", "grok-sdk", "codex", "copilot-cli", "gemini-cli")
         defaults = [source for source in default_sources() if source.id not in newer]
         default_roots = {str(source.root) for source in defaults}
         customs = [

@@ -48,7 +48,7 @@ another one is heard from, because `/clear` and `/resume` go on in the same proc
 
 ## Together with what stintd reads itself
 
-Claude Code, Antigravity, Grok Build, and OpenCode **need no hook**. Codex needs one only to show that it
+Claude Code, GitHub Copilot CLI, Antigravity, Grok Build, and OpenCode **need no hook**. Codex needs one only to show that it
 waits for a permission, which is not in its files. If you add a hook anyway, each
 session is still shown once, and the agent's own files win. A hook only counts when they say
 `unknown`, or when they say `working` and a newer hook says `blocked`. If herdr or T3 Code runs the
@@ -127,6 +127,9 @@ until the next prompt, or for an hour. It cleans the environment of its hooks, s
 ### GitHub Copilot CLI
 
 *Tested in canary with GitHub Copilot CLI 1.0.129.*
+
+**You do not need this.** stintd reads the state from Copilot's own files, also when it waits for a permission or an
+answer. It is only useful if `stintd status` shows your sessions as `unknown`, for example after an update of Copilot CLI.
 
 In `~/.copilot/hooks/stintd.json`. Do not use `sessionStart`: it only runs with the first prompt, side by side
 with `userPromptSubmitted`, and can then hide that the session is working. So a session shows up with its
