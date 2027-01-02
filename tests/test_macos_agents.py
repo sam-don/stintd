@@ -5,9 +5,9 @@ reads them.
 """
 
 import json
-import os
 import struct
 import sys
+import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
@@ -187,6 +187,19 @@ class T3OnAMac(MadeUpMac):
             (self.t3 / t3code.RUNNING).write_text(text)
             self.assertIsNone(t3code.server(self.t3, self.proc), text)
 
+    def test_its_number_goes_to_another_program_meanwhile(self):
+        """The start that was compared is the one that counts."""
+        self.t3_server()
+        before = self.about
+
+        def about(pid):
+            found = before(pid)
+            self.process(50, start=500)
+            return found
+
+        with mock.patch.object(self, "about", about):
+            self.assertEqual(t3code.server(self.t3, self.proc), t3code.Server(frozenset({50}), 50, ms(100)))
+
     def test_linux_has_better_records(self):
         """There the file says nothing that counts, as before."""
         self.t3_server()
@@ -228,19 +241,25 @@ class T3OnAMac(MadeUpMac):
 
     def test_what_runs_a_session(self):
         self.t3_server()
-        for pid, parent, environ in ((10, 50, None), (11, 50, HIDDEN), (12, 1, {t3code.VARIABLE: "t"}), (13, 1, {"HERDR_PANE_ID": "1"}),
-                                     (14, 1, None), (15, 1, HIDDEN)):
+        for pid, parent, environ in ((10, 50, None), (11, 50, HIDDEN), (12, 1, {t3code.VARIABLE: "t"}), (13, 1, HIDDEN),
+                                     (14, 1, {"HERDR_PANE_ID": "1"}), (15, 1, None), (16, 1, HIDDEN)):
             self.process(pid, parent=parent, environ=environ)
             self.claude_record(pid)
+            if pid <= 13:
+                self.t3_thread(str(pid), native=f"s{pid}")
         sessions = claude_state.read_sessions(self.claude, self.proc)
-        self.assertEqual(len(sessions), 6)
         look = Look(self.proc)
-        self.assertEqual([look._started_by(s.pid) for s in sessions], ["t3code", "t3code", "t3code", "herdr", "", None])
-        origins = look.origins(sessions)
-        # Seen to run in neither. What is hidden is not that.
-        self.assertEqual(origins["claude", "s14"], Origin(None))
-        self.assertEqual(origins["claude", "s13"].orchestrator, "herdr")
-        self.assertNotIn(("claude", "s15"), origins)
+        self.assertEqual([s.orchestrator for s in look.add_to(sessions)], ["t3code"] * 4 + ["herdr", None, None])
+        since = ms(100) * 1_000_000
+        self.assertEqual({session: origin for (_, session), origin in look.origins(sessions).items()}, {
+            # Their process is known to be T3 Code's, from its parent or its variable.
+            **{f"s{pid}": Origin("t3code", since) for pid in (10, 11, 12)},
+            # T3 Code names the session, but nothing says what started this process.
+            "s13": Origin("t3code", 0),
+            "s14": Origin("herdr", since),
+            # Seen to run in neither. What is hidden, as for s16, is not that.
+            "s15": Origin(None),
+        })
         self.assertEqual(look.problems, [])
 
 
@@ -255,8 +274,8 @@ class GrokBuild(MadeUpMac):
         self.zero = sdk_ms(0) / 1000 - BOOTED
 
     def run_it(self, status, began=10, ended=None, **columns):
-        owner = {"kind": "turn", "owner": {"runId": "run-1-q1", "pid": 50}}
-        self.agent.run("q1", status, began, ended, checkpoint=False, resume=json.dumps(owner), **columns)
+        owner = json.dumps({"kind": "turn", "owner": {"runId": "run-1-q1", "pid": 50}})
+        self.agent.run("q1", status, began, ended, checkpoint=False, **{"resume": owner, **columns})
 
     def look(self):
         return [(s.session_id, s.state, s.pid, s.cwd) for s in self.source.live(self.proc)]
@@ -275,6 +294,13 @@ class GrokBuild(MadeUpMac):
         for wrong in (None, "soon"):
             self.run_it("RUNNING", started_at=wrong)
             self.assertEqual(self.look(), [], "nothing says when it began")
+
+    def test_a_run_of_no_process(self):
+        """Nobody asks the system about process 0."""
+        self.run_it("RUNNING", resume=json.dumps({"owner": {"runId": "run-1-q1"}}))
+        with mock.patch.object(self.proc, "started_ms", return_value=1) as asked:
+            self.assertEqual(self.look(), [])
+        asked.assert_not_called()
 
     def test_an_agent_that_is_open(self):
         self.process(50, start=self.zero)
@@ -312,13 +338,17 @@ class RealProcesses(unittest.TestCase):
     """The same rules, about a process that runs."""
 
     def test_the_start_of_a_process(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
         program = child(self)
-        now = time.time_ns() // 1_000_000
+        path, now = Path(temp.name, f"{program.pid}.json"), time.time_ns() // 1_000_000
         for record, known in (({"procStart": WRITTEN_DOWN["darwin"](program.pid, 0)}, True), ({"startedAt": now}, True),
                               ({"startedAt": now - 3_600_000}, False), ({"procStart": WRITTEN_DOWN["darwin"](program.pid, 9)}, False),
                               ({}, None)):
-            self.assertIs(claude_state._runs(program.pid, record, macos.PROC), known, record)
-        self.assertIs(claude_state._runs(os.getpid(), {"startedAt": now}, macos.PROC), True)
+            path.write_text(json.dumps({"sessionId": "s1", "status": "busy", **record}))
+            unclear = []
+            session = claude_state.read_session(path, macos.PROC, unclear)
+            self.assertEqual((session and session.pid, unclear), (program.pid if known else None, [path] if known is None else []), record)
 
 
 if __name__ == "__main__":

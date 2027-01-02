@@ -309,10 +309,12 @@ def _sdk_owner(run_id, about, resume, began, proc):
     owners = [as_dict(load(about).get("localRunOwner")), as_dict(load(resume).get("owner"))]
     owner = next((o for o in owners if o.get("runId") == run_id), {})
     pid, ticks = as_count(owner.get("pid")), owner.get("startTimeTicks")
+    if not pid:
+        return None
     if not processes(proc).start_is_recorded:
         # Elsewhere the SDK writes down only the pid. A run began after its process did.
         return pid if ran_at(pid, parse_time(began) // MILLISECOND, proc) else None
-    start = process_start(pid, proc) if pid else None
+    start = process_start(pid, proc)
     # A pid is used again, so the start time must match too. The SDK only leaves it out if it cannot read it.
     return pid if start is not None and (ticks is None or type(ticks) is int and ticks == int(start)) else None
 

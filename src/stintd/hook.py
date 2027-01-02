@@ -215,6 +215,7 @@ def _open_lock(folder):
         # macOS can say that it is not there when several hooks make it at the same time.
         with suppress(FileNotFoundError):
             return os.open(".lock", flags, 0o600, dir_fd=folder)
+        time.sleep(0.001)
     return os.open(".lock", flags, 0o600, dir_fd=folder)
 
 

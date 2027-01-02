@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stintd.platforms import processes
-from stintd.processes import PROC, process_start, ran_at, started_ms
+from stintd.processes import MARGIN_MS, PROC, process_start, started_ms
 from stintd.session import Session
 from stintd.source import home_dir
 from stintd.transcript import as_dict, as_text, parse_time, read_only
@@ -70,11 +70,11 @@ def _server_by_time(directory, proc):
     except (OSError, ValueError, RecursionError):
         return None
     pid = about.get("pid")
+    # Asked once, because another program can get the number in between.
+    began = started_ms(pid, proc) if type(pid) is int else 0
+    written = parse_time(about.get("startedAt")) // MILLISECOND
     # After a crash or a restart of the computer, a program that has the number now has started later.
-    if type(pid) is not int or not ran_at(pid, parse_time(about.get("startedAt")) // MILLISECOND, proc):
-        return None
-    began = started_ms(pid, proc)
-    return Server(frozenset({pid}), pid, began) if began else None
+    return Server(frozenset({pid}), pid, began) if began and written and began <= written + MARGIN_MS else None
 
 
 def server(directory=None, proc=PROC):
