@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from stintd import cli, doctor, gemini_telemetry, systemd
+from stintd import cli, doctor, gemini_cli, gemini_telemetry, systemd
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
@@ -578,6 +578,10 @@ class Wizard:
         given, config = self.args.gemini_telemetry, self.draft.load()
         folders = [path for _, path in resolved_directories("gemini-cli", config) if folder_problem(path) is None]
         try:
+            if given is None:
+                # The Antigravity apps keep their files in the same folder.
+                folders = [path for path in folders if (path / gemini_cli.STORE).is_dir() or any(
+                    (path / name).exists() for name in (gemini_telemetry.FILE, gemini_telemetry.BACKUP))]
             found = [gemini_telemetry.GeminiSettings(path, port) for path in dict.fromkeys(folders)]
         except (OSError, ValueError) as error:
             if given is not None:

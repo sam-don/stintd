@@ -278,6 +278,32 @@ class Asking(InitCase):
         self.assertUntouched()
         self.assertEqual(self.files(), {})
 
+    def test_a_folder_that_only_antigravity_uses_is_not_gemini_cli(self):
+        self.path.unlink()
+        for name in ("antigravity-cli", "antigravity"):
+            (self.gemini / name).mkdir()
+        names = lambda: sorted(path.name for path in self.gemini.iterdir())
+        # No question about Gemini CLI, so Enter answers the one about the receiver, which is no.
+        self.assertEqual(self.answer("", "", "", "", "", "n"), 0, self.err)
+        self.assertIn("Turn on the receiver?", self.out)
+        self.assertNotIn("Gemini CLI", self.out)
+        self.assertEqual((names(), Settings().load().otlp_receiver), (["antigravity", "antigravity-cli"], False))
+        # The user can still say that it is there.
+        self.turn_on()
+        self.assertTrue(self.block()["enabled"])
+        self.assertEqual(self.quiet("--mode", "local", "--gemini-telemetry", "off"), 0, self.err)
+        self.assertEqual(names(), ["antigravity", "antigravity-cli"])
+
+    def test_what_shows_that_gemini_cli_uses_a_folder(self):
+        self.path.unlink()
+        for name, make in ((FILE, Path.touch), (BACKUP, Path.touch), ("tmp", Path.mkdir)):
+            with self.subTest(name):
+                make(self.gemini / name)
+                self.assertEqual(self.answer("", "", "", "", "n", "", "n"), 0, self.err)
+                self.assertIn("Turn on the telemetry of Gemini CLI to stintd?", self.out)
+                self.assertEqual([path.name for path in self.gemini.iterdir()], [name])
+                (self.gemini / name).rmdir() if name == "tmp" else (self.gemini / name).unlink()
+
     def test_a_receiver_that_a_flag_leaves_as_it_is_needs_no_words(self):
         for now in ("off", "on"):
             with self.subTest(now):
