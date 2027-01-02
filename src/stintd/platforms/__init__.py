@@ -7,16 +7,23 @@ A system without one fails when something is asked of it, not when stintd starts
 import os
 import sys
 
-from stintd.platforms.base import Held, Locks, Processes, Unsupported
+from stintd.platforms.base import Exits, Held, Locks, Processes, Unsupported, Watcher
 
-__all__ = ("PROC", "Held", "Locks", "Processes", "Unsupported", "processes", "uptime_ns")
+__all__ = ("PROC", "Exits", "Held", "Locks", "Processes", "Unsupported", "Watcher", "exits", "processes", "uptime_ns",
+           "wake_pipe", "watcher")
 
 if sys.platform == "linux":
-    from stintd.platforms.linux import PROC, uptime_ns
+    from stintd.platforms.linux import PROC, LinuxExits as exits, LinuxWatcher as watcher, uptime_ns
 else:
     PROC = Processes()
 
     def uptime_ns():
+        raise Unsupported()
+
+    def watcher():
+        raise Unsupported()
+
+    def exits():
         raise Unsupported()
 
 
@@ -27,3 +34,12 @@ def processes(proc=PROC):
 
         return linux.LinuxProcesses(proc)
     return proc
+
+
+def wake_pipe():
+    """(the end to read, the end to write) of a pipe that wakes up a program that waits. Neither end ever blocks."""
+    # Not pipe2(), which macOS does not have. Python closes both when another program is started.
+    ends = os.pipe()
+    for end in ends:
+        os.set_blocking(end, False)
+    return ends

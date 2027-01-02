@@ -13,14 +13,13 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, mask, otlp, sender, service
+from stintd import cli, doctor, mask, otlp, platforms, sender, service
 from stintd.claude_transcript import Claude, parse as parse_claude
 from stintd.events import ModelCall, Tokens, ToolCall, Turn, filter_content
 from stintd.settings import Settings
 from stintd.sync import open_store, sync
 from stintd import store as store_module, sync as sync_module
 from stintd.transcript import as_json_text
-from stintd.watcher import Watcher
 from test_agents import AgyHome, GrokHome, answered, used
 from test_apps import GrokBuild
 from test_opencode_cowork import OpenCodeCase, tool as oc_tool
@@ -292,7 +291,7 @@ class PrivacyModesAndExport(SyncCase):
         settings.set_url("traces", f"{self.backend.url}/v1/traces")
         store = open_store(self.state, AFTER)
         self.addCleanup(store.close)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         running = service.Service([Claude(self.config)], settings, store, watcher, lambda: self.now, [].append)
         running.work()
@@ -330,7 +329,7 @@ class PrivacyModesAndExport(SyncCase):
         settings.set_content("full")
         store = open_store(self.state, AFTER)
         self.addCleanup(store.close)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         self.queue_content(store)
         running = service.Service([], settings, store, watcher, lambda: AFTER, [].append)
@@ -364,7 +363,7 @@ class PrivacyModesAndExport(SyncCase):
                     sync([], None, None, state, lambda: AFTER)
                     store = open_store(state, AFTER)
                 else:
-                    watcher = Watcher()
+                    watcher = platforms.watcher()
                     self.addCleanup(watcher.close)
                     service.Service([], Settings(state / "settings"), store, watcher, lambda: AFTER, [].append)
                 self.addCleanup(store.close)

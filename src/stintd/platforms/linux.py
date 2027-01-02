@@ -1,6 +1,8 @@
-"""What Linux says, from /proc."""
+"""What Linux says, from /proc, inotify, and pidfd."""
 
 import os
+import select
+import struct
 import time
 from pathlib import Path
 
@@ -10,6 +12,12 @@ PROC = Path("/proc")
 # The byte of the -shm file that SQLite keeps locked in every program that has the
 # database open.
 OPEN_BYTE = "128"
+# From sys/inotify.h.
+MODIFY, MOVED_TO, CREATE, DELETE_SELF = 0x2, 0x80, 0x100, 0x400
+QUEUE_OVERFLOW, IGNORED, IS_DIR = 0x4000, 0x8000, 0x40000000
+ONLY_DIRECTORIES = 0x01000000
+EVENT = struct.Struct("iIII")
+
 
 
 def uptime_ns():
@@ -129,3 +137,133 @@ class LinuxProcesses(base.Processes):
 
     def locks(self):
         return LinuxLocks((self.folder / "locks").read_text())
+
+
+class LinuxWatcher(base.Watcher):
+    """Python has no inotify module, so this calls the C library."""
+
+    def __init__(self):
+        # Takes several times as long as the rest of this module, and `stintd hook` does not watch anything.
+        import ctypes
+
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.libc.inotify_init1.argtypes = [ctypes.c_int]
+        self.libc.inotify_init1.restype = ctypes.c_int
+        self.libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        self.libc.inotify_add_watch.restype = ctypes.c_int
+        self.libc.inotify_rm_watch.argtypes = [ctypes.c_int, ctypes.c_int]
+        self.libc.inotify_rm_watch.restype = ctypes.c_int
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "cannot watch files")
+        # The path of each watched folder, and which folders below it to watch.
+        self.folders = {}
+
+    def close(self):
+        os.close(self.fd)
+
+    def fileno(self):
+        return self.fd
+
+    def add(self, folder, wanted=None):
+        mask = MODIFY | MOVED_TO | CREATE | DELETE_SELF | ONLY_DIRECTORIES
+        number = self.libc.inotify_add_watch(self.fd, os.fsencode(folder), mask)
+        if number < 0:
+            return False
+        self.folders[number] = Path(folder), wanted
+        return True
+
+    def add_tree(self, top, wanted):
+        results = []
+        for folder, below, _ in os.walk(top):
+            results.append(self.add(folder, wanted))
+            below[:] = [name for name in below if wanted(Path(folder, name))]
+        return bool(results) and all(results)
+
+    def remove(self, unwanted, keep=()):
+        unwanted = [Path(folder) for folder in unwanted]
+        keep = [Path(folder) for folder in keep]
+        for number, (folder, _) in list(self.folders.items()):
+            if any(folder == top or folder.is_relative_to(top) for top in keep):
+                continue
+            if any(folder == top or folder.is_relative_to(top) for top in unwanted):
+                self.libc.inotify_rm_watch(self.fd, number)
+                self.folders.pop(number, None)
+
+    def read(self):
+        changed, look_again = set(), False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return changed, look_again
+            position = 0
+            while position < len(data):
+                number, mask, _, length = EVENT.unpack_from(data, position)
+                position += EVENT.size
+                name = os.fsdecode(data[position : position + length].rstrip(b"\0"))
+                position += length
+                if mask & QUEUE_OVERFLOW:
+                    look_again = True
+                elif number in self.folders:
+                    folder, wanted = self.folders[number]
+                    path = folder / name
+                    if mask & IGNORED:
+                        # It is gone.
+                        del self.folders[number]
+                        if wanted is None:
+                            changed.add(folder)
+                    elif name and (wanted is None or not mask & IS_DIR):
+                        changed.add(path)
+                    elif name and wanted(path):
+                        # Files may have appeared inside before it was watched.
+                        self.add_tree(path, wanted)
+                        look_again = True
+
+
+class LinuxExits(base.Exits):
+    """A pidfd for each process, in one epoll."""
+
+    def __init__(self):
+        self.epoll = select.epoll()
+        # {pid: its pidfd}
+        self.descriptors = {}
+
+    def fileno(self):
+        return self.epoll.fileno()
+
+    def follow(self, pids):
+        for pid in self.descriptors.keys() - pids:
+            self._drop(pid)
+        complete = True
+        for pid in pids - self.descriptors.keys():
+            try:
+                descriptor = os.pidfd_open(pid)
+            except OSError:
+                complete = False
+                continue
+            try:
+                self.epoll.register(descriptor, select.EPOLLIN)
+            except OSError:
+                # Linux limits how much one user can wait for, in fs.epoll.max_user_watches.
+                os.close(descriptor)
+                complete = False
+                continue
+            self.descriptors[pid] = descriptor
+        return complete
+
+    def _drop(self, pid):
+        descriptor = self.descriptors.pop(pid)
+        self.epoll.unregister(descriptor)
+        os.close(descriptor)
+
+    def read(self):
+        ready = {descriptor for descriptor, _ in self.epoll.poll(0)}
+        ended = {pid for pid, descriptor in self.descriptors.items() if descriptor in ready}
+        for pid in ended:
+            self._drop(pid)
+        return ended
+
+    def close(self):
+        self.follow(set())
+        self.epoll.close()

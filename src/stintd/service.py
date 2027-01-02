@@ -10,21 +10,20 @@ from pathlib import Path
 
 from urllib.parse import urlsplit
 
-from stintd import feed, hook, sender
+from stintd import feed, hook, platforms, sender
 from stintd.pricing import use as use_prices
 from stintd.receiver import Receiver
 from stintd.settings import CREDENTIALS, PRICES, SETTINGS, SIGNALS, settings_stamp
 from stintd.sources import described, folder_problem, is_dir, known_sources, owner_of, open_sources
 from stintd.store import SECOND, day_usage, local_day
 from stintd.sync import STATE, Collector, only_one, open_store
-from stintd.watcher import Watcher
 
 # Wait this long after a change, because replies arrive as many small writes.
 GATHER_NS = 1 * SECOND
 METRICS_EVERY_NS = 60 * SECOND
 # Changes normally arrive as events. This finds anything they missed.
 LOOK_EVERY_NS = 300 * SECOND
-# Used instead when Linux will not watch every folder.
+# Used instead when the system will not watch every folder.
 POLL_EVERY_NS = 10 * SECOND
 WATCHED = {SETTINGS, CREDENTIALS, PRICES}
 
@@ -255,7 +254,7 @@ class Service:
         if self.look_at <= now:
             watched = all([self.watch(source) for source in self.sources if not getattr(source, "duplicate", False)])
             self.problems.update("watching", [] if watched else ["cannot watch every folder, so checking often"])
-            # Deleting prices.json is not an inotify event this watcher asks for.
+            # The watcher does not say that prices.json was deleted.
             if _prices_identity(self.settings.directory) != self.prices_id:
                 self.load_settings()
             if self.problems.current.get("otlp receiver"):
@@ -374,14 +373,14 @@ def run(sources, settings, directory):
     if sources is None:
         sources = open_sources(config)
     # A signal writes to this pipe, which wakes select() without a race.
-    wake, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    wake, waker = platforms.wake_pipe()
     stopping = []
     signal.set_wakeup_fd(waker)
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stopping.append(True))
     with only_one(directory):
         store = open_store(directory, time.time_ns(), known_sources(config, extra=sources))
-        watcher = Watcher()
+        watcher = platforms.watcher()
         receiver = Receiver(log)
         view = start_feed(directory, sources)
         try:

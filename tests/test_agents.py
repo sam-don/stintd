@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, service
+from stintd import cli, platforms, service
 from stintd.antigravity import Antigravity
 from stintd.claude_transcript import Claude
 from stintd.events import Tokens
@@ -24,8 +24,8 @@ from stintd.sources import source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from stintd.transcript import parse_time
-from stintd.watcher import Watcher
 from stintd.wire import fields
+from watching import check_watched, rounds
 
 DAY = "2026-12-20T10:"
 BASE = parse_time(f"{DAY}00:00Z")
@@ -469,27 +469,30 @@ class Everything(Case):
         GrokCase.session(self)
         (self.agy.source.root / "main/.system_generated/steps/1").mkdir(parents=True)
         now = [BASE + 3600 * SECOND]
-        store, watcher = Store(self.temp / "state.db", "host", 0), Watcher()
+        store, watcher = Store(self.temp / "state.db", "host", 0), platforms.watcher()
         self.addCleanup(store.close)
         self.addCleanup(watcher.close)
         sources = [Claude(self.temp / "not-installed"), self.agy.source, self.grok.source]
         running = service.Service(sources, Settings(self.temp / "settings"), store, watcher, lambda: now[0], [].append)
         running.work()
-        watched = {folder for folder, _ in watcher.folders.values()}
-        self.assertIn(self.agy.log("main").parent, watched)
-        self.assertNotIn(self.agy.source.root / "main/.system_generated/steps", watched)
+        check_watched(self, watcher, [self.agy.log("main").parent], [self.agy.source.root / "main/.system_generated/steps"])
         # Agents that are not installed do not make it check often.
         self.assertGreater(running.next_ns(), now[0] + 60 * SECOND)
         self.agy.ask("fresh", 0, 100)
         self.agy.model("fresh", 1, 101)
         self.grok.usage("s1", [("t1", 10, 3, 1000, 900, 50), ("t3", 99, 1, 7, 0, 7)])
-        for _ in range(4):
+
+        def step():
             running.file_events()
             now[0] = max(now[0], min(running.next_ns(), now[0] + 2 * SECOND))
             running.work()
-        seen = {i for i, in store.db.execute("SELECT id FROM seen WHERE type = 'turn'")}
-        self.assertIn("t3", seen)
-        self.assertIn(self.agy.log("fresh").parent, {folder for folder, _ in watcher.folders.values()})
+
+        def sessions():
+            return {session for session, in store.db.execute("SELECT session_id FROM model_calls")}
+
+        rounds(watcher, step, lambda: store.db.execute("SELECT 1 FROM seen WHERE type = 'turn' AND id = 't3'").fetchone()
+               and "fresh" in sessions())
+        check_watched(self, watcher, [self.agy.log("fresh").parent])
 
 
 class Prices(unittest.TestCase):

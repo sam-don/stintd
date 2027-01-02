@@ -91,3 +91,63 @@ class Processes:
     def locks(self):
         """The Locks that are held now. One look is enough for many files."""
         raise Unsupported()
+
+
+class Watcher:
+    """Says which files change in some folders. select() and poll() can wait for it.
+
+    It can be ready with nothing to report, because some systems do not say everything and have to look now and then.
+    """
+
+    def fileno(self):
+        raise Unsupported()
+
+    def add(self, folder, wanted=None):
+        """Watch one folder, and each new folder below it that wanted(path) accepts. Adding it again changes nothing.
+
+        False if that is not possible.
+        """
+        raise Unsupported()
+
+    def add_tree(self, top, wanted):
+        """Watch a folder and those under it that wanted(path) accepts. False if any part failed."""
+        raise Unsupported()
+
+    def remove(self, unwanted, keep=()):
+        """Stop watching these folders and those below them, unless a kept root still needs them."""
+        raise Unsupported()
+
+    def read(self):
+        """(changed files, whether to look at everything again), without waiting.
+
+        A folder that was added without `wanted` is not followed further down. Then a new folder in it is among the
+        changed files, and so is the folder itself when it is gone.
+        """
+        raise Unsupported()
+
+    def close(self):
+        raise Unsupported()
+
+
+class Exits:
+    """Says when one of some processes ends. select() and poll() can wait for it.
+
+    It has one descriptor for all of them, and can be ready with nothing to report.
+    """
+
+    def fileno(self):
+        raise Unsupported()
+
+    def follow(self, pids):
+        """Follow these processes and no others. They need not be children of this one.
+
+        False if one cannot be followed, which mostly means that it has ended. The next call tries it again.
+        """
+        raise Unsupported()
+
+    def read(self):
+        """The processes that have ended, without waiting. Each is told once, and not followed after that."""
+        raise Unsupported()
+
+    def close(self):
+        raise Unsupported()

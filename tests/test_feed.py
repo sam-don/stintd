@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import stat
@@ -10,9 +11,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import feed, live
+from stintd import feed, live, platforms
 from stintd.events import ModelCall, Tokens, Turn
 from stintd.session import Session
 from stintd.store import SECOND, Store, day_usage, local_day
@@ -91,15 +93,81 @@ class Feeding(unittest.TestCase):
         self.assertEqual(read()["sessions"], [])
         self.assertLess(time.monotonic() - began, 3)
 
+    def test_a_program_that_was_gone_already(self):
+        """It ended between the look and the moment it was followed."""
+        self.sessions = [Session("claude", "s", "working", "native", pid=2 ** 22 + 1)]
+        self.start()
+        _, read = self.connect()
+        self.assertEqual(len(read()["sessions"]), 1)
+        self.sessions = []
+        began = time.monotonic()
+        self.assertEqual(read()["sessions"], [])
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_a_folder_that_comes_or_goes(self):
+        """A new one can be the folder of a new session."""
+        self.start()
+        _, read = self.connect()
+        read()
+        for name, change in (("made", (self.files / "new").mkdir), ("gone", lambda: shutil.rmtree(self.files))):
+            self.sessions = [Session("claude", name, "working", "native")]
+            began = time.monotonic()
+            change()
+            self.assertEqual(read()["sessions"][0]["session_id"], name)
+            self.assertLess(time.monotonic() - began, 3)
+
+    def wakes_up(self, kind, read, **others):
+        """Start with a made-up watcher or Exits. Returns what wakes it up with what read() is then given."""
+        wake, waker = platforms.wake_pipe()
+        self.addCleanup(os.close, waker)
+        reads = []
+
+        def reading(_):
+            reads.append(os.read(wake, 9))
+            return read[reads[-1]]
+
+        made_up = type("MadeUp", (kind,), {
+            "fileno": lambda _: wake, "read": reading, "close": lambda _: os.close(wake), **others})
+        patched = mock.patch.object(platforms, {platforms.Watcher: "watcher", platforms.Exits: "exits"}[kind], made_up)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.start()
+        self.connect()[1]()
+        self.until(lambda: self.looks == 1)
+
+        def tell(what):
+            told = len(reads)
+            os.write(waker, what)
+            self.until(lambda: len(reads) > told)
+
+        return tell
+
+    def only_looks_for(self, tell, nothing, *something):
+        """A system can wake up the feed when nothing changed. Reading every session then would be a waste."""
+        tell(nothing)
+        time.sleep(0.7)
+        self.assertEqual(self.looks, 1)
+        for looks, what in enumerate(something, 2):
+            tell(what)
+            self.until(lambda: self.looks == looks)
+
+    def test_a_watcher_with_nothing_to_report(self):
+        tell = self.wakes_up(platforms.Watcher, {b"0": (set(), False), b"1": ({Path("changed")}, False), b"2": (set(), True)},
+                             add=lambda *_: True)
+        self.only_looks_for(tell, b"0", b"1", b"2")
+
+    def test_exits_with_nothing_to_report(self):
+        tell = self.wakes_up(platforms.Exits, {b"0": set(), b"1": {7}}, follow=lambda *_: True)
+        self.only_looks_for(tell, b"0", b"1")
+
     def test_it_rests_when_the_last_client_leaves(self):
         self.sessions = [Session("claude", "s", "idle", "native", pid=os.getpid())]
         self.start()
         client, read = self.connect()
         read()
-        self.assertTrue(self.feed.processes)
+        self.until(lambda: self.feed.watcher and self.feed.exits)
         client.shutdown(socket.SHUT_RDWR)
-        self.until(lambda: self.feed.watcher is None and not self.feed.clients)
-        self.assertEqual(self.feed.processes, {})
+        self.until(lambda: self.feed.watcher is None and self.feed.exits is None and not self.feed.clients)
         looks = self.looks
         self.feed.nudge()
         time.sleep(0.7)

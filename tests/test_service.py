@@ -4,7 +4,6 @@ import json
 import os
 import re
 import select
-import shutil
 import signal
 import socket
 import subprocess
@@ -16,12 +15,11 @@ from unittest import mock
 
 import test_sync
 import isolated  # noqa: F401
-from stintd import claude_transcript, cli, service, store, systemd
+from stintd import claude_transcript, cli, platforms, service, store, systemd
 from stintd.claude_transcript import Claude, Follower, find, parse, read
 from stintd.events import without_content
 from stintd.settings import Settings
 from stintd.sync import Collector, open_store
-from stintd.watcher import Watcher
 from test_sync import AFTER, HOUR, SyncCase, attributes
 
 SECOND = 1_000_000_000
@@ -132,26 +130,6 @@ class Following(SyncCase):
         self.assertEqual(follower.update().model_calls[0].parent_tool_id, "t2")
 
 
-class Watching(SyncCase):
-    def test_changes_and_new_folders(self):
-        watcher = Watcher()
-        self.addCleanup(watcher.close)
-        self.assertTrue(watcher.add_tree(self.config, lambda path: True))
-        self.assertEqual(watcher.read(), (set(), False))
-        path = self.config / "projects" / "demo" / "session-main.jsonl"
-        with path.open("a") as handle:
-            handle.write("\n")
-        self.assertEqual(watcher.read(), ({path}, False))
-        folder = self.config / "projects" / "demo" / "s" / "subagents"
-        folder.mkdir(parents=True)
-        self.assertTrue(watcher.read()[1])
-        (folder / "agent-x.jsonl").write_text("")
-        self.assertIn(folder / "agent-x.jsonl", watcher.read()[0])
-        shutil.rmtree(folder)
-        watcher.read()
-        self.assertNotIn(folder, [path for path, _ in watcher.folders.values()])
-
-
 class Loop(SyncCase):
     def setUp(self):
         super().setUp()
@@ -162,7 +140,7 @@ class Loop(SyncCase):
         self.logged = []
         self.store = open_store(self.state, AFTER)
         self.addCleanup(self.store.close)
-        self.watcher = Watcher()
+        self.watcher = platforms.watcher()
         self.addCleanup(self.watcher.close)
         self.service = service.Service(
             [Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, self.logged.append
