@@ -160,6 +160,7 @@ documented and it may change, so an unrecognised status is `unknown`.
 | Claude Code | The process in `<config>/sessions/<pid>.json` runs | `status` there is `busy` | `status` there is `waiting` |
 | Antigravity CLI and app | `presence/<id>.lock` is locked | The last step in its database is not a finished reply | A step has status 9 |
 | Codex | `thread-writer-locks/<id>.lock` is locked | Its last turn has no end, or that of a subagent | Only a hook or T3 Code knows |
+| Copilot CLI | `session-state/<id>/inuse.<pid>.hold` is locked | Its last turn has no end, or a subagent has none | `permission.requested` has no answer, or the tool `ask_user` has no result |
 | Grok Build CLI 2 | `session-writers/<id>.lock` is locked | `grok-started-run` exists | The unfinished tool is `AskQuestion` |
 | Grok Build app | It works | Its last turn has no end, and the app runs | A tool of that turn is `pending` |
 | Grok Build SDK | It works, or its process has the agent's `store.db` open | Its last run is `RUNNING`, and the process that runs it exists | Only T3 Code knows |
@@ -170,6 +171,11 @@ documented and it may change, so an unrecognised status is `unknown`.
   app crashes. A real cancel also sets a later time.
 - Codex does not write down that it waits for the user, so that shows as `working`. [Its hook](hooks.md#codex)
   adds `blocked`. A turn from before its process started was cut off by a crash, and is `idle`.
+- A Copilot session has a process id only when the CLI has that one session open. After a fork it has two. A turn from
+  before its process started is `idle`, as with Codex.
+- Copilot warns before it opens a session that another program has open. If the user goes on, both write to one file, and
+  nothing says which of them wrote a row. The session then has no process id, and can show as `idle` when one of them
+  ends a turn while the other still works.
 - Editors and T3 Code run Codex as a server with many sessions, so such a session has no process id.
 - A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.

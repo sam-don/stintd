@@ -23,7 +23,7 @@ from pathlib import Path
 
 from stintd.events import clean_project
 from stintd.processes import PROC, process_start
-from stintd.session import REASONS, STATES, Session
+from stintd.session import ALIASES, REASONS, STATES, Session
 from stintd.source import home_dir
 
 SECOND = 1_000_000_000
@@ -353,7 +353,7 @@ def run(args, up_ns=None):
             cwd = cwd or about.get("cwd")
         if not session:
             raise ValueError("the session is missing: give --session, or --stdin")
-        push(args.agent, session, None if args.end else args.state, args.reason, args.pid, cwd, args.ttl, up_ns=up_ns)
+        push(ALIASES.get(args.agent, args.agent), session, None if args.end else args.state, args.reason, args.pid, cwd, args.ttl, up_ns=up_ns)
     except OSError as error:
         print(f"stintd: hook: cannot save: {error.strerror or error}", file=sys.stderr)
         return 1

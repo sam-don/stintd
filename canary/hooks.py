@@ -145,7 +145,7 @@ AGENTS = {
         more_ends={"permission": 2}),
     # It has no hook that runs before the first prompt.
     "copilot-cli": Agent("copilot", ".copilot/hooks/stintd.json", copilot, {
-        "headless": TURN[1:], "permission": ALLOWED[1:]}, leave="/exit"),
+        "headless": TURN[1:], "permission": ALLOWED[1:]}, leave="/exit", source="native"),
     "claude": Agent("claude", ".claude/settings.json", claude, {
         "headless": TURN, "permission": ALLOWED, "interrupt": [IDLE, WORKING, ASKS, IDLE, END],
         # An agent's own files win, and those of Claude Code say idle after an error.

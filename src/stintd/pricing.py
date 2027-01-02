@@ -263,6 +263,9 @@ def _route(name):
             model = rest[len(prefix):]
             model = model.replace(".", "-") if claude else model
             return model if model.startswith(maker) else None
+    if rest.startswith("claude-"):
+        # GitHub Copilot writes claude-sonnet-4.6.
+        return rest.replace(".", "-")
     match = GLOBAL_BEDROCK.fullmatch(rest)
     if match:
         return match.group(1).replace(".", "-")

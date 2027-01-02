@@ -20,7 +20,7 @@ from stintd import doctor, history, hook, live, service, systemd
 from stintd.inputs import DEFAULTS, INPUTS, check_files, current_input, file_agents, had_files, load as load_periods, readers
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
-from stintd.session import STATES
+from stintd.session import ALIASES, STATES
 from stintd.registry import is_external, source_ids
 from stintd.source import SourceError
 from stintd.sources import (
@@ -708,7 +708,7 @@ def input_command(args):
     readable = readers(open_sources(settings.load(), check_conflicts=False))
     if args.verb == "set":
         if args.input == "files":
-            check_files(args.agent, readable)
+            check_files(ALIASES.get(args.agent, args.agent), readable)
         settings.set_input(args.agent, args.input)
         if not settings.receiver()[0]:
             print("This applies once the receiver is on: `stintd config set otlp-receiver on`.", file=sys.stderr)

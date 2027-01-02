@@ -628,7 +628,7 @@ def first_row(path):
 BLOCK, FAR_ENOUGH = 64 * 1024, 32 * 1024 * 1024
 
 
-def _end_of_lines(handle, start, size):
+def end_of_lines(handle, start, size):
     """Where the last complete line ends. What follows is still being written."""
     while size > start:
         position = max(start, size - BLOCK)
@@ -640,7 +640,7 @@ def _end_of_lines(handle, start, size):
     return start
 
 
-def _lines_from_end(handle, start, end, most):
+def lines_from_end(handle, start, end, most):
     """The lines between two places where one begins, last one first, as far as `most` bytes reach."""
     position, parts, stop = end - 1, [], max(start, end - most)
     if position < start:
@@ -680,10 +680,10 @@ def look_at(path, before=None, mixed=lambda about: False):
         stat = os.fstat(handle.fileno())
         if before is None or not before.about or before.inode != stat.st_ino or before.end > stat.st_size:
             before = _Look(stat.st_ino, 0, first_row(path))
-        end = _end_of_lines(handle, before.end, stat.st_size)
+        end = end_of_lines(handle, before.end, stat.st_size)
         row, folder, own, context = None, None, False, False
         # A turn of Codex can be anywhere in a thread with copied ones.
-        for line in _lines_from_end(handle, before.end, end, end if mixed(before.about) else FAR_ENOUGH):
+        for line in lines_from_end(handle, before.end, end, end if mixed(before.about) else FAR_ENOUGH):
             # A quote inside a text is escaped, so these are never the words of someone.
             if b'"turn_context"' in line or b'"token_usage_record"' in line:
                 found = as_dict(load(line))

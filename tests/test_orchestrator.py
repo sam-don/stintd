@@ -66,7 +66,7 @@ class Case(unittest.TestCase):
         self.claude = self.temp / ".claude"
         for folder in (self.t3 / "provider-processes", self.herdr, self.claude / "sessions", self.claude / "projects"):
             folder.mkdir(parents=True)
-        nowhere = dict.fromkeys(("GROK_HOME", "CODEX_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), str(self.temp / "nowhere"))
+        nowhere = dict.fromkeys(("GROK_HOME", "CODEX_HOME", "COPILOT_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"), str(self.temp / "nowhere"))
         patch = mock.patch.dict(os.environ, nowhere | {
             "HOME": str(self.temp), "CLAUDE_CONFIG_DIR": str(self.claude), "T3CODE_HOME": str(self.temp / "t3"),
             "XDG_STATE_HOME": str(self.temp / "state")})
@@ -657,17 +657,19 @@ class Together(Case):
 
     def test_a_source_that_is_turned_off(self):
         self.t3_server()
-        for name, driver in (("a", "claudeAgent"), ("b", "antigravity"), ("c", "cursor"), ("d", "opencode"), ("e", "codex")):
+        for name, driver in (("a", "claudeAgent"), ("b", "antigravity"), ("c", "cursor"), ("d", "opencode"), ("e", "codex"),
+                             ("f", "githubCopilot")):
             self.t3_thread(name, driver=driver)
         opened = {source.id: source for source in open_sources()}
         shown = lambda *off: [s.session_id for s in live.read_all(
             sources=[source for name, source in opened.items() if name not in off])[0]]
         with mock.patch("stintd.live.orchestrator.Look", lambda: Look(self.proc)):
-            everything = {f"native-{name}" for name in "abcde"}
+            everything = {f"native-{name}" for name in "abcdef"}
             self.assertEqual(set(shown()), everything)
-            for off, name in (("claude", "a"), ("antigravity-acp", "b"), ("grok-sdk", "c"), ("opencode", "d"), ("codex", "e")):
+            for off, name in (("claude", "a"), ("antigravity-acp", "b"), ("grok-sdk", "c"), ("opencode", "d"), ("codex", "e"),
+                              ("copilot-cli", "f")):
                 self.assertEqual(sorted(shown(off)), sorted(everything - {f"native-{name}"}))
-            self.assertEqual(len(shown("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app")), 5)
+            self.assertEqual(len(shown("claude-cowork", "antigravity", "antigravity-app", "grok", "grok-app")), 6)
 
     def test_the_client_of_antigravity_in_t3_code(self):
         """It is known from the folder that holds the session, and otherwise not known."""

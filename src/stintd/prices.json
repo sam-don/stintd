@@ -4,7 +4,8 @@
     "https://aistudio.google.com/docs/pricing",
     "https://docs.grok.com/docs/models",
     "https://developers.openai.com/api/docs/pricing",
-    "https://developers.openai.com/api/docs/guides/prompt-caching"
+    "https://developers.openai.com/api/docs/guides/prompt-caching",
+    "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing"
   ],
   "checked": "2026-12-25",
   "unit": "USD per million tokens",
@@ -54,9 +55,19 @@
     "gpt-5.4-pro": {"input": 30, "output": 180, "long_prompt": {"over": 272000, "input": 60, "output": 270}},
     "gpt-5.4-mini": {"input": 0.75, "cache_read": 0.075, "output": 4.5, "fast_multiplier": 2},
     "gpt-5.4-nano": {"input": 0.2, "cache_read": 0.02, "output": 1.25},
+    "gpt-5.3-codex": {"input": 1.75, "cache_read": 0.175, "output": 14},
+    "mai-code-2": {
+      "input": 0.5, "cache_read": 0.025, "output": 2.5,
+      "changes": [{"from": "2027-05-17", "input": 1, "cache_read": 0.05, "output": 5}]
+    },
+    "mai-code-2-flash": {
+      "input": 0.05, "cache_read": 0.005, "output": 0.25,
+      "changes": [{"from": "2027-05-17", "input": 0.1, "cache_read": 0.01, "output": 0.5}]
+    },
     "gemini-4-carbon": {"input": 4, "cache_read": 0.2, "output": 20},
     "gemini-4-neon": {"input": 3, "cache_read": 0.15, "output": 15},
     "gemini-4-hydrogen": {"input": 1.5, "cache_read": 0.075, "output": 7.5},
+    "gemini-helium": {"input": 1.5, "cache_read": 0.075, "output": 7.5},
     "gemini-3.8-flash": {
       "input": 0.75, "cache_read": 0.075, "output": 3.75,
       "changes": [{"from": "2027-01-01", "input": 1.5, "cache_read": 0.15, "output": 7.5}]
