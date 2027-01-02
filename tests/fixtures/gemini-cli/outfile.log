@@ -1,0 +1,2572 @@
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "name": "llm_call",
+  "attributes": {
+    "gen_ai.system_instructions": "SECRET\n{\n}\n gemini_cli.api_response"
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "scopeMetrics": [
+    {
+      "scope": {
+        "name": "gemini-cli"
+      },
+      "metrics": []
+    }
+  ]
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:06:44.000Z",
+    "session.id": "00000004-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-2.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 300,
+    "output_token_count": 6,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 306,
+    "prompt_id": "00000004-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767323204,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:06:44.000Z",
+    "session.id": "00000004-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 300,
+    "gen_ai.usage.output_tokens": 6,
+    "gen_ai.request.model": "gemini-2.5-flash-lite"
+  },
+  "_hrTime": [
+    1767323204,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:06:47.000Z",
+    "session.id": "00000004-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-2.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 400,
+    "output_token_count": 7,
+    "cached_content_token_count": 300,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 407,
+    "prompt_id": "00000004-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767323207,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:06:47.000Z",
+    "session.id": "00000004-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 400,
+    "gen_ai.usage.output_tokens": 7,
+    "gen_ai.request.model": "gemini-2.5-flash-lite"
+  },
+  "_hrTime": [
+    1767323207,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:08:23.000Z",
+    "session.id": "00000004-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 500,
+    "output_token_count": 8,
+    "cached_content_token_count": 400,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 508,
+    "prompt_id": "00000004-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767323303,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:08:23.000Z",
+    "session.id": "00000004-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 500,
+    "gen_ai.usage.output_tokens": 8,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767323303,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:48.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 700,
+    "output_token_count": 7,
+    "cached_content_token_count": 100,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 707,
+    "prompt_id": "00000006-0000-4000-8000-000000000000#0",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "subagent"
+  },
+  "_hrTime": [
+    1767322908,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:48.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 700,
+    "gen_ai.usage.output_tokens": 7,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322908,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:53.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 800,
+    "output_token_count": 9,
+    "cached_content_token_count": 700,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 809,
+    "prompt_id": "00000006-0000-4000-8000-000000000000#0",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "subagent"
+  },
+  "_hrTime": [
+    1767322913,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:53.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 800,
+    "gen_ai.usage.output_tokens": 9,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322913,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:49.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 700,
+    "output_token_count": 7,
+    "cached_content_token_count": 100,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 707,
+    "prompt_id": "00000007-0000-4000-8000-000000000000#0",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "subagent"
+  },
+  "_hrTime": [
+    1767322909,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:49.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 700,
+    "gen_ai.usage.output_tokens": 7,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322909,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:54.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 800,
+    "output_token_count": 9,
+    "cached_content_token_count": 700,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 809,
+    "prompt_id": "00000007-0000-4000-8000-000000000000#0",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "subagent"
+  },
+  "_hrTime": [
+    1767322914,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:54.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 800,
+    "gen_ai.usage.output_tokens": 9,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322914,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:44.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3-flash-preview",
+    "duration_ms": 1000,
+    "input_token_count": 2000,
+    "output_token_count": 30,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 2030,
+    "prompt_id": "00000002-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322904,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:44.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 2000,
+    "gen_ai.usage.output_tokens": 30,
+    "gen_ai.request.model": "gemini-3-flash-preview"
+  },
+  "_hrTime": [
+    1767322904,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:05:04.000Z",
+    "session.id": "00000003-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-2.5-pro",
+    "duration_ms": 1000,
+    "input_token_count": 120,
+    "output_token_count": 4,
+    "cached_content_token_count": 100,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 124,
+    "prompt_id": "00000003-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767323104,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:05:04.000Z",
+    "session.id": "00000003-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 120,
+    "gen_ai.usage.output_tokens": 4,
+    "gen_ai.request.model": "gemini-2.5-pro"
+  },
+  "_hrTime": [
+    1767323104,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:04.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 1000,
+    "output_token_count": 40,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 10,
+    "tool_token_count": 0,
+    "total_token_count": 1050,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322804,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:04.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 1000,
+    "gen_ai.usage.output_tokens": 40,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322804,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:09.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 1200,
+    "output_token_count": 20,
+    "cached_content_token_count": 1000,
+    "thoughts_token_count": 5,
+    "tool_token_count": 300,
+    "total_token_count": 1525,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322809,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:09.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 1200,
+    "gen_ai.usage.output_tokens": 20,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322809,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:14.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 1500,
+    "output_token_count": 8,
+    "cached_content_token_count": 1200,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 1508,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322814,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:14.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 1500,
+    "gen_ai.usage.output_tokens": 8,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322814,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:32.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 1600,
+    "output_token_count": 9,
+    "cached_content_token_count": 1500,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 1609,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322832,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:32.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 1600,
+    "gen_ai.usage.output_tokens": 9,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322832,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:42.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.1-pro-preview",
+    "duration_ms": 1000,
+    "input_token_count": 250000,
+    "output_token_count": 10,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 250010,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322842,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:42.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 250000,
+    "gen_ai.usage.output_tokens": 10,
+    "gen_ai.request.model": "gemini-3.1-pro-preview"
+  },
+  "_hrTime": [
+    1767322842,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:53.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "made-up-model",
+    "duration_ms": 1000,
+    "input_token_count": 900,
+    "output_token_count": 10,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 910,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322853,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:53.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 900,
+    "gen_ai.usage.output_tokens": 10,
+    "gen_ai.request.model": "made-up-model"
+  },
+  "_hrTime": [
+    1767322853,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:58.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 10,
+    "output_token_count": 1,
+    "cached_content_token_count": 50,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 11,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322858,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:58.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 10,
+    "gen_ai.usage.output_tokens": 1,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322858,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:02.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 1000,
+    "output_token_count": 5,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 1005,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322862,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:02.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 1000,
+    "gen_ai.usage.output_tokens": 5,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322862,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:03:23.000Z",
+    "session.id": "00000005-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 100,
+    "output_token_count": 2,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 102,
+    "prompt_id": "00000005-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767323003,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:03:23.000Z",
+    "session.id": "00000005-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 100,
+    "gen_ai.usage.output_tokens": 2,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767323003,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:03:26.000Z",
+    "session.id": "00000005-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 110,
+    "output_token_count": 3,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 113,
+    "prompt_id": "00000005-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767323006,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:03:26.000Z",
+    "session.id": "00000005-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 110,
+    "gen_ai.usage.output_tokens": 3,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767323006,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:13.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 1000,
+    "input_token_count": 1500,
+    "output_token_count": 3,
+    "cached_content_token_count": 1200,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 1503,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "main"
+  },
+  "_hrTime": [
+    1767322813,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:13.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 1500,
+    "gen_ai.usage.output_tokens": 3,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322813,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.chat.content_retry",
+    "event.timestamp": "2026-01-02T03:00:13.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "attempt_number": 0,
+    "error_type": "MALFORMED_FUNCTION_CALL",
+    "retry_delay_ms": 500,
+    "model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322813,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_error",
+    "event.timestamp": "2026-01-02T03:00:13.200Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "model": "gemini-3.5-flash-lite",
+    "role": "main",
+    "error": "SECRET",
+    "duration_ms": 5
+  },
+  "_hrTime": [
+    1767322813,
+    200000000
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:01.500Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 900,
+    "input_token_count": 400,
+    "output_token_count": 6,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 20,
+    "tool_token_count": 0,
+    "total_token_count": 426,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "utility_router"
+  },
+  "_hrTime": [
+    1767322801,
+    500000000
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:01.500Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 400,
+    "gen_ai.usage.output_tokens": 6,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322801,
+    500000000
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:11.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3-flash-preview",
+    "duration_ms": 1000,
+    "input_token_count": 60,
+    "output_token_count": 70,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 900,
+    "total_token_count": 1030,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "utility_tool"
+  },
+  "_hrTime": [
+    1767322811,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:11.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 60,
+    "gen_ai.usage.output_tokens": 70,
+    "gen_ai.request.model": "gemini-3-flash-preview"
+  },
+  "_hrTime": [
+    1767322811,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:46.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 3000,
+    "input_token_count": 250100,
+    "output_token_count": 300,
+    "cached_content_token_count": 1000,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 250400,
+    "prompt_id": "00000001-0000-4000-8000-000000000000########1",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "utility_compressor"
+  },
+  "_hrTime": [
+    1767322846,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:46.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 250100,
+    "gen_ai.usage.output_tokens": 300,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322846,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:00:49.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3.5-flash-lite",
+    "duration_ms": 2000,
+    "input_token_count": 250500,
+    "output_token_count": 310,
+    "cached_content_token_count": 250000,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 250810,
+    "prompt_id": "00000001-0000-4000-8000-000000000000-verify",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "utility_compressor"
+  },
+  "_hrTime": [
+    1767322849,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:00:49.000Z",
+    "session.id": "00000001-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 250500,
+    "gen_ai.usage.output_tokens": 310,
+    "gen_ai.request.model": "gemini-3.5-flash-lite"
+  },
+  "_hrTime": [
+    1767322849,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:49.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-3-flash-preview",
+    "duration_ms": 1000,
+    "input_token_count": 50,
+    "output_token_count": 5,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 55,
+    "prompt_id": "00000006-0000-4000-8000-000000000000#0",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "utility_tool"
+  },
+  "_hrTime": [
+    1767322909,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:49.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 50,
+    "gen_ai.usage.output_tokens": 5,
+    "gen_ai.request.model": "gemini-3-flash-preview"
+  },
+  "_hrTime": [
+    1767322909,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gemini_cli.api_response",
+    "event.timestamp": "2026-01-02T03:01:43.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "model": "gemini-2.5-flash",
+    "duration_ms": 1000,
+    "input_token_count": 80,
+    "output_token_count": 8,
+    "cached_content_token_count": 0,
+    "thoughts_token_count": 0,
+    "tool_token_count": 0,
+    "total_token_count": 88,
+    "prompt_id": "conseca-policy-generation",
+    "status_code": 200,
+    "finish_reasons": [
+      "stop"
+    ],
+    "role": "subagent"
+  },
+  "_hrTime": [
+    1767322903,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",
+          "SECRET prompt"
+        ]
+      ]
+    ],
+    "_asyncAttributesPending": false
+  },
+  "instrumentationScope": {
+    "name": "gemini-cli"
+  },
+  "attributes": {
+    "event.name": "gen_ai.client.inference.operation.details",
+    "event.timestamp": "2026-01-02T03:01:43.000Z",
+    "session.id": "00000002-0000-4000-8000-000000000000",
+    "interactive": true,
+    "user.email": "SECRET@example.invalid",
+    "gen_ai.usage.input_tokens": 80,
+    "gen_ai.usage.output_tokens": 8,
+    "gen_ai.request.model": "gemini-2.5-flash"
+  },
+  "_hrTime": [
+    1767322903,
+    0
+  ],
+  "_body": "SECRET body",
+  "_isReadonly": true,
+  "_logRecordLimits": {
+    "attributeCountLimit": 128
+  }
+}
+{
+  "resource": {
+    "_rawAttributes": [
+      [
+        "service.name",
+        "gemini-cli"
+      ],
+      [
+        "process.command_args",
+        [
+          "gemini",
+          "-p",

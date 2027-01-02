@@ -1269,6 +1269,20 @@ def gemini_failed():
     ]
 
 
+def gemini_outfile(*records):
+    """The same log records as Gemini CLI writes them to a file, with the spans and metrics that it writes there too."""
+    resource = {"_rawAttributes": [["service.name", "gemini-cli"], ["process.command_args", ["gemini", "-p", "SECRET prompt"]]],
+                "_asyncAttributesPending": False}
+    about = {"resource": resource, "instrumentationScope": {"name": "gemini-cli"}}
+    span = {**about, "name": "llm_call", "attributes": {"gen_ai.system_instructions": "SECRET\n{\n}\n gemini_cli.api_response"}}
+    metric = {"resource": resource, "scopeMetrics": [{"scope": {"name": "gemini-cli"}, "metrics": []}]}
+    rows = [span, metric]
+    for log in decode("logs", json.dumps(gemini_request(*records)).encode(), True):
+        rows.append({**about, "attributes": log.attributes, "_hrTime": [*divmod(log.end_ns, otlp_payloads.SECOND)], "_body": log.body,
+                     "_isReadonly": True, "_logRecordLimits": {"attributeCountLimit": 128}})
+    return [json.dumps(row, indent=2, ensure_ascii=False) + "\n" for row in rows]
+
+
 def received(payload, folder, chosen=None):
     """Save an OTLP request as the receiver does. Return what it left out, and the source that reads it."""
     signal = {"resourceLogs": "logs", "resourceSpans": "traces"}[next(iter(payload))]
@@ -1293,6 +1307,10 @@ def write_gemini():
     # One record on each line.
     text = json.dumps(sent).replace('{"timeUnixNano"', '\n{"timeUnixNano"')
     (GEMINI / "telemetry.json").write_text(text + "\n", encoding="utf-8")
+    texts = gemini_outfile(*gemini_repeated(GEMINI), *gemini_failed(), *gemini_helpers())
+    # One session was killed while it wrote, and another is still writing.
+    texts.insert(5, "".join(texts[4].splitlines(True)[:9]))
+    (GEMINI / "outfile.log").write_text("".join(texts) + "".join(texts[-1].splitlines(True)[:12]), encoding="utf-8")
     (GEMINI / "expected-telemetry.jsonl").write_text(telemetry_events(sent), encoding="utf-8")
     (GEMINI / "expected.jsonl").write_text(gemini_events(GEMINI), encoding="utf-8")
 

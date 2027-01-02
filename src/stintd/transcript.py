@@ -174,12 +174,16 @@ class Tail:
         self.inode = None
         self.before_offset = b""
 
+    def start(self, handle):
+        """Where a file that was not read before begins."""
+        return 0
+
     def read(self, restart, line):
         """Call line() for each new line, after restart() if the file was replaced."""
         with self.path.open("rb") as handle:
             if not self._same_file(handle):
+                self.offset = self.start(handle)
                 restart()
-                self.offset = 0
                 self.inode = os.fstat(handle.fileno()).st_ino
             handle.seek(self.offset)
             for text in handle:
@@ -188,9 +192,13 @@ class Tail:
                     break
                 line(text)
                 self.offset += len(text)
-            start = max(0, self.offset - self.CHECK_BYTES)
-            handle.seek(start)
-            self.before_offset = handle.read(self.offset - start)
+            self.remember(handle)
+
+    def remember(self, handle):
+        """What is before the place that was reached, to know the file by."""
+        start = max(0, self.offset - self.CHECK_BYTES)
+        handle.seek(start)
+        self.before_offset = handle.read(self.offset - start)
 
     def _same_file(self, handle):
         """Whether the part already read is still there, not replaced or rewritten."""

@@ -1,6 +1,6 @@
-"""Gemini CLI's own settings, where `stintd init` can turn its telemetry to stintd on and off.
+"""Gemini CLI's own settings, where `stintd init` can have its telemetry written to a file for stintd.
 
-This is the only file of an agent that stintd changes, and only after the user said so. See
+These settings are the only ones of an agent that stintd changes, and only after the user said so. See
 docs/decisions/0020-gemini-cli-from-its-files.md. The names are from docs/cli/telemetry.md in
 https://github.com/google-gemini/gemini-cli, and `resolveTelemetrySettings` in its version 0.74.1.
 """
@@ -13,24 +13,29 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from stintd import gemini_outfile
 from stintd.settings import SIGNALS, loads
-from stintd.sources import folder_problem, resolved_directories
+from stintd.source import home_dir
+from stintd.sources import resolved_directories
 
 FILE, BACKUP = "settings.json", "settings.json.before-stintd"
-BLOCK = "telemetry"
-# These would send the telemetry somewhere else, or hold it back.
-REMOVED = ("outfile", "useCollector", "useCliAuth")
-HEADERS = "otlpHeaders"
+BLOCK, SOURCE = "telemetry", "gemini-cli"
+# This would hold the telemetry back.
+REMOVED = "useCliAuth"
 LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})/?")
-BEARER = re.compile(r"Bearer (\S+)", re.IGNORECASE)
-# Variables win over the settings.
-VARIABLE = re.compile(r"GEMINI_TELEMETRY_\w+|OTEL_EXPORTER_OTLP_(ENDPOINT|HEADERS)")
-COST = ("While stintd is not running, or its receiver is off, Gemini CLI waits a few seconds longer to exit and may print "
-        "export errors.")
+# Variables win over the settings. With a file, those about an address say nothing.
+VARIABLE = re.compile(r"GEMINI_TELEMETRY_(?!OTLP_)\w+")
 
 
-def endpoint(port):
-    return f"http://127.0.0.1:{port}"
+def outfile(folder, environ=os.environ):
+    """The name of the file, as Gemini CLI gets it.
+
+    Without the folder of the file Gemini CLI stops at once, and says nothing. Its container has the same settings and
+    another home folder, and so can another computer. So the name says where the home folder is only if it has to.
+    """
+    usual = home_dir(environ) / ".gemini"
+    return f"$HOME/.gemini/{gemini_outfile.NAME}" if os.path.realpath(folder) == os.path.realpath(usual) else str(
+        Path(folder) / gemini_outfile.NAME)
 
 
 def variables(environ=os.environ):
@@ -43,20 +48,37 @@ def undo_command(settings):
     return f"stintd init --non-interactive --mode {mode} --gemini-telemetry off"
 
 
-def warning(settings):
-    """What to say when stintd stops receiving, as lines. There are none if Gemini CLI does not send to it."""
-    try:
-        port, folders = settings.receiver()[1], resolved_directories("gemini-cli", settings.load())
-        paths = [found.path for folder in dict.fromkeys(path for _, path in folders) if folder_problem(folder) is None
-                 and (found := GeminiSettings(folder, port)).sends_to(port)]
-        command = undo_command(settings)
-    except (OSError, ValueError):
-        # Nothing is known then, and this must not stop what the user asked for.
+def counted(settings):
+    """The folders of Gemini CLI whose files count now. Only there does stintd read its telemetry, and keep the file small."""
+    config = settings.load()
+    if not config.sources[SOURCE].enabled:
         return []
-    if not paths:
+    if settings.receiver()[0] and settings.inputs().get(SOURCE, "files") != "files":
         return []
-    return [f"Gemini CLI still sends its telemetry to stintd, as set in {' and '.join(map(str, paths))}.", COST,
-            f"To undo that, run: {command}"]
+    return list(dict.fromkeys(path for _, path in resolved_directories(SOURCE, config)))
+
+
+def stop(folders):
+    """Turn the telemetry off where nothing will read it any more. Return what to say about it."""
+    said = []
+    for folder in folders:
+        try:
+            found = GeminiSettings(folder)
+            if not found.is_on:
+                continue
+            found.turn_off()
+            found.save()
+        except (OSError, ValueError) as error:
+            # It must not keep the user from what they asked for.
+            if gemini_outfile.is_named(folder):
+                said.append(f"Gemini CLI still writes its telemetry for stintd, and nothing reads it now: {error}")
+            continue
+        said.append(f"Turned off the telemetry of Gemini CLI in {found.path}, because stintd no longer reads it. "
+                    "`stintd init` can turn it on again.")
+        if found.telemetry.exists():
+            said.append(f"{found.telemetry} is still there, because Gemini CLI has it open or stintd had not read all of it. "
+                        "You can delete it.")
+    return said
 
 
 def _read(path):
@@ -101,8 +123,9 @@ def _replace(path, data, mode):
 class GeminiSettings:
     """The settings in one folder of Gemini CLI. Changes stay in memory until `save`."""
 
-    def __init__(self, folder, port):
+    def __init__(self, folder):
         self.path, self.backup = Path(folder) / FILE, Path(folder) / BACKUP
+        self.telemetry, self.outfile = Path(folder) / gemini_outfile.NAME, outfile(folder)
         # The file may be a link into a folder with settings of many programs. It stays one.
         self.target = Path(os.path.realpath(self.path))
         self.before, self.saved = _read(self.target), _read(self.backup)
@@ -110,11 +133,10 @@ class GeminiSettings:
                                       for path, data in ((self.target, self.before), (self.backup, self.saved)))
         self.data = parse(self.before, self.path)
         # The file as it will be, and the backup.
-        self.after, self.after_mode, self.kept = self.before, self.mode, self.saved
+        self.after, self.kept = self.before, self.saved
         # Whether `save` began to write.
         self.written = False
-        # With a backup the port may be one that stintd had before.
-        self.is_on = self._sends(self.block, None if self.saved is not None else port)
+        self.is_on = self.will_be_on = self._ours(self.block)
 
     @property
     def block(self):
@@ -130,15 +152,16 @@ class GeminiSettings:
         return self.is_on and self.block.get("logPrompts") or False
 
     @staticmethod
-    def _sends(block, port):
-        """Whether this telemetry goes to a port of this computer. None is any port."""
-        found = LOOPBACK.fullmatch(str(block.get("otlpEndpoint")))
-        return (block.get("enabled") is True and "outfile" not in block and block.get("target") != "gcp"
-                and found is not None and port in (None, int(found[1])))
+    def _ours(block):
+        """Whether this telemetry goes to the file for stintd, wherever that is."""
+        return (block.get("enabled") is True and block.get("target") != "gcp"
+                and Path(str(block.get("outfile"))).name == gemini_outfile.NAME)
 
     def sends_to(self, port):
-        """Whether the telemetry goes to this port, with the change if there is one."""
-        return self._sends(parse(self.after, self.path).get(BLOCK, {}), port)
+        """Whether the telemetry goes to this port of this computer now."""
+        found = LOOPBACK.fullmatch(str(self.block.get("otlpEndpoint")))
+        return (self.block.get("enabled") is True and "outfile" not in self.block and self.block.get("target") != "gcp"
+                and found is not None and int(found[1]) == port)
 
     def elsewhere(self):
         """Where else the telemetry goes now, or None."""
@@ -156,41 +179,28 @@ class GeminiSettings:
         # Without what could be a key.
         return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
-    def token(self):
-        """The token that Gemini CLI sends to stintd now, or None."""
-        headers = self.block.get(HEADERS)
-        for name, value in headers.items() if self.is_on and isinstance(headers, dict) else ():
-            found = BEARER.fullmatch(str(value))
-            if name.lower() == "authorization" and found:
-                return found[1]
-        return None
-
-    def turn_on(self, port, token=None):
-        block = {key: value for key, value in self.block.items() if key not in (*REMOVED, HEADERS)}
-        block |= {"enabled": True, "target": "local", "otlpEndpoint": endpoint(port), "otlpProtocol": "http",
-                  "logPrompts": self.logs_prompts}
-        if token:
-            block[HEADERS] = {"Authorization": f"Bearer {token}"}
+    def turn_on(self):
+        block = {key: value for key, value in self.block.items() if key != REMOVED}
+        block |= {"enabled": True, "target": "local", "outfile": self.outfile, "logPrompts": self.logs_prompts}
+        self.will_be_on = True
         if block == self.block:
             return
         self._set({**self.data, BLOCK: block})
-        if token:
-            # Other users could read the token otherwise.
-            self.after_mode = self.mode & 0o700
         if self.saved is None or not self.is_on:
             self.kept = self.before or b""
 
-    def turn_off(self, port):
+    def turn_off(self):
         """Take back what `turn_on` did, and nothing that was changed since."""
         try:
             old = parse(self.saved, self.backup)
         except ValueError:
             old = {}
         # Someone may have set up the same by hand, before stintd did.
-        earlier = {} if self._sends(old.get(BLOCK, {}), port) else old.get(BLOCK, {})
+        earlier = {} if self._ours(old.get(BLOCK, {})) else old.get(BLOCK, {})
         block = dict(self.block)
-        ours = {"enabled": True, "target": "local", "otlpEndpoint": block.get("otlpEndpoint"), "otlpProtocol": "http",
-                "logPrompts": False, HEADERS: block.get(HEADERS), **dict.fromkeys(REMOVED)}
+        ours = {"enabled": True, "target": "local", "logPrompts": False, REMOVED: None}
+        if Path(str(block.get("outfile"))).name == gemini_outfile.NAME:
+            ours["outfile"] = block["outfile"]
         for key, value in ours.items():
             if block.get(key) == value:
                 block.pop(key, None)
@@ -201,10 +211,10 @@ class GeminiSettings:
             data[BLOCK] = block
         if self.saved is not None and data == old:
             # Byte for byte, and no file if there was none.
-            self.after, self.after_mode = self.saved or None, self.saved_mode
+            self.after = self.saved or None
         else:
             self._set(data)
-        self.kept = None
+        self.kept, self.will_be_on = None, False
 
     def _set(self, data):
         self.after = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
@@ -214,12 +224,18 @@ class GeminiSettings:
         if _read(self.target) != self.before or _read(self.backup) != self.saved:
             raise ValueError(f"{self.path} was changed by something else during the setup, so run it again")
         self.written = True
+        if self.will_be_on:
+            # Before Gemini CLI looks for it.
+            gemini_outfile.make(self.telemetry)
         if self.kept is not None and self.kept != self.saved:
             _replace(self.backup, self.kept, self.mode)
         if self.after != self.before:
-            _replace(self.target, self.after, self.after_mode)
+            _replace(self.target, self.after, self.mode)
         if self.kept is None:
             self.backup.unlink(missing_ok=True)
+        if not self.will_be_on:
+            # What stintd has not read yet stays.
+            gemini_outfile.trim(self.telemetry, None, remove=True)
 
     def revert(self):
         """Put back what was there before `save`, which may have stopped in the middle."""
@@ -228,3 +244,7 @@ class GeminiSettings:
             return
         _replace(self.target, self.before, self.mode)
         _replace(self.backup, self.saved, self.saved_mode)
+        if self.is_on:
+            gemini_outfile.make(self.telemetry)
+        else:
+            gemini_outfile.trim(self.telemetry, None, remove=True)

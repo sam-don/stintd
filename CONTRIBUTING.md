@@ -122,7 +122,8 @@ python3 canary/recipes.py jaeger      # or collector, or victoria; also takes --
 - `agents.py` runs the real CLIs in an empty home folder against a fake model, and checks the
   turn, tokens, tool, project folder and live state that stintd reads. The live state of Gemini CLI comes from
   its snippet in [docs/hooks.md](docs/hooks.md), because its files do not say it. For Gemini CLI it also checks that
-  the telemetry still marks the calls in the files as `main`, but not the calls that are in no file.
+  the telemetry still marks the calls in the files as `main`, and that stintd can read such records, but not which
+  marks the calls have that are in no file.
 - `hooks.py` puts each snippet in an empty home folder, and checks what the hooks say, in which order, for
   which process, and what `stintd status` shows while the agent waits for a permission. It uses pinned
   versions, so that it fails when a snippet is wrong and not when an agent is new. It also fails when an agent

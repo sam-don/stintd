@@ -104,7 +104,7 @@ In `~/.codex/hooks.json`. Codex asks you to trust new hooks: open `/hooks`. Unti
 
 stintd reads the usage from Gemini CLI's own files, but they do not say what a session is doing. So without these
 hooks it is missing from `stintd status`. Its [telemetry](receiver.md#gemini-cli), which `stintd init` can turn on in the
-same file, adds usage and not the state, so you need both.
+same settings, adds usage and not the state, so you need both.
 
 In `~/.gemini/settings.json`. It has no hook for an interrupted turn, so that one shows as `working`
 until the next prompt, or for an hour. It cleans the environment of its hooks, so if you moved

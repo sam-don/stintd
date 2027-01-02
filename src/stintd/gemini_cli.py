@@ -12,10 +12,12 @@ import hashlib
 import json
 import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from glob import escape
 from pathlib import Path
 
+from stintd import gemini_outfile
 from stintd.codex import remove_copies
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, clean_project
 from stintd.pricing import cost_nano_usd
@@ -454,23 +456,39 @@ class GeminiCli(Source):
         super().__init__(directory)
         # Its other folders belong to the Antigravity apps.
         self.root = self.directory / STORE
+        # Beside them, so nothing says when it changes. It is read at every full look.
+        self.telemetry, self._telemetry = self.directory / gemini_outfile.NAME, None
         self._parents = {}
 
     def watches(self, parts):
         return len(parts) < 2 or parts[1] == CHATS
 
     def source_of(self, path):
+        if path == self.telemetry:
+            return path
         parts = path.relative_to(self.root).parts if path.is_relative_to(self.root) else ()
         if len(parts) not in (3, 4) or parts[1] != CHATS:
             return None
         return path if (SESSION.fullmatch(path.name) if len(parts) == 3 else path.suffix == ".jsonl") else None
 
     def find(self):
-        return sorted(path for pattern in ("session-*.json*", "*/*.jsonl") for path in self.root.glob(f"*/{CHATS}/{pattern}")
-                      if self.source_of(path))
+        found = sorted(path for pattern in ("session-*.json*", "*/*.jsonl") for path in self.root.glob(f"*/{CHATS}/{pattern}")
+                       if self.source_of(path))
+        with suppress(FileNotFoundError, NotADirectoryError):
+            if self.telemetry.stat().st_size:
+                found.append(self.telemetry)
+        return found
 
     def follow(self, path, content=DEFAULT_CONTENT):
+        if path == self.telemetry:
+            self._telemetry = gemini_outfile.Follower(path, content)
+            return self._telemetry
         return Follower(path, content, self.link)
+
+    def clean(self, store, now_ns):
+        """Keep the telemetry small, and remove it once Gemini CLI no longer writes it."""
+        with suppress(OSError):
+            gemini_outfile.trim(self.telemetry, self._telemetry, remove=not gemini_outfile.is_named(self.directory))
 
     def link(self, path, helper_id, start_ns):
         """What launched the subagent with this file, or None when the session that did is gone."""

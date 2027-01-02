@@ -24,7 +24,7 @@ import fake_model  # noqa: E402
 SOURCE = Path(__file__).parents[1] / "src"
 PROMPT = "Run the canary command, then say how it went."
 # Where Gemini CLI writes its telemetry, in its home folder.
-TELEMETRY = "telemetry.log"
+TELEMETRY = ".gemini/stintd-telemetry.log"
 TIMEOUT_SECONDS = 60
 
 
@@ -104,6 +104,7 @@ def gemini_problems(events, home):
     """Whether Gemini CLI still marks the calls that are in its files as such, in the log records of its telemetry.
 
     stintd adds other calls from there, so these would count twice. See docs/decisions/0020-gemini-cli-from-its-files.md.
+    The simple turn has no other calls. So the same records are then read with another mark, as if it had.
     """
     text, decoder, place, found = (home / TELEMETRY).read_text(encoding="utf-8"), json.JSONDecoder(), 0, []
     while place < len(text.rstrip()):
@@ -112,7 +113,12 @@ def gemini_problems(events, home):
         if about.get("event.name") == "gemini_cli.api_response":
             found.append((about.get("role"), about.get("session.id")))
     expected = [("main", e["session_id"]) for e in events if e["type"] == "model_call"]
-    return [] if found == expected else [f"expected the telemetry to have the calls {expected}, found {found}"]
+    if found != expected:
+        return [f"expected the telemetry to have the calls {expected}, found {found}"]
+    write(home / TELEMETRY, text.replace('"role": "main"', '"role": "utility_tool"'))
+    used = [[(e["session_id"], e["model"], e["tokens"]) for e in some if e["type"] == "model_call" and e["id"].startswith(start)]
+            for some, start in ((events, ""), (read_events("gemini-cli", home), "otlp:helper-"))]
+    return [] if used[0] == used[1] else [f"expected to read the calls {used[0]} from the telemetry, found {used[1]}"]
 
 
 def gemini(home, url):
@@ -120,7 +126,7 @@ def gemini(home, url):
     # Its files do not say what it does, so the hooks in the docs do.
     write(home / ".gemini/settings.json", {
         **hooks.AGENTS["gemini-cli"].settings, **hooks.snippets()["gemini-cli"],
-        "telemetry": {"enabled": True, "target": "local", "outfile": str(home / TELEMETRY), "logPrompts": False}})
+        "telemetry": {"enabled": True, "target": "local", "outfile": f"$HOME/{TELEMETRY}", "logPrompts": False}})
     command = home / "bin" / "stintd"
     write(command, f'#!/bin/sh\nPYTHONPATH="{SOURCE}" exec "{sys.executable}" -m stintd "$@"\n')
     command.chmod(0o755)

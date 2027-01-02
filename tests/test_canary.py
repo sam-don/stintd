@@ -282,10 +282,18 @@ class Hooks(unittest.TestCase):
 class GeminiTelemetry(unittest.TestCase):
     """The canary notices when a call that is in the files could count again from the telemetry."""
 
-    def problems(self, *records):
+    CALL = {"type": "model_call", "id": "a1", "session_id": "s1", "model": "made-up", "tokens": {"input": 5}}
+
+    def problems(self, *records, read=None):
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / agents.TELEMETRY).write_text("\n".join(json.dumps(r, indent=2) for r in records) + "\n", encoding="utf-8")
-            return agents.gemini_problems([{"type": "turn"}, *[{"type": "model_call", "session_id": "s1"}] * 2], Path(folder))
+            path = Path(folder) / agents.TELEMETRY
+            path.parent.mkdir()
+            path.write_text("\n".join(json.dumps(r, indent=2) for r in records) + "\n", encoding="utf-8")
+            read = [{**self.CALL, "id": "otlp:helper-1"}] * 2 if read is None else read
+            with mock.patch.object(agents, "read_events", return_value=[{"type": "turn"}, self.CALL, self.CALL, *read]):
+                found = agents.gemini_problems([{"type": "turn"}, self.CALL, self.CALL], Path(folder))
+            self.assertEqual('"role": "main"' in path.read_text(), bool(found and "to have the calls" in found[0] and "main" in str(records)))
+            return found
 
     def test_each_call_of_the_file_is_a_main_one(self):
         def response(role, session="s1"):
@@ -296,6 +304,9 @@ class GeminiTelemetry(unittest.TestCase):
         for changed in ((response("main"),), (response("main"), response("utility_tool")), (response("main"), response(None)),
                         (response("main"), response("main", "s2")), ()):
             self.assertEqual(len(self.problems(*changed)), 1)
+        # What stintd itself makes of these records.
+        for read in ([], [{**self.CALL, "id": "otlp:helper-1"}], [{**self.CALL, "id": "otlp:helper-1", "tokens": None}] * 2):
+            self.assertIn("from the telemetry", self.problems(response("main"), response("main"), read=read)[0])
 
 
 class FakeModel(unittest.TestCase):

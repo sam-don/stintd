@@ -252,7 +252,8 @@ stintd reads the sessions in `~/.gemini/tmp/<project>/chats`, or below `$GEMINI_
 **Some usage is not in the files.** Gemini CLI also calls models for work of its own, and does not write these calls down:
 searching and fetching the web, choosing a model (`auto`), shortening a long conversation, making titles, looking for
 loops, and correcting edits. In one real run with a web search that was an eighth of the tokens. Its telemetry has these
-calls, and `stintd init` offers to [turn it on](receiver.md#gemini-cli). They are then added to their session, with an id that
+calls, and `stintd init` offers to [turn it on](receiver.md#gemini-cli). Gemini CLI then writes it to
+`~/.gemini/stintd-telemetry.log`, which stintd reads every five minutes. The calls are added to their session, with an id that
 starts with `otlp:helper-`, and with `turn_id` and `project` `null`. An attempt that failed and was made again is missing
 either way.
 

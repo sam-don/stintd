@@ -77,8 +77,8 @@ Always follow these. They also settle trade-offs. Follow the linked text.
   `dependencies = []`.
 - A cost is fixed when the call is saved. A missing rate stays unknown
   ([decision 10](docs/decisions/0010-cost-fixed-when-saved.md)).
-- stintd reads agent files and databases. It does not write them. The one exception is the `telemetry` block of Gemini CLI's
-  settings, in `stintd init` and with the user's permission ([decision 20](docs/decisions/0020-gemini-cli-from-its-files.md))
+- stintd reads agent files and databases. It does not write them. The one exception is Gemini CLI's telemetry, with the
+  user's permission: the `telemetry` block of its settings, and the file it then writes for stintd ([decision 20](docs/decisions/0020-gemini-cli-from-its-files.md))
   ([SECURITY.md](SECURITY.md), [design](docs/design.md)).
 - Never include real agent data, tokens, or passwords in a test, issue, pull
   request, or security report. Write a made-up example with the same shape

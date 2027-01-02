@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, astuple, replace
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -633,6 +634,25 @@ def list_sources(args):
     return 0
 
 
+@contextmanager
+def gemini_follows(stops=False):
+    """Turn Gemini CLI's telemetry off where a command makes stintd stop reading it, or its file would only grow."""
+    def counted():
+        try:
+            return gemini_telemetry.counted(Settings())
+        except (OSError, ValueError):
+            # Unknown, and no reason to refuse the command.
+            return None
+
+    before = counted()
+    yield
+    now = [] if stops else counted()
+    if before and now is not None:
+        for line in gemini_telemetry.stop([folder for folder in before if folder not in now]):
+            print(f"stintd: {printable(line)}", file=sys.stderr)
+
+
+@gemini_follows()
 def source_command(args):
     settings = Settings()
     if args.verb == "list":
@@ -702,6 +722,7 @@ def saved_periods():
         return {}
 
 
+@gemini_follows()
 def input_command(args):
     settings = Settings()
     # Also of other packages, unless they are turned off.
@@ -735,6 +756,7 @@ def input_command(args):
     return 0
 
 
+@gemini_follows()
 def set_receiver(settings, name, value):
     if name == "otlp-receiver":
         if value not in (None, "on", "off"):
@@ -749,15 +771,7 @@ def set_receiver(settings, name, value):
         print(f"Programs on this computer can send OTLP over HTTP to http://127.0.0.1:{port}.")
         if settings.receiver_token():
             print("They must send the saved token.")
-    elif name == "otlp-receiver":
-        warn_gemini(settings)
     return 0
-
-
-def warn_gemini(settings):
-    """Gemini CLI waits for a receiver that is gone."""
-    for line in gemini_telemetry.warning(settings):
-        print(f"stintd: {printable(line)}", file=sys.stderr)
 
 
 def receiver_token(args):
@@ -1092,10 +1106,8 @@ def install_service(args):
 
 
 def remove_service(args):
-    installed = systemd.unit_path().exists()
-    print(systemd.remove())
-    if installed:
-        warn_gemini(Settings())
+    with gemini_follows(stops=systemd.unit_path().exists()):
+        print(systemd.remove())
     return 0
 
 
