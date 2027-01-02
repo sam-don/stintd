@@ -27,6 +27,7 @@ from stintd.copilot import CopilotCli, workspace
 from stintd.grok import DATABASE, USAGE, Grok
 from stintd.grok_sdk import GrokSdk, database, load
 from stintd.opencode import NAME, OpenCode
+from stintd.platforms import processes
 from stintd.processes import PROC, arguments, command, process_start, started_ms
 from stintd.sender import _NoRedirects
 from stintd.session import Session
@@ -40,38 +41,13 @@ def claude(config=None, proc=PROC):
     return claude_state.read_sessions(config, proc)
 
 
-def lock_holders(proc=PROC):
-    """Return {inode: [(kind, pid, first byte)]} for every file lock now held."""
-    found = {}
-    for line in (proc / "locks").read_text().splitlines():
-        parts = line.split()
-        # A line with "->" is a program waiting for the lock, not holding it.
-        if len(parts) == 8 and parts[1] != "->":
-            found.setdefault(int(parts[5].rpartition(":")[2]), []).append((parts[1], int(parts[4]), parts[6]))
-    return found
-
-
-def _holder(path, locks):
-    """The process that holds a lock file, or None."""
-    try:
-        held = locks.get(os.stat(path).st_ino, [])
-    except OSError:
-        return None
-    return next((pid for kind, pid, _ in held if kind == "FLOCK"), None)
-
-
-# The byte of the -shm file that SQLite keeps locked in every program that has the
-# database open.
-OPEN_BYTE = "128"
-
-
 def _programs(path, proc, names):
     """The processes with one of these names that have an SQLite database open."""
     try:
-        locks = lock_holders(proc).get(os.stat(f"{path}-shm").st_ino, [])
+        users = processes(proc).locks().users(path)
     except FileNotFoundError:
         return set()
-    return {pid for _, pid, first in locks if first == OPEN_BYTE and command(pid, proc).startswith(names)}
+    return {pid for pid in users if command(pid, proc).startswith(names)}
 
 
 def _root_of(session_id, parents):
@@ -132,10 +108,10 @@ def antigravity(home=None, proc=PROC, now_ms=None, kind=Antigravity):
     source = kind(home)
     folder = source.root.parent
     now_ms = time.time_ns() // MILLISECOND if now_ms is None else now_ms
-    locks, sessions = lock_holders(proc), []
+    locks, sessions = processes(proc).locks(), []
     for lock in sorted((folder / "presence").glob("*.lock")):
-        pid = _holder(lock, locks)
-        if pid is None or next(source.root.glob(f"*/.system_generated/subagents/{lock.stem}.json"), None):
+        held = locks.holder(lock)
+        if held is None or next(source.root.glob(f"*/.system_generated/subagents/{lock.stem}.json"), None):
             continue
         state, reason, since, cwd = "unknown", None, None, None
         try:
@@ -152,7 +128,7 @@ def antigravity(home=None, proc=PROC, now_ms=None, kind=Antigravity):
         except (sqlite3.Error, ValueError, TypeError):
             # Open, but not in a form this module knows.
             pass
-        sessions.append(Session("antigravity", lock.stem, state, "native", reason, since, pid, cwd,
+        sessions.append(Session("antigravity", lock.stem, state, "native", reason, since, held.pid, cwd,
                                 client=source.client))
     return sessions
 
@@ -187,10 +163,10 @@ def _grok_asks(folder):
 
 def grok(home=None, proc=PROC):
     root = Grok(home).root
-    locks, sessions = lock_holders(proc), []
+    locks, sessions = processes(proc).locks(), []
     for lock in sorted((root.parent / "session-writers").glob("*.lock")):
-        pid = _holder(lock, locks)
-        if pid is None:
+        held = locks.holder(lock)
+        if held is None:
             continue
         folder = root / lock.stem
         state, reason, since = "idle", None, _modified_ms(folder / USAGE)
@@ -209,7 +185,7 @@ def grok(home=None, proc=PROC):
             cwd = as_text(paths[0]) if isinstance(paths, list) and paths else None
         except (OSError, ValueError, RecursionError):
             pass
-        sessions.append(Session("grok", lock.stem, state, "native", reason, since, pid, cwd, client="cli"))
+        sessions.append(Session("grok", lock.stem, state, "native", reason, since, held.pid, cwd, client="cli"))
     return sessions
 
 
@@ -364,12 +340,12 @@ def grok_sdk(home=None, proc=PROC):
                 continue
             state, since = "working", started
             if status != "RUNNING":
-                locks = lock_holders(proc) if locks is None else locks
+                locks = processes(proc).locks() if locks is None else locks
                 try:
-                    held = locks.get(os.stat(f"{database(path, agent_id)}-shm").st_ino, [])
+                    users = locks.users(database(path, agent_id))
                 except OSError:
-                    held = []
-                if not any(holder == pid and first == OPEN_BYTE for _, holder, first in held):
+                    users = set()
+                if pid not in users:
                     continue
                 state, since = SDK_STATES.get(status, "unknown"), updated
             # Whether a tool waits for the user is not written down. T3 Code knows it for its own sessions.
@@ -388,7 +364,7 @@ def _codex_state(look, pid, proc):
         return "idle", None
     about, since = look.row["payload"], parse_time(look.row.get("timestamp")) // MILLISECOND or None
     if about["type"] == BEGAN:
-        started = started_ms(pid, proc)
+        started = started_ms(pid, proc) if pid else 0
         if not started:
             # The program has just ended, or nothing says when it started.
             return "unknown", None
@@ -398,11 +374,11 @@ def _codex_state(look, pid, proc):
 
 
 def codex(home=None, proc=PROC, source=None):
-    source, locks, held = source or Codex(home), lock_holders(proc), {}
+    source, locks, held = source or Codex(home), processes(proc).locks(), {}
     for lock in sorted((source.root / LOCKS).glob("*.lock")):
-        pid = _holder(lock, locks) if THREAD.fullmatch(lock.stem) else None
-        if pid is not None:
-            held[lock.stem] = pid
+        holder = locks.holder(lock) if THREAD.fullmatch(lock.stem) else None
+        if holder is not None:
+            held[lock.stem] = holder.pid
     if not held:
         return []
     paths, found, tops = source.open_rollouts(held), {}, {}
@@ -436,25 +412,25 @@ def codex(home=None, proc=PROC, source=None):
     holders = [session.pid for session in found.values()]
     for session_id, session in found.items():
         # Editors and T3 Code use a server that can run many sessions, so it says nothing about what started each.
-        if holders.count(session.pid) > 1 or "app-server" in arguments(session.pid, proc):
+        if session.pid and (holders.count(session.pid) > 1 or "app-server" in arguments(session.pid, proc)):
             found[session_id] = replace(session, pid=None)
     return [found[session_id] for session_id in sorted(found)]
 
 
 def copilot(home=None, proc=PROC, source=None):
-    source, locks = source or CopilotCli(home), lock_holders(proc)
+    source, locks = source or CopilotCli(home), processes(proc).locks()
     # Copilot warns before it opens a session that another program has open, but does it.
     held = {}
     for hold in source.holds():
-        if (pid := _holder(hold, locks)) is not None:
-            held.setdefault(hold.parent, []).append(pid)
+        if (holder := locks.holder(hold)) is not None:
+            held.setdefault(hold.parent, []).append(holder.pid)
     every, found = [pid for pids in held.values() for pid in pids], []
     for folder, look in source.looks(sorted(held)).items():
         pids, about = held[folder], workspace(folder)
         state, reason, since = ("unknown", None, None) if isinstance(look, Exception) else look.now()
         since = since // MILLISECOND if since else None
         if state in ("working", "blocked"):
-            started = min(filter(None, (started_ms(pid, proc) for pid in pids)), default=None)
+            started = min(filter(None, (started_ms(pid, proc) for pid in pids if pid)), default=None)
             if not started:
                 # The program has just ended, or nothing says when it started.
                 state, reason, since = "unknown", None, None

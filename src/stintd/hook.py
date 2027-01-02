@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stintd.events import clean_project
-from stintd.processes import PROC, process_start
+from stintd.platforms import PROC, processes, uptime_ns
 from stintd.session import ALIASES, REASONS, STATES, Session
 from stintd.source import home_dir
 
@@ -53,15 +53,6 @@ SESSION_NAMES = ("session_id", "sessionId")
 def live_dir(environ=os.environ):
     # Below sync.state_dir(), which would take long to import.
     return Path(environ.get("XDG_STATE_HOME") or home_dir(environ) / ".local" / "state") / "stintd" / FOLDER
-
-
-def boot_id(proc=PROC):
-    return (proc / "sys" / "kernel" / "random" / "boot_id").read_text().strip()
-
-
-def uptime_ns():
-    """Goes on while the computer sleeps, and does not change when someone sets the clock."""
-    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
 
 
 @dataclass(frozen=True)
@@ -103,7 +94,7 @@ class Record:
             raise ValueError("damaged")
 
     def runs(self, proc):
-        return self.pid is not None and process_start(self.pid, proc) == self.started
+        return self.pid is not None and processes(proc).start(self.pid) == self.started
 
     def seen(self, proc, boot, now_ns):
         """The state to show, or None when the session is gone or nobody can tell."""
@@ -197,7 +188,7 @@ def read(folder=None, proc=PROC, now_ns=None):
     if not records:
         return []
     # After loading them, so that none was said later than now.
-    boot, now_ns = boot_id(proc), uptime_ns() if now_ns is None else now_ns
+    boot, now_ns = processes(proc).boot_id(), uptime_ns() if now_ns is None else now_ns
     records = [(record, state) for record in records if (state := record.seen(proc, boot, now_ns))]
     records.sort(key=lambda item: item[0].up_ns)
     newest = {(record.agent, record.pid): record.session for record, _ in records if record.pid is not None}
@@ -257,13 +248,13 @@ def push(agent, session, state, reason=None, pid=None, cwd=None, ttl=None, folde
 
     What is not said stays as it was. ValueError if something is wrong with it.
     """
-    boot = boot_id(proc)
+    boot = processes(proc).boot_id()
     up_ns = uptime_ns() if up_ns is None else up_ns
     now_ms = time.time_ns() // 1_000_000 if now_ms is None else now_ms
     if state is None:
         # The process may be gone already.
         pid = cwd = ttl = None
-    started = process_start(pid, proc) if type(pid) is int and pid > 0 else None
+    started = processes(proc).start(pid) if type(pid) is int and pid > 0 else None
     record = Record(agent, session, state, reason, now_ms, up_ns, boot, now_ms, pid, started, clean_project(cwd), ttl)
     name = f"{hashlib.sha256(f'{agent} {session}'.encode()).hexdigest()}{SUFFIX}"
     with _prepared(folder or live_dir()) as opened, _locked(opened):

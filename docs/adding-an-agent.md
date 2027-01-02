@@ -138,6 +138,9 @@ The comments in [`source.py`](../src/stintd/source.py) describe each method. Onl
 | `follow`, `read`, `originals`, `many_sessions` | Reading transcripts, and leaving out what one copied from another |
 | `live`, `live_folders`, `own_process` | What running sessions do |
 
+`proc` stands for what the operating system says about processes. Pass it on to the functions of `stintd.processes`, and
+do not look into it: it is a folder on Linux only ([decision 22](decisions/0022-one-platform-layer.md)).
+
 ## Rules
 
 - [docs/events.md](events.md) says what each field of a turn, model call, and tool call means.

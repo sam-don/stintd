@@ -24,3 +24,4 @@ old one. Add a new one that replaces it.
 19. [Read Codex from its files, and count it from them](0019-codex-from-its-files.md)
 20. [Read Gemini CLI from its files, and its helper calls from its telemetry](0020-gemini-cli-from-its-files.md)
 21. [Read GitHub Copilot CLI from its files, and do not convert its credits](0021-copilot-cli-from-its-files.md)
+22. [One platform layer, and `proc` is opaque](0022-one-platform-layer.md)

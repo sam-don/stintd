@@ -1,6 +1,5 @@
 """Live state, replaying what running agents were seen to write."""
 
-import fcntl
 import json
 import os
 import sqlite3
@@ -48,13 +47,6 @@ class Live(Case):
 
     def seen(self, sessions):
         return [(s.session_id, s.state, s.reason, None if s.since_ms is None else s.since_ms - T0) for s in sessions]
-
-    def test_real_locks(self):
-        path = self.temp / "real.lock"
-        with path.open("w") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            self.assertEqual(live._holder(path, live.lock_holders()), os.getpid())
-        self.assertIsNone(live._holder(path, live.lock_holders()))
 
 
 class Antigravity(Live):

@@ -4,7 +4,6 @@ The CLI never migrates or writes state.db. Temporary tables hold sessions the
 database does not yet reflect, and a view joins both sets for the queries.
 """
 
-import os
 import sqlite3
 import time
 from dataclasses import dataclass, replace
@@ -17,6 +16,7 @@ from urllib.parse import quote
 from stintd import inputs, live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import label, remember
+from stintd.platforms import processes
 from stintd.source import SourceError
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
 from stintd.sync import STATE, state_dir
@@ -119,11 +119,9 @@ def project_matches(project, wanted):
 def service_running(directory):
     """Whether a stintd holds the lock, without taking it."""
     try:
-        inode = os.stat(Path(directory) / "lock").st_ino
-        held = live.lock_holders().get(inode, [])
+        return processes().locks().holder(Path(directory) / "lock") is not None
     except OSError:
         return False
-    return any(kind == "FLOCK" for kind, _, _ in held)
 
 
 def _connect_ro(path):

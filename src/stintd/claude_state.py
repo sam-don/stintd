@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from stintd.processes import process_start
+from stintd.platforms import PROC, processes
 from stintd.session import Session
 
 MAX_FILE_BYTES = 256 * 1024
@@ -63,7 +63,7 @@ def _load(path):
     return record if isinstance(record, dict) else None
 
 
-def read_session(path, proc=Path("/proc")):
+def read_session(path, proc=PROC):
     """The session in one <pid>.json, or None if its process has ended."""
     record = _load(path)
     if record is None or record.get("kind") in SKIPPED_KINDS:
@@ -73,10 +73,10 @@ def read_session(path, proc=Path("/proc")):
         return None
 
     pid = int(path.stem)
-    started = process_start(pid, proc)
-    recorded = _text(record.get("procStart"))
+    system, recorded = processes(proc), _text(record.get("procStart"))
     # A different start time means the pid now belongs to another program.
-    if started is None or (recorded is not None and recorded != started):
+    runs = system.start(pid) is not None if recorded is None else system.same_start(pid, recorded)
+    if not runs:
         return None
 
     state, reason = classify(record)
@@ -93,7 +93,7 @@ def read_session(path, proc=Path("/proc")):
     )
 
 
-def read_sessions(config=None, proc=Path("/proc")):
+def read_sessions(config=None, proc=PROC):
     """Return the sessions whose process is still running."""
     directory = (config or config_dir()) / "sessions"
     try:
