@@ -252,6 +252,11 @@ def split_arguments(data):
     return parts[:count], parts[count] if len(parts) > count else b""
 
 
+def program(data):
+    """The path by which a program was started, from KERN_PROCARGS2. It can be a link, and a title does not change it."""
+    return data[4:].partition(b"\0")[0]
+
+
 def variables(after):
     """The environment in the bytes after the arguments, or None if it is not known.
 
@@ -395,6 +400,18 @@ class MacProcesses(base.Processes):
             return _about(pid)[2]
         except OSError:
             return ""
+
+    def named(self, pid, names):
+        # The system takes the name of the file behind a link. Installers give that one another name, such as the version,
+        # and the link the name that people know. So the link counts too, and what the program calls itself.
+        if super().named(pid, names):
+            return True
+        try:
+            data = _started_with(pid)
+        except OSError:
+            return False
+        return any(os.fsdecode(os.path.basename(path)).startswith(names)
+                   for path in (program(data), *split_arguments(data)[0][:1]))
 
     def arguments(self, pid):
         try:

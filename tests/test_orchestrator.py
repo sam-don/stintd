@@ -963,7 +963,7 @@ class Saved(Case):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         self.claude_session(10, "s1", environ={"HC_TERMINAL_SOCKET": "x"})
         self.addCleanup(mock.patch.stopall)
-        mock.patch("stintd.live.claude_state.read_sessions", lambda folder, _: [
+        mock.patch("stintd.live.claude_state.read_sessions", lambda folder, *_: [
             s for s in [live.claude_state.read_session(folder / "sessions" / "10.json", self.proc)] if s]).start()
         store = self.store()
         collector = Collector(store, [Claude(self.claude)], origins=lambda sources: live.origins(sources, self.look()))

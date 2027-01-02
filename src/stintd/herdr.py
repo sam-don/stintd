@@ -17,7 +17,7 @@ from pathlib import Path
 
 from stintd import claude_state
 from stintd.platforms import processes
-from stintd.processes import PROC, above, below, command, environment, open_files, parents, process_start
+from stintd.processes import PROC, above, below, environment, named, open_files, parents, process_start
 from stintd.session import Session
 from stintd.transcript import as_count, as_dict, as_text
 
@@ -103,9 +103,9 @@ def identify(pid, proc=PROC):
     session = claude_state.read_session((Path(folder) if folder else claude_state.config_dir()) / "sessions" / f"{pid}.json", proc)
     if session:
         return session
-    paths, name = open_files(pid, proc), command(pid, proc)
+    paths = open_files(pid, proc)
     for agent, client, names, pattern in OPEN_FILES:
-        if names and not name.startswith(names):
+        if names and not named(pid, names, proc):
             continue
         ids = {match[1] for path in paths if (match := pattern.search(path)) and match.end() == len(path)}
         if len(ids) == 1:

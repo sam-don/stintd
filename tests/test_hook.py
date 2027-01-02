@@ -468,6 +468,24 @@ class Files(Case):
         self.assertEqual(found.pop("same"), "/work/39")
         self.assertEqual(sorted(found), [f"s{n}" for n in range(8)])
 
+    def test_the_lock_is_not_there_although_it_was_just_made(self):
+        """As macOS says now and then when several hooks make it at the same time."""
+        real, answers = os.open, []
+
+        def opened(path, *arguments, **more):
+            if path == ".lock" and answers:
+                answers.pop()
+                raise FileNotFoundError(errno.ENOENT, "made up", path)
+            return real(path, *arguments, **more)
+
+        with mock.patch.object(hook.os, "open", opened):
+            answers[:] = [None] * (hook.LOCK_TRIES - 1)
+            self.push()
+            self.assertEqual((self.seen(), answers), ([("s1", "working", None)], []))
+            # Something else is wrong, such as a folder that was removed.
+            answers[:] = [None] * hook.LOCK_TRIES
+            self.assertRaises(FileNotFoundError, self.push, 1)
+
     def test_it_does_not_wait_long_for_another(self):
         self.push()
         with open(self.folder / ".lock") as lock, mock.patch.object(hook, "LOCK_SECONDS", 0.05):

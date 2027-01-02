@@ -157,7 +157,7 @@ class Hooks(unittest.TestCase):
     def test_a_connection_to_another_computer_is_seen(self):
         # Connecting a UDP socket sends nothing. The address is one that is only for documentation.
         code = ("import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 9));"
-                "print(flush=True); input()")
+                "import sys; print(flush=True); sys.stdin.read()")
         for address, found in (("192.0.2.1", 1), ("127.0.0.1", 0)):
             with self.subTest(address=address), tempfile.TemporaryDirectory() as home, hooks.Watch(home) as watch:
                 process = subprocess.Popen([sys.executable, "-c", code, address], env={"HOME": home}, stdin=subprocess.PIPE,
@@ -286,6 +286,31 @@ class Hooks(unittest.TestCase):
             calls[0].update(ended=15)
             calls[1].update(live=calls[0]["live"])
         self.assertIn("the live state is", self.run_with(*hooks.ALLOWED, change=hidden)[0])
+
+
+class Agents(unittest.TestCase):
+    def test_only_what_runs_in_this_home_is_stopped(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as other:
+            programs = [subprocess.Popen([sys.executable, "-c", "import sys; print(flush=True); sys.stdin.read()"], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, env={**os.environ, "HOME": folder}) for folder in (home, other)]
+            try:
+                for program in programs:
+                    program.stdout.readline()
+                self.assertEqual(agents.running_in(home), [programs[0].pid])
+                # One that has ended counts as gone, also before its parent has asked for it.
+                agents.stop_leftovers(home)
+                self.assertEqual(agents.running_in(home), [])
+                self.assertIsNone(programs[1].poll())
+            finally:
+                for program in programs:
+                    program.communicate()
+
+    def test_what_an_agent_is_called(self):
+        sessions = [{"pid": os.getpid()}, {"pid": None}, {"pid": 2 ** 22 + 1}]
+        self.assertEqual(list(agents.names_of("claude", sessions).values()), [False])
+        with mock.patch.object(agents, "named", lambda pid, names: names == ("claude",)):
+            self.assertEqual(list(agents.names_of("claude", sessions).values()), [True])
+        self.assertEqual(agents.names_of("grok", sessions), {}, "stintd knows it by its locks")
 
 
 class GeminiTelemetry(unittest.TestCase):

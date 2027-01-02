@@ -11,7 +11,9 @@ import re
 from pathlib import Path
 
 from stintd.platforms import PROC, processes
+from stintd.processes import ran_at
 from stintd.session import Session
+from stintd.transcript import as_count
 
 MAX_FILE_BYTES = 256 * 1024
 PID_FILE = re.compile(r"[0-9]{1,10}\.json")
@@ -63,8 +65,23 @@ def _load(path):
     return record if isinstance(record, dict) else None
 
 
-def read_session(path, proc=PROC):
-    """The session in one <pid>.json, or None if its process has ended."""
+def _runs(pid, record, proc):
+    """Whether the process that wrote a record still runs, or None if it is not known."""
+    system, recorded = processes(proc), _text(record.get("procStart"))
+    if recorded is None and system.start_is_recorded:
+        return system.start(pid) is not None
+    # A different start time means the pid now belongs to another program.
+    same = system.same_start(pid, recorded) if recorded else None
+    if same is None:
+        same = ran_at(pid, as_count(record.get("startedAt")), proc)
+    return False if same is None and system.start(pid) is None else same
+
+
+def read_session(path, proc=PROC, unclear=None):
+    """The session in one <pid>.json, or None if its process has ended.
+
+    If nothing says whether it has ended, it is None too, and the path is added to the list `unclear`.
+    """
     record = _load(path)
     if record is None or record.get("kind") in SKIPPED_KINDS:
         return None
@@ -73,9 +90,9 @@ def read_session(path, proc=PROC):
         return None
 
     pid = int(path.stem)
-    system, recorded = processes(proc), _text(record.get("procStart"))
-    # A different start time means the pid now belongs to another program. One that cannot be read shows nothing either.
-    runs = system.start(pid) is not None if recorded is None else system.same_start(pid, recorded)
+    runs = _runs(pid, record, proc)
+    if runs is None and unclear is not None:
+        unclear.append(path)
     if not runs:
         return None
 
@@ -93,11 +110,11 @@ def read_session(path, proc=PROC):
     )
 
 
-def read_sessions(config=None, proc=PROC):
-    """Return the sessions whose process is still running."""
+def read_sessions(config=None, proc=PROC, unclear=None):
+    """Return the sessions whose process is still running. See read_session() for `unclear`."""
     directory = (config or config_dir()) / "sessions"
     try:
         paths = sorted(p for p in directory.iterdir() if PID_FILE.fullmatch(p.name))
     except FileNotFoundError:
         return []
-    return [session for path in paths if (session := read_session(path, proc))]
+    return [session for path in paths if (session := read_session(path, proc, unclear))]

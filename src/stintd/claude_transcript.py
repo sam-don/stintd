@@ -555,6 +555,8 @@ class Claude(Source):
 
     def __init__(self, config=None):
         super().__init__(config)
+        # What the last live() had to leave out.
+        self.live_problems = []
         self.config = self.directory
         self.root = self.config / "projects"
 
@@ -575,7 +577,10 @@ class Claude(Source):
     def live(self, proc=PROC):
         from stintd import live
 
-        return live.claude(self.directory, proc)
+        unclear = []
+        sessions = live.claude(self.directory, proc, unclear)
+        self.live_problems = [f"nothing says whether the program that wrote {path} still runs" for path in unclear]
+        return sessions
 
     def live_folders(self):
         return [self.directory / "sessions"]

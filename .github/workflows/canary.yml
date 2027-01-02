@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   agents:
-    name: newest ${{ matrix.agent }}
+    name: newest ${{ matrix.agent }}${{ matrix.runner && ' on macOS' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +28,14 @@ jobs:
             install: npm install --global --ignore-scripts --prefix "$HOME/.local" @github/copilot
           - agent: gemini-cli
             install: npm install --global --ignore-scripts --prefix "$HOME/.local" @google/gemini-cli
-    runs-on: ubuntu-24.04
+          # The agents that stintd is known to read there. Grok Build is missing for the same reason.
+          - agent: claude
+            runner: macos-latest
+            install: curl -fsSL https://claude.ai/install.sh | bash
+          - agent: antigravity
+            runner: macos-latest
+            install: curl -fsSL https://antigravity.google/cli/install.sh | bash
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

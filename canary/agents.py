@@ -18,10 +18,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-import fake_model  # noqa: E402
-
 SOURCE = Path(__file__).parents[1] / "src"
+sys.path[:0] = [str(Path(__file__).parent), str(SOURCE)]
+import fake_model  # noqa: E402
+from stintd import platforms  # noqa: E402
+from stintd.herdr import OPEN_FILES  # noqa: E402
+from stintd.processes import command, environment, named, parents  # noqa: E402
+
 PROMPT = "Run the canary command, then say how it went."
 # Where Gemini CLI writes its telemetry, in its home folder.
 TELEMETRY = ".gemini/stintd-telemetry.log"
@@ -156,14 +159,7 @@ def stintd(home, *args):
 
 def running_in(home):
     """The processes that have this home folder."""
-    mark, found = f"HOME={home}".encode(), []
-    for path in Path("/proc").glob("[0-9]*/environ"):
-        try:
-            if mark in path.read_bytes().split(b"\0"):
-                found.append(int(path.parent.name))
-        except OSError:
-            continue
-    return found
+    return [pid for pid in parents() if (environment(pid) or {}).get("HOME") == str(home)]
 
 
 def stop_leftovers(home, seconds=5):
@@ -214,6 +210,32 @@ def problems_with(events, statuses):
     return found
 
 
+def doctor_problems(agent, home):
+    """What `stintd doctor` says is wrong with an agent."""
+    try:
+        platforms.service_manager()
+    except platforms.Unsupported:
+        # It does not work here yet.
+        return []
+    out, _ = stintd(home, "doctor", "--json")
+    report = [c for c in json.loads(out)["checks"] if c["area"] == "agents" and c["name"] == agent]
+    return [f"doctor says: {c['message']}" for c in report if c["status"] != "ok"]
+
+
+def names_of(agent, sessions):
+    """{the name that the system gives the process of a session: whether stintd takes it for this agent}.
+
+    Empty for an agent that stintd knows in another way. On macOS an installer decides about the name.
+    """
+    names, found = tuple(name for of, _, some, _ in OPEN_FILES if of == agent for name in some or ()), {}
+    for pid in {s["pid"] for s in sessions if s["pid"]} if names else ():
+        known, name = named(pid, names), command(pid)
+        # One that has ended has no name.
+        if name:
+            found[name] = known
+    return found
+
+
 def check(agent, home):
     """Run one agent. Return (its version, problems, what helps to find the cause)."""
     command, prepare = AGENTS[agent]
@@ -228,7 +250,7 @@ def check(agent, home):
         try:
             version = subprocess.run([binary, "--version"], env=environment, capture_output=True, text=True,
                                      timeout=60, stdin=subprocess.DEVNULL).stdout.strip()
-            log, statuses = home / "output.log", set()
+            log, statuses, called = home / "output.log", set(), {}
             with log.open("w") as output:
                 process = subprocess.Popen([binary, *args], cwd=work, env=environment, stdin=subprocess.DEVNULL,
                                            stdout=output, stderr=subprocess.STDOUT)
@@ -236,7 +258,9 @@ def check(agent, home):
                 while process.poll() is None and time.monotonic() < deadline:
                     out, _ = stintd(home, "status", "--json")
                     try:
-                        statuses |= {s["state"] for s in json.loads(out)["sessions"] if s["agent"] == agent}
+                        sessions = [s for s in json.loads(out)["sessions"] if s["agent"] == agent]
+                        statuses |= {s["state"] for s in sessions}
+                        called |= names_of(agent, sessions)
                     except (ValueError, KeyError):
                         pass
                     time.sleep(0.3)
@@ -249,9 +273,9 @@ def check(agent, home):
             return version, [f"did not end within {TIMEOUT_SECONDS} seconds"], details
         if process.returncode:
             return version, [f"ended with code {process.returncode}"], details
-    out, errors = stintd(home, "doctor", "--json")
-    report = [c for c in json.loads(out)["checks"] if c["area"] == "agents" and c["name"] == agent]
-    problems = [f"doctor says: {c['message']}" for c in report if c["status"] != "ok"]
+    problems = doctor_problems(agent, home)
+    problems += [f"stintd does not know a process called {name}" for name, known in called.items() if not known]
+    version += f", its process is called {', '.join(sorted(called))}" if called else ""
     events = read_events(agent, home)
     details += "\n--- events\n" + "\n".join(map(json.dumps, events))
     problems += problems_with(events, statuses) + project_problems(events, work)
