@@ -770,10 +770,11 @@ class Wizard:
             if not manager.available():
                 raise RuntimeError(f"{manager.name} is not available, so use `stintd run` instead")
             try:
-                say(manager.install())
+                message = manager.install()
             except (OSError, RuntimeError, ValueError):
                 manager.forget_failed_install()
                 raise
+            say(message)
         except (OSError, RuntimeError, ValueError) as error:
             say(f"The service was not started: {error}\nThe settings are saved. "
                 "`stintd run` does the same work in the foreground.")

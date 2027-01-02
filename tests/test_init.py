@@ -488,6 +488,16 @@ class Service(InitCase):
         self.assertIn("made-up manager is not available, so use `stintd run` instead", self.out)
         self.assertEqual(self.manager.installs, 0)
 
+    def test_an_install_that_worked_stays_when_nobody_can_be_told(self):
+        def say(text=""):
+            if text == "stintd is running.":
+                raise OSError("made up")
+
+        with mock.patch.object(init, "say", say):
+            self.quiet("--mode", "local", "--install-service")
+        self.assertEqual(self.manager.installs, 1)
+        self.assertTrue(self.manager.there)
+
     def test_a_failed_install_does_not_look_installed(self):
         self.manager.error = RuntimeError("Failed to connect to bus")
         self.assertEqual(self.quiet("--mode", "local", "--install-service"), 0, self.err)

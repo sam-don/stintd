@@ -9,7 +9,7 @@ config_dir(environ)   where the settings are
 state_dir(environ)    where stintd keeps what it saves
 runtime_dir(environ)  the folder for the socket of the live view. It is only named, because clients ask too. None only
                       where XDG_RUNTIME_DIR is needed and not set, which the log then says. A folder whose name is too
-                      long for a socket is no None: opening the socket fails, and the log says why.
+                      long for a socket is not None: opening the socket fails, and the log says why.
 make_runtime_dir()    makes that folder, private to this user, if it belongs to stintd and not to the system. The
                       service asks this before it opens the socket. After an OSError there is no live view.
 service_manager()     the ServiceManager
