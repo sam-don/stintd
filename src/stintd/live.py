@@ -395,8 +395,9 @@ def codex(home=None, proc=PROC, source=None):
             else:
                 about, folder = look.about, look.folder
                 state, since = _codex_state(look, pid, proc)
-        elif paths.keys() & {other for other, holder in held.items() if holder == pid}:
+        elif pid and paths.keys() & {other for other, holder in held.items() if holder == pid}:
             # Nothing says yet whose thread this is. It can be a subagent of one that is known.
+            # Two unknown programs are not taken for the same one, because that would hide a session.
             continue
         session_id = session_of(about, thread)
         session = Session("codex", session_id, state, "native", None, since, pid, folder or as_text(about.get("cwd")),
@@ -435,8 +436,8 @@ def copilot(home=None, proc=PROC, source=None):
                 # The program has just ended, or nothing says when it started.
                 state, reason, since = "unknown", None, None
             elif (since or 0) < started // 1000 * 1000:
-                # From before any of the programs started, so it was cut off by a crash.
-                state, reason, since = "idle", None, None
+                # From before any of the programs started, so it was cut off by a crash. One that is not known can be older.
+                state, reason, since = "unknown" if None in pids else "idle", None, None
         # The program that has it open now, which may not be the one that made it.
         client = COPILOT_CLIENTS.get(about.get("last_client_name") or about.get("client_name"))
         found.append(Session(CopilotCli.agent, folder.name, state, "native", reason, since,

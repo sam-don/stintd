@@ -5,6 +5,7 @@ Interface asks the system that runs the tests, about real processes and locks, a
 
 import contextlib
 import fcntl
+import json
 import os
 import sqlite3
 import subprocess
@@ -19,11 +20,21 @@ import isolated  # noqa: F401
 import test_codex
 import test_copilot
 import test_live
-from stintd import live, platforms, processes
+from stintd import claude_state, live, platforms, processes
 from stintd.platforms import Held, linux
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 GONE = 2 ** 22 + 1
+
+
+def ticks(pid, later):
+    fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+    return str(int(fields[19]) + later * os.sysconf("SC_CLK_TCK"))
+
+
+# What Claude Code would write down about a process that started this many seconds later than this one.
+# It is not made with start(), because that can have another form. Each system adds its own.
+WRITTEN_DOWN = {"linux": ticks}
 
 
 def child(test, code="import sys; sys.stdin.read()", *arguments, **variables):
@@ -58,8 +69,11 @@ class Interface(unittest.TestCase):
         start = self.system.start(program.pid)
         self.assertIsInstance(start, str)
         self.assertEqual(self.system.start(program.pid), start)
-        self.assertTrue(self.system.same_start(program.pid, start))
-        self.assertFalse(self.system.same_start(program.pid, f"{start}0"))
+        written_down = WRITTEN_DOWN[sys.platform]
+        self.assertIs(self.system.same_start(program.pid, written_down(program.pid, 0)), True)
+        self.assertIs(self.system.same_start(program.pid, written_down(program.pid, 60)), False)
+        # None if the system can tell that this is no start at all.
+        self.assertFalse(self.system.same_start(program.pid, "made up"))
         # Linux says when the computer started in whole seconds.
         self.assertAlmostEqual(self.system.started_ms(program.pid) / 1000, before, delta=3)
         self.assertEqual(self.system.parents()[program.pid], os.getpid())
@@ -82,7 +96,9 @@ class Interface(unittest.TestCase):
 
     def gone(self, pid):
         self.assertIsNone(self.system.start(pid))
-        self.assertFalse(self.system.same_start(pid, "1"))
+        # Also when the text cannot be read, because it is gone in any case.
+        for recorded in (WRITTEN_DOWN[sys.platform](os.getpid(), 0), "made up"):
+            self.assertIs(self.system.same_start(pid, recorded), False)
         self.assertEqual(self.system.started_ms(pid), 0)
         self.assertNotIn(pid, self.system.parents())
         self.assertEqual(self.system.command(pid), "")
@@ -121,8 +137,8 @@ class Interface(unittest.TestCase):
 
     def test_who_has_a_database_open(self):
         path = self.temp / "some.db"
-        with self.assertRaises(FileNotFoundError):
-            self.system.locks().users(path)
+        with contextlib.suppress(FileNotFoundError):
+            self.assertEqual(self.system.locks().users(path), set())
         with closing(sqlite3.connect(path)) as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("CREATE TABLE t (n)")
@@ -162,6 +178,17 @@ class WhatProcStandsFor(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 3, ""))
 
+    def test_a_hook_says_that_it_cannot_save(self):
+        code = "import sys; sys.platform = 'plan9'; from stintd import hook; sys.exit(hook.main(sys.argv[1:]))"
+        for options, status, error in (
+                (["--help"], 0, ""),
+                (["--agent", "codex", "--session", "s1", "--state", "idle"], 1,
+                 "stintd: hook: cannot save: stintd does not support this on plan9 yet\n")):
+            done = subprocess.run([sys.executable, "-c", code, *options], env={**os.environ, "PYTHONPATH": str(SRC)},
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stderr), (status, error))
+            self.assertEqual("usage:" in done.stdout, status == 0)
+
 
 class LinuxLocks(unittest.TestCase):
     def test_each_kind_of_lock(self):
@@ -181,14 +208,51 @@ class LinuxLocks(unittest.TestCase):
             self.assertIsNone(locks.holder(index))
             self.assertEqual(locks.users(path), {8})
 
+    def test_a_holder_that_is_no_process_here(self):
+        with tempfile.NamedTemporaryFile() as file:
+            inode = os.stat(file.name).st_ino
+            # An agent can be process 1 in a container.
+            for pid, holder in ((1, 1), (0, None), (-1, None)):
+                locks = linux.LinuxLocks(f"1: FLOCK  ADVISORY  WRITE {pid} 00:21:{inode} 0 EOF\n")
+                self.assertEqual(locks.holder(file.name), Held(holder))
+
+
+class AnotherForm(linux.LinuxProcesses):
+    """A system where an agent writes down a start in another form than start() has, as on macOS."""
+
+    def start(self, pid):
+        return None if super().start(pid) is None else "another form"
+
+    def same_start(self, pid, recorded):
+        if self.start(pid) is None:
+            return False
+        return None if recorded == "made up" else recorded == "Sat Jan  2 06:12:40 2027"
+
+
+class WhatClaudeWroteDown(unittest.TestCase):
+    def test_a_start_in_another_form(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "7").mkdir()
+            (Path(temp) / "7" / "stat").write_text(f"7 (made up) S {'1 ' * 18}123 0\n")
+            path = Path(temp) / "7.json"
+            for recorded, shown in (("Sat Jan  2 06:12:40 2027", True), ("Sat Jan  2 06:12:41 2027", False),
+                                    ("another form", False), ("made up", False), (None, True)):
+                path.write_text(json.dumps({"sessionId": "s1", "status": "busy", "procStart": recorded}))
+                session = claude_state.read_session(path, AnotherForm(temp))
+                self.assertEqual(session is not None, shown, recorded)
+
 
 class HeldByNobodyKnowsWhom(linux.LinuxProcesses):
-    """A system that says that a file is locked, and not by whom."""
+    """A system that says that a file is locked, and not by whom. It knows that only for the processes in `known`."""
+
+    def __init__(self, folder, known=()):
+        super().__init__(folder)
+        self.known = known
 
     def locks(self):
         locks = super().locks()
         found = locks.holder
-        locks.holder = lambda path: found(path) and Held(None)
+        locks.holder = lambda path: (held := found(path)) and (held if held.pid in self.known else Held(None))
         return locks
 
     def start(self, pid):
@@ -214,8 +278,8 @@ class AnUnknownHolder(unittest.TestCase):
         finally:
             case.doCleanups()
 
-    def found(self, read, case):
-        return [(s.state, s.pid) for s in read(case.home, HeldByNobodyKnowsWhom(case.proc))]
+    def found(self, read, case, *known):
+        return [(s.state, s.pid) for s in read(case.home, HeldByNobodyKnowsWhom(case.proc, known))]
 
     def test_antigravity(self):
         with self.made_up(test_live.Antigravity) as case:
@@ -241,6 +305,28 @@ class AnUnknownHolder(unittest.TestCase):
             case.rollout.end(6)
             case.rollout.write()
             self.assertEqual(self.found(live.codex, case), [("idle", None)])
+
+    def test_codex_before_a_thread_has_a_file(self):
+        """Two programs that are not known are not one program that has both threads."""
+        with self.made_up(test_codex.State) as case:
+            case.open(case.rollout)
+            case.open(case.thread(2), pid=200)
+            case.rollout.write()
+            self.assertEqual(self.found(live.codex, case, 100, 200), [("idle", 100), ("idle", 200)])
+            self.assertEqual(self.found(live.codex, case), [("idle", None), ("idle", None)])
+            self.assertEqual(self.found(live.codex, case, 100), [("idle", 100), ("idle", None)])
+
+    def test_copilot_in_two_programs(self):
+        """A turn from before the known one started can be a turn of the other."""
+        with self.made_up(test_copilot.State) as case:
+            case.open(case.log)
+            case.open(case.log, pid=200, started=60)
+            case.log.asks(5, "turn-a", "Go")
+            case.log.write()
+            self.assertEqual(self.found(live.copilot, case, 100, 200), [("working", None)])
+            self.assertEqual(self.found(live.copilot, case, 200), [("unknown", None)])
+            # This one started before the turn, so it still runs, whoever the other is.
+            self.assertEqual(self.found(live.copilot, case, 100), [("working", None)])
 
     def test_copilot(self):
         with self.made_up(test_copilot.State) as case:

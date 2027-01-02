@@ -335,8 +335,8 @@ def add_arguments(parser):
 
 def run(args, up_ns=None):
     """Save what the arguments say. Return 0, or 1 with the reason on stderr."""
-    up_ns = uptime_ns() if up_ns is None else up_ns
     try:
+        up_ns = uptime_ns() if up_ns is None else up_ns
         session, cwd = args.session, args.cwd
         if args.stdin:
             about = _input(sys.stdin)
@@ -363,7 +363,12 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv):
-    up_ns = uptime_ns()
+    try:
+        # First, because it counts from its start.
+        up_ns = uptime_ns()
+    except OSError:
+        # run() asks again and says why, which --help does not need.
+        up_ns = None
     parser = Parser(prog="stintd hook", description="Say what an agent's session is doing.")
     add_arguments(parser)
     return run(parser.parse_args(argv), up_ns)

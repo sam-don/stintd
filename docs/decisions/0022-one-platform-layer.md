@@ -17,8 +17,10 @@ the clock that goes on while the computer sleeps. macOS has none of these files,
 - **A lock can be held by nobody knows whom.** `Held(pid=None)` means that a file is locked, and that the system does not say
   by which process. macOS can answer like that. Such a session is open, so it is shown, without a process id. Whether its
   turn was cut off is then unknown too.
-- The start of a process is a text that is only compared with another one from the same system. Each system knows in which
-  form an agent writes that down, which `same_start` compares.
+- **The start of a process has two forms.** `start` gives a text that is only compared with another answer of `start`.
+  `same_start` compares the process with what Claude Code wrote down, in the form it uses on that system. On Linux both are
+  clock ticks. On macOS Claude Code writes a date. `same_start` is `None` when that text cannot be read, which is not the
+  same as another process.
 - A system without a module fails when something is asked of it, with `Unsupported`. That is an `OSError`, so one agent does
   not hide the others.
 - What a system hides is unknown, not empty. `environment` is `None` then.

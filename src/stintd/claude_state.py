@@ -74,7 +74,7 @@ def read_session(path, proc=PROC):
 
     pid = int(path.stem)
     system, recorded = processes(proc), _text(record.get("procStart"))
-    # A different start time means the pid now belongs to another program.
+    # A different start time means the pid now belongs to another program. One that cannot be read shows nothing either.
     runs = system.start(pid) is not None if recorded is None else system.same_start(pid, recorded)
     if not runs:
         return None

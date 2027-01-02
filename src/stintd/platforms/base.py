@@ -33,7 +33,11 @@ class Locks:
         raise Unsupported()
 
     def users(self, database):
-        """The processes that have an SQLite database open. OSError if it has no index, so that none can have."""
+        """The processes that have an SQLite database open.
+
+        Where the database, or a file that SQLite keeps next to it while it is open, is missing, nobody has it open.
+        A system can say so with an empty set or with FileNotFoundError. Any other OSError means that it is not known.
+        """
         raise Unsupported()
 
 
@@ -41,11 +45,19 @@ class Processes:
     """What the system says about running processes. This is what `proc` stands for, wherever it is passed on."""
 
     def start(self, pid):
-        """When it started, as text to compare with another answer, or None if it is gone or has ended."""
+        """When it started, or None if it is gone or has ended.
+
+        The text only means something next to another answer of this method. What an agent wrote down is for
+        same_start().
+        """
         raise Unsupported()
 
     def same_start(self, pid, recorded):
-        """Whether the process runs and is the one whose start an agent wrote down, in the form used on this system."""
+        """Whether the process that runs now is the one whose start an agent wrote down.
+
+        `recorded` is the text that Claude Code writes on this system, which can be another form than that of start().
+        False if the process is gone or is another one. None if it runs and the text cannot be read, so nobody can tell.
+        """
         raise Unsupported()
 
     def started_ms(self, pid):

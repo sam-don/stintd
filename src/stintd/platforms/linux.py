@@ -32,7 +32,8 @@ class LinuxLocks(base.Locks):
             held = self.held.get(os.stat(path).st_ino, [])
         except OSError:
             return None
-        return next((base.Held(pid) for kind, pid, _ in held if kind == "FLOCK"), None)
+        # 0 or -1 is not a process that can be seen from here.
+        return next((base.Held(pid if pid > 0 else None) for kind, pid, _ in held if kind == "FLOCK"), None)
 
     def users(self, database):
         held = self.held.get(os.stat(f"{database}-shm").st_ino, [])
@@ -62,6 +63,7 @@ class LinuxProcesses(base.Processes):
         return found[19] if found and found[0] not in ("Z", "X") else None
 
     def same_start(self, pid, recorded):
+        # Agents write down the same ticks here, so there is no other form that cannot be read.
         started = self.start(pid)
         return started is not None and started == recorded
 
