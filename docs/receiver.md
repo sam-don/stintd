@@ -155,8 +155,8 @@ conversation. But Gemini CLI also calls models for work of its own, such as a we
 down](events.md#gemini-cli). Its log records have them. With its telemetry on, stintd adds these calls to what it
 reads from the files. Everything else in the telemetry is left out, because the files have it already.
 
-`stintd init` turns this on when it finds Gemini CLI, if you agree. Without questions it changes nothing, unless you ask
-for it:
+`stintd init` turns this on when it finds Gemini CLI, if you agree. A `.gemini` folder that only Antigravity uses does not
+count. Without questions it changes nothing, unless you ask for it:
 
 ```bash
 stintd init --non-interactive --mode local --gemini-telemetry on    # or off
@@ -202,7 +202,7 @@ What is added, by the `role` in the record `gemini_cli.api_response`:
 | `utility_compressor`, `utility_state_snapshot_processor` | Shortens a long conversation |
 | `utility_summarizer` | Makes a title, or shortens the output of a tool |
 | `utility_loop_detector`, `utility_next_speaker`, `utility_edit_corrector`, `utility_autocomplete`, `utility_fast_ack_helper` | Other small checks and answers |
-| `subagent`, with a `prompt_id` that starts with `conseca-policy-` | Checks whether a tool is safe |
+| `subagent`, with the `prompt_id` `conseca-policy-generation` or `conseca-policy-enforcement` | Checks whether a tool is safe |
 
 - `main` and every other `subagent` are in the files. A role that is not in this table is left out too, because its calls could be
   in the files. Versions of Gemini CLI without `role` add nothing.
