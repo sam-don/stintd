@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 import tomllib
 import unittest
@@ -731,7 +732,8 @@ class Fails(PluginCase):
     def test_live_state(self):
         self.replace(f"def live(self, proc=None): {RAISE}")
         (self.home / ".claude" / "sessions").mkdir()
-        (self.home / ".claude" / "sessions" / f"{os.getpid()}.json").write_text(json.dumps({"sessionId": "real", "status": "busy"}))
+        (self.home / ".claude" / "sessions" / f"{os.getpid()}.json").write_text(json.dumps(
+            {"sessionId": "real", "status": "busy", "startedAt": time.time_ns() // 1_000_000}))
         for change, problem in (
             (RAISE, "KeyError"), ("return None", "TypeError"), ("return ['x']", "is a str, not a Session"),
             ("raise SystemExit", "SystemExit"), ("raise BaseException('SECRET')", "BaseException in fake_plugin"),
