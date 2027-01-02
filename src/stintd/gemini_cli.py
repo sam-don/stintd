@@ -329,8 +329,10 @@ class _Parser:
         if len(found) == 1:
             [tool] = found
             return Link(tool.turn and tool.turn.id, tool.id, tool.helper_name)
-        turns = [turn.id for turn in self.prompts if turn.start_ns <= start_ns]
-        return Link(turns[-1] if turns else None, sure=all(tool.end_ns for tool in found))
+        turn = next((turn for turn in reversed(self.prompts) if turn.start_ns <= start_ns), None)
+        # In older versions any tool of the turn that still runs can turn out to be the one.
+        found = found or [tool for tool in self.tools.values() if tool.turn is turn and tool.start_ns <= start_ns]
+        return Link(turn and turn.id, sure=all(tool.end_ns for tool in found))
 
     def snapshot(self, project=None, link=None):
         out = replace(self.out, turns=[], model_calls=[], tool_calls=[])
@@ -483,7 +485,8 @@ class GeminiCli(Source):
                 parser = follower.read()
             except OSError:
                 continue
-            follower.forget(parser.snapshot().events())
+            # A tool that still runs stays, because only its end can say that it launched a subagent.
+            follower.forget([event for event in parser.snapshot().events() if event.type != "tool_call" or event.end_ns])
             self._parents[parent] = follower
             if len(self._parents) > MAX_PARENTS:
                 del self._parents[next(iter(self._parents))]

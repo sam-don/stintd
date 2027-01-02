@@ -224,8 +224,9 @@ either way.
 - When Gemini CLI shortens a long conversation, it writes the last messages again with new ids. Those are not new turns.
 - A session started with `--session-file` begins with a copy of another one. The copy keeps its ids and counts once. If
   the conversation was shortened before, its last turn can count twice, but never its tokens.
-- While several subagents run at once, nothing says which is which. So their calls are saved up to ten minutes later. If
-  it is still not known then, `subagent_name` and `parent_tool_id` are `null`.
+- While several subagents run at once, nothing says which is which. In older versions the same goes for one subagent, until
+  the tool that launched it ends. So their calls are saved up to ten minutes later. If it is still not known then,
+  `subagent_name` and `parent_tool_id` are `null`.
 - `project` is from the file `.project_root` beside the sessions, and only when it agrees with the hash in the
   session. Folders from older versions do not have one.
 - The cost is an estimate at Google's public API price for text, not what a subscription charges. Google's page has no

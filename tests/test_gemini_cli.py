@@ -630,6 +630,25 @@ class Helpers(Case):
         chat.write()
         self.assertEqual((self.call(60).subagent_name, self.call(60).parent_tool_id), ("codebase_investigator", "a1/t1"))
 
+    def test_a_tool_of_an_older_version_that_was_seen_while_it_ran(self):
+        """Nothing says that it launches a subagent until it has ended."""
+        chat = self.launcher(("t1", "codebase_investigator", {"objective": "SECRET"}))
+        helper, store = self.helper(60, 3, 50), self.store()
+        call = self.call(60)
+        self.assertEqual((call.turn_id, call.subagent_name, call.parent_tool_id, call.complete), ("p1", None, None, False))
+        # So its calls wait.
+        self.collect(store, START + 5 * SECOND)
+        self.assertNotIn("h60-a", repr(saved(store)["model_calls"]))
+        chat.end("a1", 9, {"t1": ("success", "ok")}, agentId=gemini_id(60))
+        chat.write()
+        helper.answer("h60-b", 8, "ok", gemini_usage(7, 0, 1))
+        helper.write()
+        for call in (call for call in self.of("model_call") if call.subagent_id):
+            self.assertEqual((call.turn_id, call.subagent_name, call.parent_tool_id, call.complete),
+                             ("p1", "codebase_investigator", "a1/t1", True))
+        self.collect(store)
+        self.assertEqual(store.db.execute("SELECT id FROM model_calls ORDER BY id").fetchall(), [("a1",), ("h60-a",), ("h60-b",)])
+
     def test_without_the_session_that_launched_it(self):
         helper = self.helper(60, 3, 50)
         call = self.call(60)
