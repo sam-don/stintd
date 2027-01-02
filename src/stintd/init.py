@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from stintd import cli, doctor, systemd
+from stintd import cli, doctor, gemini_cli, gemini_telemetry, systemd
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
 from stintd.sender import check_url
@@ -74,6 +74,9 @@ def add_arguments(parser):
     parser.add_argument("--otlp-receiver", choices=("on", "off"),
                         help="let programs on this computer send their telemetry to stintd (default: off)")
     parser.add_argument("--otlp-receiver-port", type=int, help=f"its port (default: {DEFAULT_RECEIVER_PORT})")
+    parser.add_argument("--gemini-telemetry", choices=("on", "off"),
+                        help="change Gemini CLI's settings so that it writes the calls that its session files do not have to a "
+                             "file for stintd, or undo that")
     parser.add_argument("--clear-backend", action="store_true", help="let --mode local remove the saved addresses")
     parser.add_argument("--install-service", action="store_true", help="install and start the background service")
 
@@ -189,6 +192,8 @@ class Wizard:
         self.old_urls = {signal: draft.url(signal) for signal in SIGNALS}
         # A new token for the receiver, to show once it is saved.
         self.token = None
+        # The settings of Gemini CLI, one for each of its folders.
+        self.gemini = []
 
     # Questions
 
@@ -560,6 +565,119 @@ class Wizard:
         if on and self.asks:
             self.receiver_token()
 
+    def gemini_cli(self):
+        """Have Gemini CLI write down the calls that its session files do not have. Only a yes changes its settings."""
+        counted = gemini_telemetry.counted(self.draft)
+        self.find_gemini(counted)
+        # If nothing reads the file, nothing keeps it small either.
+        wanted = self.ask_gemini() if counted else False
+        for settings in self.gemini:
+            if wanted:
+                settings.turn_on()
+            elif wanted is not None and settings.is_on:
+                settings.turn_off()
+
+    def find_gemini(self, counted):
+        """Read the settings of Gemini CLI, if it is here."""
+        given, config = self.args.gemini_telemetry, self.draft.load()
+        folders = [path for _, path in resolved_directories("gemini-cli", config) if folder_problem(path) is None]
+        try:
+            if given is None:
+                # The Antigravity apps keep their files in the same folder.
+                folders = [path for path in folders if (path / gemini_cli.STORE).is_dir() or any(
+                    (path / name).exists() for name in (gemini_telemetry.FILE, gemini_telemetry.BACKUP))]
+            self.gemini = [gemini_telemetry.GeminiSettings(path) for path in dict.fromkeys(folders)]
+        except (OSError, ValueError) as error:
+            if given is not None:
+                raise
+            if self.asks and counted:
+                say(f"\nGemini CLI\n{error}. {cli.RECEIVER_HELP}#gemini-cli says how to do it by hand.")
+            return
+        if given != "on":
+            return
+        if not config.sources["gemini-cli"].enabled:
+            raise ValueError("--gemini-telemetry on needs the source gemini-cli, which is disabled")
+        if not counted:
+            raise ValueError("--gemini-telemetry on is for an agent that is counted from its files. "
+                             "`stintd config input unset gemini-cli` goes back to them")
+        if not self.gemini:
+            raise ValueError("--gemini-telemetry on needs Gemini CLI, and its folder was not found")
+
+    def ask_gemini(self):
+        """Whether Gemini CLI may write its telemetry for stintd. None leaves it as it is."""
+        given, was_on = self.args.gemini_telemetry, any(settings.is_on for settings in self.gemini)
+        if not self.gemini or given is None and not self.asks:
+            return None
+        if given == "off":
+            return False
+        self.explain_gemini()
+        others = []
+        for settings in self.gemini:
+            if settings.sends_to(self.draft.receiver()[1]):
+                say("Gemini CLI now sends its telemetry to stintd's receiver. The file takes its place.")
+            elif other := settings.elsewhere():
+                others.append(other)
+                say(f"Gemini CLI now sends its telemetry to {other}. That would stop.")
+        if given == "on":
+            return True
+        if was_on:
+            return self.confirm("Keep the telemetry of Gemini CLI for stintd on?", True)
+        return self.confirm("Turn on the telemetry of Gemini CLI for stintd?", not others)
+
+    def explain_gemini(self):
+        """Why the telemetry is needed, everything that a yes changes, and how to undo it."""
+        say("\nGemini CLI\n"
+            "Why: Gemini CLI's session files leave out its helper calls: web search and fetch, routing, compression, and "
+            "summaries. Without its telemetry, the tokens and costs of those calls are missing. With it, stintd adds only "
+            "those calls, so nothing is counted twice.\n"
+            "What changes:")
+        for settings in self.gemini:
+            say(f"  {settings.path} is edited. In its telemetry block:")
+            say(f"    enabled true, target local, outfile {settings.outfile}")
+            if settings.logs_prompts:
+                say("    logPrompts stays on, as you set it, so the file will have your prompts")
+            else:
+                say("    logPrompts false, so prompts are not logged")
+            if gemini_telemetry.REMOVED in settings.block:
+                say(f"    removed: {gemini_telemetry.REMOVED}")
+            if settings.saved is not None or not settings.is_on:
+                say(f"  {settings.backup} keeps the file as it was")
+            say(f"  Gemini CLI writes its telemetry to {settings.telemetry}, and sends it nowhere")
+        say("    Only you can read it. It also has Gemini CLI's command line, with the prompt of `gemini -p`, and its system "
+            "instructions. stintd keeps none of that\n"
+            "    stintd empties it after reading it. While stintd does not run, the file grows, and Gemini CLI works as usual\n"
+            f"Undo: {gemini_telemetry.undo_command(self.draft)}")
+
+    def gemini_state(self):
+        """What becomes of the telemetry of Gemini CLI, for the summary."""
+        for settings in self.gemini:
+            if settings.changed:
+                say(f"  {'gemini-cli':<12}  telemetry for stintd {'on' if settings.will_be_on else 'off'}, in {settings.path}")
+
+    def save(self):
+        """Write everything that changed, or nothing."""
+        done = []
+        try:
+            for settings in self.gemini:
+                if settings.changed:
+                    done.append(settings)
+                    settings.save()
+            self.draft.save()
+        except BaseException:
+            try:
+                for settings in done:
+                    settings.revert()
+            except OSError as error:
+                raise ValueError(f"saving failed, and {settings.path} could not be put back: {error.strerror}. The file as it "
+                                 f"was may be in {settings.backup}") from None
+            raise
+        if self.draft.changed():
+            say(f"Saved in {self.draft.directory}.")
+        for settings in done:
+            say(f"Changed {settings.path}. Gemini CLI reads it when it starts.")
+        if names := done and gemini_telemetry.variables():
+            say(f"These variables are set, and Gemini CLI prefers them to its settings: {', '.join(names)}")
+
     def receiver_token(self):
         """Offer a token while the receiver is new, because no program has to change for it yet."""
         if self.draft.receiver_token():
@@ -624,6 +742,7 @@ class Wizard:
         if config.otlp_receiver:
             token = "with a token" if config.otlp_receiver_token else "without a token"
             say(f"  {'receiver':<12}  http://127.0.0.1:{config.otlp_receiver_port} ({token})")
+        self.gemini_state()
         off = [source_id for source_id in source_ids() if not config.sources[source_id].enabled]
         if off:
             say(f"  {'disabled':<12}  {', '.join(off)}")
@@ -746,17 +865,17 @@ def prepare(args):
     wizard.backend()
     wizard.privacy()
     wizard.receiver()
+    wizard.gemini_cli()
     problem = wizard.conflict()
     if problem:
         raise ValueError(problem)
     wizard.summary()
-    if not draft.changed():
+    if not draft.changed() and not any(settings.changed for settings in wizard.gemini):
         say("Nothing to change.")
     elif wizard.asks and not wizard.confirm("Save these settings?", True):
         return None
     else:
-        draft.save()
-        say(f"Saved in {draft.directory}.")
+        wizard.save()
         wizard.show_token()
     return wizard
 

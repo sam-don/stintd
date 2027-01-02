@@ -11,15 +11,20 @@ import json
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
+import otlp_payloads
 from stintd.antigravity import LOG, AntigravityAcp
 from stintd.claude_transcript import find, read, remove_copies
 from stintd.codex import Codex
 from stintd.copilot import CopilotCli
 from stintd.events import to_json
+from stintd.gemini_cli import GeminiCli
 from stintd.grok_sdk import GrokSdk, database
+from stintd.otlp_in import decode
+from stintd.otlp_rows import Batch
+from stintd.otlp_source import OtlpSource, Spool
 from stintd.pricing import use as use_prices
 from stintd.transcript import parse_time
 from test_agents import proto
@@ -32,6 +37,7 @@ ACP_SOURCE = ACP / "providers" / "antigravity"
 GROK_SDK = Path(__file__).parent / "fixtures" / "grok-sdk"
 CODEX = Path(__file__).parent / "fixtures" / "codex"
 COPILOT = Path(__file__).parent / "fixtures" / "copilot-cli"
+GEMINI = Path(__file__).parent / "fixtures" / "gemini-cli"
 MAIN, FORK, OLD = "session-main", "session-a-fork", "session-old"
 
 
@@ -984,6 +990,331 @@ def write_copilot():
     (COPILOT / "expected.jsonl").write_text(copilot_events(COPILOT), encoding="utf-8")
 
 
+# Gemini CLI. One file for each session and each subagent, below a folder for each project.
+
+def gemini_id(number):
+    return f"{number:08}-0000-4000-8000-000000000000"
+
+
+G_DEMO, G_TEAM, G_IMPORT, G_OLD, G_SHORT, G_FIND, G_CHECK = map(gemini_id, range(1, 8))
+G_MODEL = "gemini-3.5-flash-lite"
+
+
+def gemini_usage(asked, cached, output, thoughts=0, tool=0):
+    return {"input": asked, "output": output, "cached": cached, "thoughts": thoughts, "tool": tool,
+            "total": asked + output + thoughts + tool}
+
+
+def gemini_result(tool_id, name, output, key="output"):
+    return [{"functionResponse": {"id": tool_id, "name": name, "response": {key: output}}}]
+
+
+class Chat:
+    """A session, written the way Gemini CLI 0.74.1 does."""
+
+    def __init__(self, home, session, when, folder="demo", cwd="/work/demo", parent=None, **about):
+        self.project = home / "tmp" / folder
+        self.cwd, chats = cwd, self.project / "chats"
+        self.path = chats / parent / f"{session}.jsonl" if parent else \
+            chats / f"session-{at(when)[:16].replace(':', '-')}-{session[:8]}.jsonl"
+        self.header = {"sessionId": session, "projectHash": hashlib.sha256((cwd or "/work/gone").encode()).hexdigest(),
+                       "startTime": at(when), "lastUpdated": at(when), "kind": "subagent" if parent else "main", **about}
+        self.rows, self.answers = [], {}
+
+    def change(self, when, **values):
+        self.rows.append({"$set": values or {"lastUpdated": at(when)}})
+
+    def say(self, kind, row_id, when, content, **more):
+        """One message. What is new is always followed by the time."""
+        row = {"id": row_id, "timestamp": at(when), "type": kind, "content": content, **more}
+        self.rows.append(row)
+        self.change(when)
+        return row
+
+    def context(self, when):
+        # Its id comes from its text, so every session of a project has the same one.
+        self.say("user", "context", when, [{"text": "<session_context>\nSECRET context\n</session_context>"}])
+
+    def ask(self, row_id, when, text, **more):
+        self.say("user", row_id, when, [{"text": text}], **more)
+
+    def answer(self, row_id, when, text="", usage=None, model=G_MODEL, tools=()):
+        """`tools` are (id, name, arguments). They come a moment after the answer, in a new copy of it."""
+        row = self.say("gemini", row_id, when, text, thoughts=[{"subject": "SECRET", "description": "thought", "timestamp": at(when)}],
+                       tokens=usage, model=model)
+        self.answers[row_id] = row
+        if tools:
+            row = self.again(row_id, toolCalls=[
+                {"id": tool_id, "name": name, "args": args, "status": "scheduled", "timestamp": at(when), "displayName": name,
+                 "description": "SECRET description", "renderOutputAsMarkdown": False} for tool_id, name, args in tools])
+        return row
+
+    def again(self, row_id, **more):
+        self.answers[row_id] = {**self.answers[row_id], **more}
+        self.rows.append(self.answers[row_id])
+        return self.answers[row_id]
+
+    def end(self, row_id, when, results, returned=True, **more):
+        """The tools of an answer end. `results` are {id: (status, output)}."""
+        tools, parts = [], []
+        for tool in self.answers[row_id]["toolCalls"]:
+            if tool["id"] in results:
+                status, output = results[tool["id"]]
+                result = gemini_result(tool["id"], tool["name"], output, "output" if status == "success" else "error")
+                tool = {**tool, "status": status, "timestamp": at(when), "result": result, "resultDisplay": "SECRET display", **more}
+                parts += result
+            tools.append(tool)
+        self.again(row_id, toolCalls=tools)
+        if returned:
+            self.say("user", f"{row_id}-back", when, parts)
+
+    def shorten(self, when, number, kept=()):
+        """The conversation is summarised. What is left of it is written again, with new ids and the time of now."""
+        before = [row["id"] for row in self.rows if row.get("type") in ("user", "gemini")]
+        self.change(when, sessionId=self.header["sessionId"])
+        copies = [("user", "SECRET summary"), ("gemini", "Got it. Thanks for the additional context!"), *kept]
+        for place, (kind, text) in enumerate(copies):
+            self.rows.append({"id": f"copy-{number}-{place}", "timestamp": at(when), "type": kind, "content": [{"text": text}]})
+        self.rows.append({"$patch": {"removeIds": list(dict.fromkeys(before))}})
+        self.change(when)
+
+    def write(self, tail=""):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.cwd:
+            (self.project / ".project_root").write_text(self.cwd, encoding="utf-8")
+        lines = [json.dumps(row, ensure_ascii=False) + "\n" for row in (self.header, *self.rows)]
+        self.path.write_text("".join(lines) + tail, encoding="utf-8")
+        return self.path
+
+    def write_old(self):
+        """One JSON object, with the newest copy of each message, as older versions did."""
+        messages = {row["id"]: row for row in self.rows if "type" in row}
+        path = self.path.with_suffix(".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**self.header, "messages": list(messages.values())}, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+
+def gemini_copy(chat, home, session, when):
+    """What `--session-file` makes of a session: a new one that begins with the same messages."""
+    copy = Chat(home, session, when)
+    copy.path = copy.path.with_name(f"session-1767322800000-{session[:8]}.jsonl")
+    copy.rows = [{"id": "import-1", "timestamp": at(when), "type": "info", "content": "SECRET path"}]
+    copy.rows += {row["id"]: row for row in chat.rows if "type" in row}.values()
+    copy.change(when, sessionId=session)
+    return copy
+
+
+def make_gemini(home):
+    """Sessions of Gemini CLI, with what goes wrong in practice. SECRET marks what must never be kept."""
+    demo = Chat(home, G_DEMO, 0)
+    demo.context(1)
+    demo.ask("p1", 2, "SECRET file\nGröße prüfen ✓", displayContent=[{"text": "Größe prüfen ✓"}])
+    demo.answer("a1", 4, "Looking.", gemini_usage(1000, 0, 40, 10), tools=[("t1", "run_shell_command", {"command": "ls"})])
+    demo.end("a1", 7, {"t1": ("success", "one\ntwo")})
+    # What the search read is not in the prompt. Its own model call is not written down.
+    demo.answer("a2", 9, "", gemini_usage(1200, 1000, 20, 5, 300), tools=[
+        ("t2", "google_web_search", {"query": "größe"}), ("t3", "read_file", {"file_path": "gone"})])
+    demo.end("a2", 12, {"t2": ("success", "found"), "t3": ("error", "no such file")})
+    demo.answer("a3", 14, "Done ✓", gemini_usage(1500, 1200, 8))
+    # Esc, before there was an answer. Gemini CLI takes the request back.
+    demo.ask("p2", 20, "never mind")
+    demo.rows.append({"$rewindTo": "p2"})
+    demo.change(21)
+    # The user refused the tool.
+    demo.ask("p3", 30, "remove it")
+    demo.answer("a4", 32, "", gemini_usage(1600, 1500, 9), tools=[("t4", "run_shell_command", {"command": "rm x"})])
+    demo.end("a4", 35, {"t4": ("cancelled", "the user said no")})
+    # A command that the user ran. It is only context for what comes next.
+    demo.ask("shell", 38, "I ran the following shell command: SECRET")
+    demo.ask("p4", 40, "a long one")
+    demo.answer("a5", 42, "", gemini_usage(250_000, 0, 10), "gemini-3.1-pro-preview", [("t5", "read_file", {"file_path": "a"})])
+    demo.end("a5", 43, {"t5": ("success", "text")}, returned=False)
+    demo.shorten(50, 1, [("user", "SECRET a long one"), ("gemini", "SECRET copy")])
+    demo.say("user", "a5-back", 51, gemini_result("t5", "read_file", "text"))
+    # No price, an answer with nothing in it, and numbers that contradict each other.
+    demo.answer("a6", 53, "", gemini_usage(900, 0, 10), "made-up-model", [("t6", "list_directory", {})])
+    demo.end("a6", 54, {"t6": ("success", "")})
+    demo.rows.append({"id": "a7", "timestamp": at(55), "type": "gemini", "content": [], "thoughts": [], "tokens": gemini_usage(950, 0, 0)})
+    demo.change(55)
+    demo.ask("nudge", 56, "[System: You successfully executed a tool but returned an empty response. SECRET]")
+    demo.answer("a8", 58, "Yes.", gemini_usage(10, 50, 1))
+    demo.change(59, summary="Größe")
+    # It still runs.
+    demo.ask("p5", 60, "and now?")
+    demo.answer("a9", 62, "", gemini_usage(1000, 0, 5), tools=[("t7", "run_shell_command", {"command": "sleep 9"})])
+    demo.write('[]\n\n{"id":"a10","timest')
+
+    team = Chat(home, G_TEAM, 100, "api", "/work/api")
+    team.context(101)
+    team.ask("p6", 102, "find it")
+    team.answer("b1", 104, "", gemini_usage(2000, 0, 30), "gemini-3-flash-preview", [
+        ("t1", "invoke_agent", {"agent_name": "codebase_investigator", "prompt": "find it"}),
+        ("t2", "invoke_agent", {"agent_name": "generalist", "prompt": "check it"})])
+    # The first one has ended. The second one runs, and nothing says yet which of the files it has.
+    team.end("b1", 115, {"t1": ("success", "here")}, returned=False)
+    team.again("b1", toolCalls=[{**tool, **({"agentId": G_FIND} if tool["id"] == "t1" else {})} for tool in team.answers["b1"]["toolCalls"]])
+    team.write()
+    for session, when, text in ((G_FIND, 105, "SECRET task"), (G_CHECK, 106, "SECRET check")):
+        helper = Chat(home, session, when, "api", "/work/api", parent=G_TEAM, directories=["/work/api"])
+        helper.ask(f"{session[:8]}-p", when, text)
+        helper.answer(f"{session[:8]}-a", when + 3, "", gemini_usage(700, 100, 7), tools=[("t1", "read_file", {"file_path": "b"})])
+        helper.end(f"{session[:8]}-a", when + 4, {"t1": ("success", "b")})
+        helper.answer(f"{session[:8]}-b", when + 8, "", gemini_usage(800, 700, 9), tools=[("t2", "complete_task", {"result": "here"})])
+        helper.end(f"{session[:8]}-b", when + 8, {"t2": ("success", "here")})
+        helper.write()
+
+    # What was in the other session counts there. What the user added counts here.
+    short = Chat(home, G_SHORT, 200)
+    short.ask("p7", 202, "hello")
+    short.answer("c1", 203, "Hi.", gemini_usage(100, 0, 2))
+    short.ask("p8", 205, "go on")
+    short.answer("c2", 206, "", gemini_usage(110, 0, 3), tools=[("t1", "list_directory", {})])
+    short.write()
+    imported = gemini_copy(short, home, G_IMPORT, 300)
+    imported.ask("p9", 302, "once more")
+    imported.answer("c3", 304, "Hi again.", gemini_usage(120, 100, 4), "gemini-2.5-pro")
+    imported.write()
+
+    # An older version, which did not write the folder down. The session went on in a newer one.
+    old = Chat(home, G_OLD, 400, "0" * 64, None, summary="Old")
+    old.say("user", "p10", 402, "an old one")
+    old.answer("d1", 404, "", gemini_usage(300, 0, 6), "gemini-2.5-flash-lite", [("t1", "read_file", {"file_path": "c"})])
+    old.end("d1", 405, {"t1": ("success", "c")})
+    old.answer("d2", 407, "Old answer.", gemini_usage(400, 300, 7), "gemini-2.5-flash-lite")
+    old.write_old()
+    newer = Chat(home, G_OLD, 400, "0" * 64, None, summary="Old")
+    newer.rows = list({row["id"]: row for row in old.rows if "type" in row}.values())
+    newer.change(500, sessionId=G_OLD)
+    newer.ask("p11", 501, "and a new one")
+    newer.answer("d3", 503, "New answer.", gemini_usage(500, 400, 8))
+    newer.write()
+    # Not sessions.
+    (old.path.parent / f"{old.path.name}.unreadable-1767322800000").write_text("SECRET")
+    (home / "tmp" / "demo" / "logs.json").write_text('[{"message": "SECRET"}]')
+
+
+def gemini_events(home):
+    source = GeminiCli(home)
+    return "".join(to_json(e) + "\n" for _, t in source.originals([source.read(p) for p in source.find()]) for e in t.events())
+
+
+def gemini_record(event, when, **attributes):
+    """A log record, `when` seconds after the first session began. Attribute names have __ for a dot."""
+    time = at(int(when), round(when % 1 * 1000))
+    values = {"event.name": event, "event.timestamp": time, **{name.replace("__", "."): v for name, v in attributes.items()}}
+    return {"timeUnixNano": str(parse_time(time)), "body": {"stringValue": "SECRET body"}, "attributes": otlp_payloads.pairs(values)}
+
+
+def gemini_response(session, when, role, usage, model=G_MODEL, prompt=None, took=1000):
+    """The two records of one request. `usage` is from gemini_usage()."""
+    about = {"session__id": session, "interactive": True, "user__email": "SECRET@example.invalid"}
+    return [
+        gemini_record("gemini_cli.api_response", when, **about, model=model, duration_ms=took, input_token_count=usage["input"],
+                      output_token_count=usage["output"], cached_content_token_count=usage["cached"],
+                      thoughts_token_count=usage["thoughts"], tool_token_count=usage["tool"], total_token_count=usage["total"],
+                      prompt_id=prompt or f"{session}########1", status_code=200, finish_reasons=["stop"], role=role),
+        gemini_record("gen_ai.client.inference.operation.details", when, **about, gen_ai__usage__input_tokens=usage["input"],
+                      gen_ai__usage__output_tokens=usage["output"], gen_ai__request__model=model),
+    ]
+
+
+def gemini_request(*records):
+    return otlp_payloads.logs(*records, service="gemini-cli")
+
+
+def gemini_repeated(home):
+    """The records of the calls that are in the files too."""
+    records = []
+    for path in sorted(home.glob("tmp/*/chats/**/*.jsonl")):
+        rows = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            with suppress(ValueError):
+                rows.append(json.loads(line))
+        header, calls = rows[0], {}
+        for row in rows:
+            # A session that was copied or went on begins with answers from before. Those were not requested again.
+            if isinstance(row, dict) and row.get("model") and row["timestamp"] >= header["startTime"]:
+                calls[row["id"]] = row
+        helper = header["kind"] == "subagent"
+        for row in calls.values():
+            records += gemini_response(
+                path.parent.name if helper else header["sessionId"], (parse_time(row["timestamp"]) - parse_time(at(0))) / otlp_payloads.SECOND,
+                "subagent" if helper else "main", row["tokens"], row["model"], f"{path.stem}#0" if helper else None)
+    return records
+
+
+def gemini_helpers():
+    """The records of calls that are in no file: those that Gemini CLI makes for itself."""
+    return [
+        # It picks a model before it writes the request of the user down.
+        *gemini_response(G_DEMO, 1.5, "utility_router", gemini_usage(400, 0, 6, 20), took=900),
+        *gemini_response(G_DEMO, 11, "utility_tool", gemini_usage(60, 0, 70, 0, 900), "gemini-3-flash-preview"),
+        *gemini_response(G_DEMO, 46, "utility_compressor", gemini_usage(250_100, 1000, 300), took=3000),
+        # The second request checks the summary.
+        *gemini_response(G_DEMO, 49, "utility_compressor", gemini_usage(250_500, 250_000, 310), took=2000, prompt=f"{G_DEMO}-verify"),
+        *gemini_response(G_TEAM, 109, "utility_tool", gemini_usage(50, 0, 5), "gemini-3-flash-preview", f"{G_FIND}#0"),
+        # The check of a command. Its role is wrong, but no subagent ran.
+        *gemini_response(G_TEAM, 103, "subagent", gemini_usage(80, 0, 8), "gemini-2.5-flash", "conseca-policy-generation"),
+    ]
+
+
+def gemini_failed():
+    """An answer that Gemini CLI could not use, so it asked again. It looks like the answer that is in the file."""
+    return [
+        *gemini_response(G_DEMO, 13, "main", gemini_usage(1500, 1200, 3)),
+        gemini_record("gemini_cli.chat.content_retry", 13, session__id=G_DEMO, attempt_number=0, error_type="MALFORMED_FUNCTION_CALL",
+                      retry_delay_ms=500, model=G_MODEL),
+        gemini_record("gemini_cli.api_error", 13.2, session__id=G_DEMO, model=G_MODEL, role="main", error="SECRET", duration_ms=5),
+    ]
+
+
+def gemini_outfile(*records):
+    """The same log records as Gemini CLI writes them to a file, with the spans and metrics that it writes there too."""
+    resource = {"_rawAttributes": [["service.name", "gemini-cli"], ["process.command_args", ["gemini", "-p", "SECRET prompt"]]],
+                "_asyncAttributesPending": False}
+    about = {"resource": resource, "instrumentationScope": {"name": "gemini-cli"}}
+    span = {**about, "name": "llm_call", "attributes": {"gen_ai.system_instructions": "SECRET\n{\n}\n gemini_cli.api_response"}}
+    metric = {"resource": resource, "scopeMetrics": [{"scope": {"name": "gemini-cli"}, "metrics": []}]}
+    rows = [span, metric]
+    for log in decode("logs", json.dumps(gemini_request(*records)).encode(), True):
+        rows.append({**about, "attributes": log.attributes, "_hrTime": [*divmod(log.end_ns, otlp_payloads.SECOND)], "_body": log.body,
+                     "_isReadonly": True, "_logRecordLimits": {"attributeCountLimit": 128}})
+    return [json.dumps(row, indent=2, ensure_ascii=False) + "\n" for row in rows]
+
+
+def received(payload, folder, chosen=None):
+    """Save an OTLP request as the receiver does. Return what it left out, and the source that reads it."""
+    signal = {"resourceLogs": "logs", "resourceSpans": "traces"}[next(iter(payload))]
+    batch = Batch(chosen or {}, "full", parse_time(at(0)) + 3600 * otlp_payloads.SECOND)
+    batch.add(signal, decode(signal, json.dumps(payload).encode(), True))
+    spool = Spool(folder)
+    spool.prepare()
+    spool.add(batch)
+    return batch, OtlpSource(folder)
+
+
+def telemetry_events(payload):
+    with tempfile.TemporaryDirectory() as folder:
+        _, source = received(payload, Path(folder) / "otlp")
+        return "".join(to_json(e) + "\n" for path in source.find() for e in source.read(path, "full").events())
+
+
+def write_gemini():
+    shutil.rmtree(GEMINI, ignore_errors=True)
+    make_gemini(GEMINI)
+    sent = gemini_request(*gemini_repeated(GEMINI), *gemini_failed(), *gemini_helpers())
+    # One record on each line.
+    text = json.dumps(sent).replace('{"timeUnixNano"', '\n{"timeUnixNano"')
+    (GEMINI / "telemetry.json").write_text(text + "\n", encoding="utf-8")
+    texts = gemini_outfile(*gemini_repeated(GEMINI), *gemini_failed(), *gemini_helpers())
+    # One session was killed while it wrote, and another is still writing.
+    texts.insert(5, "".join(texts[4].splitlines(True)[:9]))
+    (GEMINI / "outfile.log").write_text("".join(texts) + "".join(texts[-1].splitlines(True)[:12]), encoding="utf-8")
+    (GEMINI / "expected-telemetry.jsonl").write_text(telemetry_events(sent), encoding="utf-8")
+    (GEMINI / "expected.jsonl").write_text(gemini_events(GEMINI), encoding="utf-8")
+
+
 def main_():
     # Never read a developer's prices.json.
     use_prices(None)
@@ -991,6 +1322,7 @@ def main_():
     write_sdk()
     write_codex()
     write_copilot()
+    write_gemini()
     project = ROOT / "projects" / "demo"
     shutil.rmtree(ROOT, ignore_errors=True)
     # The last line is still being written.

@@ -3,7 +3,7 @@
 Watch your coding agents live, and send their usage to your own Tempo and
 Prometheus.
 
-> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenAI Codex, GitHub Copilot CLI, OpenCode 2, and the
+> **Pre-alpha.** Today stintd reads Claude Code, Claude Desktop, OpenAI Codex, GitHub Copilot CLI, Gemini CLI, OpenCode 2, and the
 > CLI and desktop app of both Antigravity and Grok Build. It also reads Antigravity
 > sessions that T3 Code runs, and local agents that T3 Code and other programs run with
 > Grok Build's SDK. Grok Build was called Cursor before. The Grok CLI must be version 2:
@@ -34,7 +34,7 @@ is not. `--compact` fits a narrow pane, and a narrow terminal uses that layout a
 often it looks at the agents. The interval must be from 0.1 to 3600 seconds. `--once`
 prints one snapshot and exits. Press `q` or Ctrl-C to leave.
 
-An agent that stintd cannot read, such as Gemini CLI, or a script, can say what it is doing from its own
+An agent whose files do not say what it is doing, such as Gemini CLI, or a script, can say it from its own
 hooks. It is then listed like the others, and is gone when its process ends:
 
 ```bash
@@ -110,6 +110,9 @@ computer or send it to a backend, and asks what may be sent. Content and project
 stay off unless you turn them on, and it shows where they would go first. Then it saves
 the settings, runs the checks of `stintd doctor`, and offers to start the service. It also asks
 whether other programs may send their [own telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md) to stintd, which is off unless you say yes.
+
+If you use Gemini CLI, it offers to turn on [its telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md#gemini-cli), to a file on this computer, because Gemini CLI's
+session files leave out its helper calls, such as web searches. Before it asks, it shows which files change, and the command that undoes it.
 
 It knows the addresses of the [Compose example](https://github.com/sam-don/stintd/tree/main/examples/compose), an OpenTelemetry Collector on this
 computer, and Grafana Cloud. You can also give your own. Nothing is written until the end,
@@ -206,7 +209,7 @@ on. Prometheus needs `--web.enable-otlp-receiver`.
 ## Choose what to read
 
 Each agent has a source id, such as `claude` or `grok`. By default stintd reads the usual
-folder, which `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME`, `T3CODE_HOME`, and the XDG variables can move. To also
+folder, which `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GEMINI_CLI_HOME`, `GROK_HOME`, `T3CODE_HOME`, and the XDG variables can move. To also
 read another profile:
 
 ```bash
@@ -226,7 +229,7 @@ stintd config set otlp-receiver on
 ```
 
 [Receiving telemetry](https://github.com/sam-don/stintd/blob/main/docs/receiver.md) has the settings for Gemini CLI, Codex, Claude Code, and scripts.
-Only programs on this computer can send, and each agent is counted from one input, so nothing counts twice.
+Only programs on this computer can send, and no request counts twice.
 On a computer you share, `stintd config otlp-receiver token set` makes a token that they must send.
 
 Use a different host name on each computer, or their totals will be mixed:
@@ -249,7 +252,7 @@ Deleting the file returns to the bundled prices within five minutes.
 ## Where it is going
 
 - **One small service** that reads several coding agents' local files, starting
-  with Claude, Codex, Antigravity, Grok, and OpenCode.
+  with Claude, Codex, Gemini CLI, Antigravity, Grok, and OpenCode.
 - **Traces and metrics** over OTLP to backends you run, with [Grafana dashboards](https://github.com/sam-don/stintd/tree/main/grafana).
 - **A live view** in the [Omarchy](https://omarchy.org) bar, then other desktops.
 - **A settings app**, so nobody has to edit a config file.

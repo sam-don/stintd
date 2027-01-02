@@ -26,6 +26,8 @@ jobs:
             install: npm install --global --ignore-scripts --prefix "$HOME/.local" @openai/codex
           - agent: copilot-cli
             install: npm install --global --ignore-scripts --prefix "$HOME/.local" @github/copilot
+          - agent: gemini-cli
+            install: npm install --global --ignore-scripts --prefix "$HOME/.local" @google/gemini-cli
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

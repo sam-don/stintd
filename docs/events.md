@@ -4,9 +4,10 @@ This is the contract between a source and everything after it, and a stable
 events format for comparing parser output. `stintd events FILE...`
 prints it: one JSON object per line, sorted keys, no spaces, UTF-8 unescaped.
 
-An implementation is correct when it turns `tests/fixtures/claude`, `tests/fixtures/codex`, `tests/fixtures/copilot-cli`, and
-`tests/fixtures/antigravity-acp` into the `expected.jsonl` in each, byte for byte. The same goes for
-`tests/fixtures/grok-sdk`, whose databases `make_sdk()` in `tests/make_fixtures.py` writes.
+An implementation is correct when it turns `tests/fixtures/claude`, `tests/fixtures/codex`,
+`tests/fixtures/copilot-cli`, `tests/fixtures/gemini-cli`, and `tests/fixtures/antigravity-acp` into the `expected.jsonl` in
+each, byte for byte. The same goes for `tests/fixtures/grok-sdk`, whose databases `make_sdk()` in `tests/make_fixtures.py`
+writes.
 
 ## Shared rules
 
@@ -110,6 +111,7 @@ agent does not say.
 | Session title | Yes (`custom-title`, `ai-title`, `summary`) | Not recorded | Yes (`meta.json`) | Yes | Yes, the name of the agent | Yes | Yes (`session_index.jsonl`) | Yes (`workspace.yaml`) |
 | Prompts, replies, tools | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 
+- Gemini CLI has [a section of its own](#gemini-cli).
 - An Antigravity or Grok turn that never got a final answer before the next one is
   `interrupted`.
 - An Antigravity summary of the conversation has tokens but no model.
@@ -228,6 +230,57 @@ Not read:
   but no model calls. Which version began with it is not known.
 - A model call that failed or was cut off. Copilot does not write down what it used.
 - Copilot's cloud agent, code review, and completions in an editor.
+
+### Gemini CLI
+
+stintd reads the sessions in `~/.gemini/tmp/<project>/chats`, or below `$GEMINI_CLI_HOME/.gemini`
+([decision 20](decisions/0020-gemini-cli-from-its-files.md)). The format is undocumented. It was read from Gemini CLI
+0.74.1 and its source.
+
+| | Gemini CLI |
+|---|---|
+| Model calls | Each one in the conversation and in subagents. **The ones below only with its telemetry** |
+| `input` | The prompt without what came from the cache, and what Google's own tools read |
+| `output`, `reasoning` | The answer and the thoughts. `reasoning` is the thoughts |
+| Cache writes | Not recorded |
+| Subagents | Yes. Their calls and tools belong to the turn that launched them |
+| Session title | Yes (`summary`), but Gemini CLI writes it at its next start, when most turns are already saved |
+| Prompts, replies, tools | Yes. The prompt is what the user typed. Thoughts are never kept |
+| `client` | `null`. Nothing in the file says which program ran it |
+| Live state | Only from [hooks](hooks.md#gemini-cli) |
+
+**Some usage is not in the files.** Gemini CLI also calls models for work of its own, and does not write these calls down:
+searching and fetching the web, choosing a model (`auto`), shortening a long conversation, making titles, looking for
+loops, and correcting edits. In one real run with a web search that was an eighth of the tokens. Its telemetry has these
+calls, and `stintd init` offers to [turn it on](receiver.md#gemini-cli). Gemini CLI then writes it to
+`~/.gemini/stintd-telemetry.log`, which stintd reads every five minutes. The calls are added to their session, with an id that
+starts with `otlp:helper-`, and with `turn_id` and `project` `null`. An attempt that failed and was made again is missing
+either way.
+
+- A turn is `completed` when the model answers without asking for a tool. It is `interrupted` when the user cancels it,
+  goes back to before it, or asks for something else first. Gemini CLI takes back a request that failed in the
+  same way as one that was cancelled, so that is `interrupted` too.
+- A request without any answer has no `outcome` and is not saved, unless Gemini CLI took it back. Context that Gemini CLI
+  adds looks the same.
+- What was undone with `/rewind` still counts, because its tokens were used.
+- `origin` is `human`. A program that runs Gemini CLI looks the same as a user.
+- When Gemini CLI shortens a long conversation, it writes the last messages again with new ids. Those are not new turns.
+- A session started with `--session-file` begins with a copy of another one. The copy keeps its ids and counts once. If
+  the conversation was shortened before, its last turn can count twice, but never its tokens.
+- While several subagents run at once, nothing says which is which. In older versions the same goes for one subagent, until
+  the tool that launched it ends. So their calls are saved up to ten minutes later. If it is still not known then,
+  `subagent_name` and `parent_tool_id` are `null`.
+- `project` is from the file `.project_root` beside the sessions, and only when it agrees with the hash in the
+  session. Folders from older versions do not have one.
+- The cost is an estimate at Google's public API price for text, not what a subscription charges. Google's page has no
+  price for some models, such as `gemini-2.5-pro`, and then it is `null`. Searches have a price of their own, which is
+  not in it.
+- Gemini CLI deletes sessions after 30 days, unless `general.sessionRetention` says otherwise. What was saved stays.
+- Checked with real files of the CLI in version 0.74.1: turns, tools, a subagent, resuming, `--session-file`, and a
+  shortened conversation. Files of older versions (`.json`), editors, and programs that use its SDK are known from
+  source code only.
+
+Not read: other files in that folder, such as `logs.json` and checkpoints.
 
 ### Grok Build
 

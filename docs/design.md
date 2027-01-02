@@ -40,6 +40,9 @@ With no backend configured, the live view still works.
   telemetry, so usage is never counted twice. Files are the default for every agent that
   has a parser. After a change, each input keeps the time in which it was the chosen one
   ([decision 16](decisions/0016-loopback-otlp-receiver.md)).
+- Gemini CLI is the one exception. Calls that it makes for itself are in no session file, and its telemetry
+  marks them, so those are counted beside the files and nothing else from its telemetry is
+  ([decision 20](decisions/0020-gemini-cli-from-its-files.md)).
 - The receiver saves what it accepts in files, and one more source reads those.
 - Messages are deduplicated by id across files, because a forked session can copy
   its history into a new file.
@@ -58,6 +61,14 @@ With no backend configured, the live view still works.
 - A session is read when its size or its time of change differs from the last look. That time moves in
   steps, so a session that changed less than two seconds before a look is read again at the next one.
 - Databases are opened read-only, in a way that leaves no files beside them.
+- stintd never writes what an agent recorded, with one exception: [Gemini CLI's telemetry](receiver.md#gemini-cli), which
+  Gemini CLI writes to a file only for stintd. `stintd init` turns that on in Gemini CLI's `settings.json`, after a yes or with
+  `--gemini-telemetry`. It keeps a copy and can undo it.
+- That file only ever grows, so stintd takes out what it has saved, at the look every five minutes. When no program has the
+  file open, which a lease of Linux can tell, it is emptied. Otherwise the space of the part that was read is given back and the
+  size stays, so Gemini CLI can go on writing at the end. What is not saved yet is never taken out.
+  After each of these stintd forgets what it knew about the file and finds its place again, because one run can end with the
+  same bytes as the one before.
 - The service keeps no more content in memory than the [mode](#privacy) allows, and only the
   start of long texts. It forgets an event once it is saved.
 
@@ -176,6 +187,8 @@ documented and it may change, so an unrecognised status is `unknown`.
 - Copilot warns before it opens a session that another program has open. If the user goes on, both write to one file, and
   nothing says which of them wrote a row. The session then has no process id, and can show as `idle` when one of them
   ends a turn while the other still works.
+- Gemini CLI is not in the table. Its files name no process and hold nothing open, so only [its hooks](hooks.md#gemini-cli)
+  say what it does. Its usage is read from its files, and if its telemetry is on, also from that.
 - Editors and T3 Code run Codex as a server with many sessions, so such a session has no process id.
 - A Grok CLI tool that waits for permission looks the same as one that runs, so it shows as
   `working`.
