@@ -388,6 +388,27 @@ class Turns(Case):
         self.assertEqual(self.outcomes(chat), {"p1": "interrupted", "p2": "completed"})
         self.assertEqual([c.turn_id for c in self.of("model_call", chat)], ["p1", "p2"])
 
+    def test_shortening_a_session_that_was_written_again(self):
+        """Gemini CLI writes a file that it could not read again, with the messages alone and no time after them."""
+        chat = self.chat()
+        for number in (1, 2):
+            chat.ask(f"p{number}", number * 10, f"Request {number}")
+            chat.answer(f"a{number}", number * 10 + 1, "Yes.", gemini_usage(10, 0, 1))
+        chat.rows = [row for row in chat.rows if "$set" not in row]
+        whole = {"p1": "completed", "p2": "completed"}
+        self.assertEqual(self.outcomes(chat), whole)
+        # The copies come right after them.
+        chat.rows += [{"id": f"copy-{kind}", "timestamp": at(30), "type": kind, "content": [{"text": "SECRET summary"}]}
+                      for kind in ("user", "gemini")]
+        chat.rows.append({"$patch": {"removeIds": ["p1", "a1", "p2", "a2"]}})
+        self.assertEqual(self.outcomes(chat), whole)
+        chat.change(30)
+        chat.ask("p3", 40, "Request 3")
+        chat.answer("a3", 41, "Yes.", gemini_usage(10, 0, 1))
+        self.assertEqual(self.outcomes(chat), {**whole, "p3": "completed"})
+        self.assertEqual([call.turn_id for call in self.of("model_call", chat)], ["p1", "p2", "p3"])
+        self.assertNotIn("SECRET", repr(self.read(chat)))
+
     def test_a_reminder_goes_on_with_the_turn(self):
         for first in (True, False):
             chat = self.chat()

@@ -251,6 +251,8 @@ class _Parser:
 
     def settle(self, turn):
         """This was a request, so the turns before it are over. Until now it could also be context for the next request."""
+        # A copy has no answer with a model or tokens, so neither this nor what came before it is one.
+        self.fresh = []
         turn.active, before, turn.before = True, turn.before, None
         while before:
             before.over, before = True, before.before
