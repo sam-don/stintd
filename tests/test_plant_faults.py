@@ -134,6 +134,22 @@ class Runs(Project):
     def test_an_annotation_is_one_line(self):
         self.assertEqual(plant_faults.annotation(2, "## Planted faults\n\n**Stopped:** 5%\r\nof `a`\n"),
                          "::error title=Planted faults::Stopped: 5%25%0D%0Aof a")
+        # All of a problem, but only the result of a report.
+        text = "## Planted faults\n\n**Stopped:** git failed\n\nhint: fetch it\n"
+        self.assertEqual(plant_faults.annotation(2, text),
+                         "::error title=Planted faults::Stopped: git failed%0A%0Ahint: fetch it")
+        self.assertEqual(plant_faults.annotation(0, text), "::notice title=Planted faults::Stopped: git failed")
+
+    def test_unchanged_code_that_takes_too_long_is_not_a_pass(self):
+        self.write("tests/test_shop.py", TESTS + "\n    def test_slow(self):\n        import time\n        time.sleep(60)\n")
+        for option, problem in (("--timeout", "take longer than 1 seconds"),
+                                ("--budget", "take longer than the budget of 1 seconds")):
+            with self.subTest(option):
+                code, text = self.run_tool(option, "1", "--annotate")
+                self.assertEqual(code, 1)
+                self.assertIn(f"**Stopped: the tests {problem} on the unchanged code.**", text)
+                self.assertIn(f"\n::error title=Planted faults::Stopped: the tests {problem}", text)
+                self.assertNotIn("missed", text)
 
     def test_many_threads_fit_in_the_memory_limit(self):
         # Like the connections of the receiver's tests, which once stopped every run.
@@ -401,10 +417,11 @@ class Mask(unittest.TestCase):
 
     def test_faults_past_the_budget_are_counted_as_not_tried(self):
         with self.out_of_time_after(1):
-            code, text = self.run_tool("--max-faults", "3")
+            code, text = self.run_tool("--max-faults", "3", "--annotate")
         self.assertEqual(code, 0)
         self.assertRegex(text, r"missed \*\*[01] of 1\*\*")
         self.assertIn("**2 were not tried**", text)
+        self.assertRegex(text, r"\n::notice .*, marked harmless: 0, not tried: 2\.\n")
 
     def test_a_budget_without_any_fault_is_not_a_pass(self):
         with self.out_of_time_after(0):
@@ -577,11 +594,16 @@ class Settings(unittest.TestCase):
     def test_github_shows_a_run_that_planted_nothing_as_failed(self):
         workflow = (ROOT / ".github/workflows/faults.yml").read_text(encoding="utf-8")
         self.assertIn(" --annotate ", workflow)
-        # On the job, so that it blocks nothing, but not on a step, which would stay green.
+        # On the job, the check turns red and the workflow run stays green. On a step, both would stay green.
+        # Neither blocks a pull request, because the ruleset does not require this check.
         self.assertEqual(re.findall(r"^( *)continue-on-error: true$", workflow, re.M), ["    "])
 
     def test_the_checked_in_harmless_file_is_valid(self):
-        plant_faults.load_harmless(ROOT)
+        marks = plant_faults.load_harmless(ROOT)
+        known = {file: {fault.id for fault in faults((ROOT / file).read_text(encoding="utf-8"), file)}
+                 for file in {mark["file"] for mark in marks.values()}}
+        stale = {name: mark["file"] for name, mark in marks.items() if name not in known[mark["file"]]}
+        self.assertEqual(stale, {}, "no such fault in these files")
 
 
 if __name__ == "__main__":

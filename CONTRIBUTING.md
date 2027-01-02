@@ -89,8 +89,10 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
 On a pull request that touches `src/stintd`, GitHub runs this on the changed lines and puts the
 report in the summary of the `faults` workflow, with the result as an annotation. To repeat it, run
 `python3 tools/plant_faults.py --base origin/main --max-faults 20`. The check is red only when no fault
-could be tried or the script stopped on a mistake, such as a harmless mark without a reason. It blocks
-nothing, but there is no report until it is fixed. The log of the step says what failed.
+could be tried or the script stopped on a mistake, such as a harmless mark without a reason. The workflow
+run stays green even then, so look at the check and not at the list of runs. It blocks nothing, because the
+ruleset of `main` does not require it, but there is no report until it is fixed. The log of the step says
+what failed.
 
 ## Updating bundled prices
 

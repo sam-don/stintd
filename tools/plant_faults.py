@@ -387,11 +387,12 @@ def report(where, choice, results, harmless, marks, stale):
     by = {name: [f for f, outcome in results if outcome == name]
           for name in ("passed", "failed", "timeout", "error", "late")}
     tried = len(results) - len(by["late"])
+    late = f", not tried: {len(by['late'])}" if by["late"] else ""
     parts = [
         "## Planted faults\n",
         f"The tests missed **{len(by['passed'])} of {tried}** faults planted in {where}. "
         f"Caught: {len(by['failed'])}, timed out: {len(by['timeout'])}, crashed: {len(by['error'])}, "
-        f"marked harmless: {len(harmless)}.\n",
+        f"marked harmless: {len(harmless)}{late}.\n",
         f"{choice}\n",
     ]
     if by["late"]:
@@ -413,8 +414,10 @@ def report(where, choice, results, harmless, marks, stale):
 
 
 def annotation(code, text):
-    """The first paragraph of a report, as a GitHub Actions command that shows it on the pull request."""
-    line = re.sub("[*`]", "", text.split("\n\n")[1]).strip()
+    """The result in a report, as a GitHub Actions command that shows it on the pull request."""
+    _, first, *rest = text.split("\n\n")
+    # A problem can have several paragraphs, such as an error from git.
+    line = re.sub("[*`]", "", "\n\n".join([first, *rest] if code == 2 else [first])).strip()
     for character, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
         line = line.replace(character, escaped)
     return f"::{'error' if code else 'notice'} title=Planted faults::{line}"
