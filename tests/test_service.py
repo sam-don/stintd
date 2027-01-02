@@ -364,6 +364,7 @@ WantedBy=default.target
             with mock.patch.dict(os.environ, {"HOME": "/home/me", **more}, clear=True):
                 self.assertEqual(systemd.unit_path(), Path(path, "systemd/user/stintd.service"))
 
+    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
     def test_what_systemctl_is_asked(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -378,6 +379,20 @@ WantedBy=default.target
             manager.remove()
             self.assertEqual((tools / "calls").read_text().splitlines(), [
                 "--user disable --now stintd.service", "--user daemon-reload"])
+
+    @unittest.skipUnless(sys.platform == "linux", "starts the made-up tool of this system")
+    def test_an_install_that_fails_after_it_is_enabled(self):
+        """It starts at the next login, so it is installed."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        tools = managing.tool(self, temp.name)
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=temp.name):
+            for command, stays in (("enable", False), ("restart", True)):
+                managing.fail(tools, command)
+                manager = systemd.Systemd()
+                self.assertRaisesRegex(RuntimeError, "made-up failure", manager.install)
+                manager.forget_failed_install()
+                self.assertEqual(manager.installed(), stays, command)
 
     def test_unusual_paths(self):
         text = systemd.unit_text('/a b/$x/50%/stintd', {"CLAUDE_CONFIG_DIR": '/c "d"\\e'})

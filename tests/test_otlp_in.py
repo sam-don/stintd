@@ -10,7 +10,7 @@ from unittest import mock
 import isolated  # noqa: F401
 import otlp_payloads as made
 from otlp_payloads import NOON, SECOND, agent, chat, histogram, log, logs, metrics, span, to_json, to_protobuf, tool, traces
-from stintd import otlp_in, pricing
+from stintd import otlp_in, platforms, pricing
 from stintd.events import Tokens
 from stintd.otlp_proto import _fixed64, _len, _string, _varint_field
 from stintd.otlp_rows import Batch
@@ -579,7 +579,7 @@ class Content(SpoolCase):
 
 class Files(SpoolCase):
     def test_the_folder_follows_the_home_it_is_given(self):
-        self.assertEqual(OtlpSource.default_directory({"HOME": "/other"}), Path("/other/.local/state/stintd/otlp"))
+        self.assertEqual(OtlpSource.default_directory({"HOME": "/other"}), platforms.state_dir({"HOME": "/other"}) / "otlp")
         self.assertEqual(OtlpSource.default_directory({"HOME": "/other", "XDG_STATE_HOME": "/state"}), Path("/state/stintd/otlp"))
 
     def test_what_arrives_during_a_look_is_not_silence(self):

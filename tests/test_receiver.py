@@ -65,7 +65,7 @@ class HomeCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.settings = Settings()
-        self.directory = sync.state_dir()
+        self.directory = platforms.state_dir()
         self.port = free_port()
 
     def configure(self, **data):

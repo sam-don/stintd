@@ -38,6 +38,7 @@ class MadeUp(platforms.ServiceManager):
         return self.there
 
     def forget_failed_install(self):
+        assert self.error, "only after an install that failed"
         self.there = False
 
     def environment(self):
@@ -62,7 +63,7 @@ SYSTEMCTL = """\
 PATH=/usr/bin:/bin
 here=$(dirname "$0")
 echo "$*" >> "$here/calls"
-if [ -e "$here/broken" ]; then echo "made-up failure" >&2; exit 1; fi
+if [ -e "$here/broken" ] && { [ ! -s "$here/broken" ] || grep -qx "$2" "$here/broken"; }; then echo "made-up failure" >&2; exit 1; fi
 wants="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/default.target.wants"
 case "$2" in
   enable) mkdir -p "$wants" && ln -sf "../$3" "$wants/$3" ;;
@@ -73,10 +74,15 @@ esac
 TOOLS = {"linux": ("systemctl", SYSTEMCTL)}
 
 
+def fail(folder, *commands):
+    """Make these commands of the made-up tool fail from now on, or every one."""
+    (folder / "broken").write_text("".join(f"{command}\n" for command in commands))
+
+
 def tool(test, folder):
     """The folder with a made-up tool and `stintd` in it, which is the only one on the PATH until the test ends.
 
-    The tool writes each command to the file `calls`, and fails while there is a file `broken`.
+    The tool writes each command to the file `calls`. To make every command fail, call fail().
     """
     folder = Path(folder) / "bin"
     folder.mkdir()

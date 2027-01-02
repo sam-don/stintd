@@ -40,6 +40,10 @@ def runtime_dir(environ=os.environ):
     return Path(folder) if folder else None
 
 
+def make_runtime_dir():
+    """Does nothing. The system makes the folder for each login, and one of stintd's own would be in its way."""
+
+
 def service_manager():
     # It needs the settings, which need this module, and `stintd hook` has no use for it.
     from stintd.systemd import Systemd

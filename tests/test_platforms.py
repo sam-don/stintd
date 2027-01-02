@@ -4,6 +4,7 @@ The classes that say so ask the system that runs the tests, about real processes
 are the same for every system.
 """
 
+import ast
 import contextlib
 import errno
 import fcntl
@@ -12,11 +13,13 @@ import os
 import select
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
@@ -26,7 +29,7 @@ import managing
 import test_codex
 import test_copilot
 import test_live
-from stintd import claude_state, doctor, feed, hook, live, otlp_source, platforms, processes
+from stintd import claude_state, doctor, feed, hook, live, otlp_source, platforms, processes, service, watch
 from stintd.platforms import Held, linux
 from watching import changes
 
@@ -505,8 +508,6 @@ class Service(unittest.TestCase):
             self.assertIn(self.manager.log_hint(), self.manager.install())
             self.assertTrue(self.manager.installed())
             self.assertEqual(self.manager.environment(), self.given)
-        # It worked, so there is nothing to forget.
-        self.manager.forget_failed_install()
         self.assertTrue(platforms.service_manager().installed())
         self.assertIn("removed", self.manager.remove())
         self.assertFalse(self.manager.installed())
@@ -514,7 +515,7 @@ class Service(unittest.TestCase):
         self.assertEqual(self.files(), set())
 
     def test_an_install_that_fails(self):
-        (self.tools / "broken").touch()
+        managing.fail(self.tools)
         with self.assertRaisesRegex(RuntimeError, "made-up failure"):
             self.manager.install()
         self.manager.forget_failed_install()
@@ -536,31 +537,125 @@ class Service(unittest.TestCase):
         self.assertEqual((check.status, check.hint), ("fail", f"See why with `{self.manager.log_hint()}`."))
 
 
+class LiveViewFolder(unittest.TestCase):
+    """The service opens the socket where the system says, and makes the folder only if that says so."""
+
+    def setUp(self):
+        # Not in the usual folder for temporary files, whose name is long on macOS.
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        for patch in (mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=True),
+                      mock.patch.object(service, "log", lambda message: self.logged.append(message))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.logged = []
+
+    def start(self):
+        view = service.start_feed(self.home, [])
+        if view:
+            self.addCleanup(view.stop)
+        return view
+
+    def check_it_works(self, folder):
+        self.assertTrue(self.start(), self.logged)
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        link = watch.open_feed()
+        self.assertIsNotNone(link)
+        link.close()
+
+    def test_without_a_variable(self):
+        folder = platforms.runtime_dir()
+        if folder is None:
+            self.assertIsNone(self.start())
+            self.assertEqual(self.logged, ["live view: off, because XDG_RUNTIME_DIR is not set"])
+        else:
+            # `stintd watch` asks where it is too, and changes nothing.
+            self.assertFalse(folder.exists())
+            self.check_it_works(folder)
+
+    def test_a_system_where_stintd_makes_the_folder(self):
+        """As on macOS. Only the two functions of the system differ."""
+        folder = self.home / "state" / "run"
+        with mock.patch.object(platforms, "runtime_dir", lambda environ=None: folder), \
+                mock.patch.object(platforms, "make_runtime_dir", lambda: folder.mkdir(parents=True, mode=0o700)):
+            self.check_it_works(folder)
+
+    def test_the_folder_cannot_be_made(self):
+        os.environ["XDG_RUNTIME_DIR"] = str(self.home)
+        with mock.patch.object(platforms, "make_runtime_dir", side_effect=PermissionError(errno.EACCES, "made up")):
+            self.assertIsNone(self.start())
+        self.assertRegex(self.logged[-1], "^live view: off: .*made up")
+
+    def test_a_name_that_is_too_long(self):
+        """A socket takes 107 bytes on Linux, and 103 on macOS."""
+        folder = self.home / ("long" * 30)
+        folder.mkdir()
+        os.environ["XDG_RUNTIME_DIR"] = str(folder)
+        self.assertIsNone(self.start())
+        self.assertRegex(self.logged[-1], "^live view: off: .*too long")
+
+    def test_the_folder_of_the_user_is_not_made(self):
+        """On every system, a folder that the user names is there already, or the name is wrong."""
+        os.environ["XDG_RUNTIME_DIR"] = str(self.home / "missing")
+        self.assertIsNone(self.start())
+        self.assertRegex(self.logged[-1], "^live view: off: .*No such file")
+        self.assertFalse((self.home / "missing").exists())
+
+
 class OnePlace(unittest.TestCase):
     """What only one system has is used only in its own modules. See docs/decisions/0022-one-platform-layer.md."""
 
     SYSTEM = {"platforms/linux.py", "systemd.py"}
-    WORDS = ("/proc", "pidfd", "inotify", "epoll", "CLOCK_BOOTTIME", "systemctl", "journalctl", "systemd",
-             "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
+    WORDS = ("/proc", "pidfd", "inotify", "epoll", "pipe2", "CLOCK_BOOTTIME", "systemctl", "journalctl", "systemd",
+             "platforms.linux", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
+    # How often each is used.
     ALLOWED = {
-        # Says what a path stands for.
-        "platforms/__init__.py": {"/proc"},
+        # For this system, and for a path in place of `proc`.
+        "platforms/__init__.py": {"platforms.linux": 2},
         # What the user can set for the service, by name.
-        "installing.py": {"XDG_CONFIG_HOME", "XDG_STATE_HOME"},
-        # Says why there is no live view. Only Linux can be without a folder for the socket.
-        "service.py": {"XDG_RUNTIME_DIR"},
+        "installing.py": {"XDG_CONFIG_HOME": 1, "XDG_STATE_HOME": 1},
+        # Says why there is no live view.
+        "service.py": {"XDG_RUNTIME_DIR": 1},
         # The folders of other programs.
-        "source.py": {"XDG_CONFIG_HOME"}, "live.py": {"XDG_STATE_HOME"}, "herdr.py": {"XDG_STATE_HOME"},
+        "source.py": {"XDG_CONFIG_HOME": 1}, "live.py": {"XDG_STATE_HOME": 1}, "herdr.py": {"XDG_STATE_HOME": 1},
     }
 
+    def used(self, text):
+        """{word: how often the code has it} in names, strings, and imports. Comments and docstrings can say anything."""
+        tree, found = ast.parse(text), Counter()
+        explained = {id(node.body[0].value) for node in ast.walk(tree)
+                     if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.body and isinstance(node.body[0], ast.Expr)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                said = " ".join([node.module or "", *(f"{node.module}.{name.name}" for name in node.names)])
+            elif isinstance(node, ast.Import):
+                said = " ".join(name.name for name in node.names)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in explained:
+                said = node.value
+            else:
+                said = {ast.Name: "id", ast.Attribute: "attr"}.get(type(node))
+                said = getattr(node, said) if said else ""
+            found.update(word for word in self.WORDS if word in said)
+        return dict(found)
+
     def test_nothing_else_asks_linux(self):
-        top, found = SRC / "stintd", {}
-        for path in top.rglob("*.py"):
-            name, text = path.relative_to(top).as_posix(), path.read_text(encoding="utf-8")
-            words = {word for word in self.WORDS if word in text}
-            if words and name not in self.SYSTEM:
-                found[name] = words
-        self.assertEqual(found, self.ALLOWED, "ask stintd.platforms instead")
+        top = SRC / "stintd"
+        names = {path.relative_to(top).as_posix(): path for path in top.rglob("*.py")}
+        found = {name: self.used(path.read_text(encoding="utf-8")) for name, path in names.items() if name not in self.SYSTEM}
+        self.assertEqual({name: words for name, words in found.items() if words}, self.ALLOWED, "ask stintd.platforms instead")
+
+    def test_what_counts(self):
+        for text, words in (
+                ("# /proc\ndef f():\n    'Not inotify.'\n    return 1", {}),
+                ("os.pipe2(0)", {"pipe2": 1}), ("open(f'/proc/{pid}')", {"/proc": 1}),
+                ("a['XDG_STATE_HOME'], b['XDG_STATE_HOME']", {"XDG_STATE_HOME": 2}),
+                ("from stintd.platforms import linux", {"platforms.linux": 1}),
+                ("from stintd.platforms.linux import PROC", {"platforms.linux": 1}),
+                ("import stintd.platforms.linux", {"platforms.linux": 1}),
+                ("from stintd import systemd", {"systemd": 1}), ("from os import pidfd_open", {"pidfd": 1})):
+            self.assertEqual(self.used(text), words, text)
 
 
 class WhatProcStandsFor(unittest.TestCase):
@@ -590,12 +685,12 @@ class WhatProcStandsFor(unittest.TestCase):
         code = ("import sys; sys.platform = 'plan9'; from stintd import cli, live, platforms, processes\n"
                 "for ask in (lambda: processes.process_start(1), platforms.uptime_ns, platforms.processes().locks,\n"
                 "            platforms.watcher, platforms.exits, platforms.config_dir, platforms.state_dir,\n"
-                "            platforms.runtime_dir, platforms.service_manager):\n"
+                "            platforms.runtime_dir, platforms.make_runtime_dir, platforms.service_manager):\n"
                 "    try: ask()\n"
                 "    except OSError as error: print(error)\n")
         done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(SRC)},
                               capture_output=True, text=True, timeout=60)
-        self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 9, ""))
+        self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 10, ""))
 
     def test_a_hook_says_that_it_cannot_save(self):
         code = "import sys; sys.platform = 'plan9'; from stintd import hook; sys.exit(hook.main(sys.argv[1:]))"

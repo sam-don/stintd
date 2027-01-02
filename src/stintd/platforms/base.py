@@ -179,7 +179,11 @@ class ServiceManager:
         raise Unsupported()
 
     def forget_failed_install(self):
-        """Remove what an install that failed has left, or it would look installed. One that worked stays."""
+        """Remove what install() has left, or it would look installed.
+
+        Only to be called when install() has just failed, and the service was not installed before. So a system need not
+        find out whether an install worked. It can keep one that starts at the next login even so.
+        """
         raise Unsupported()
 
     def environment(self):

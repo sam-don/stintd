@@ -967,7 +967,7 @@ class Received(PluginCase):
                                   f"    START = {made.NOON} + int(path.read_text()) * 10**9\n"))
 
     def start(self):
-        opened, watcher = sync.open_store(sync.state_dir(), self.now, known_sources()), platforms.watcher()
+        opened, watcher = sync.open_store(platforms.state_dir(), self.now, known_sources()), platforms.watcher()
         self.receiver = receiver.Receiver(self.logged.append, clock=lambda: self.now)
         self.service = service.Service(None, self.settings, opened, watcher, clock=lambda: self.now, log=self.logged.append,
                                        receiver=self.receiver)
@@ -1010,7 +1010,7 @@ class Received(PluginCase):
         return saved
 
     def reported(self):
-        with history.open_history(open_sources(self.settings.load()), self.now, sync.state_dir()) as report:
+        with history.open_history(open_sources(self.settings.load()), self.now, platforms.state_dir()) as report:
             return [(start - made.NOON) // SECOND for start, in report.db.execute(
                 "SELECT start_ns FROM model_calls WHERE agent = 'fake' ORDER BY start_ns")]
 
@@ -1089,8 +1089,8 @@ class Received(PluginCase):
         self.assertEqual(self.listed(), ("logs", "(chosen)"))
         self.settings.set_receiver(False)
         self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
-        sync.state_dir().mkdir(parents=True)
-        (sync.state_dir() / sync.STATE).write_text("not a database")
+        platforms.state_dir().mkdir(parents=True)
+        (platforms.state_dir() / sync.STATE).write_text("not a database")
         self.assertIn("cannot read the saved state", self.run_cli("config", "input", "list")[2])
         self.assertEqual(self.listed(), ("traces", "(logs when otlp-receiver is on)"))
 

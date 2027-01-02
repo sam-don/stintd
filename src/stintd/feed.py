@@ -34,7 +34,7 @@ def socket_path(environ=os.environ):
 
 
 def listen(path):
-    """Open the socket. A leftover from a stintd that was killed is replaced."""
+    """Open the socket, in a folder that is there already. A leftover from a stintd that was killed is replaced."""
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         try:

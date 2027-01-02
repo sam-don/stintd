@@ -106,6 +106,7 @@ class Systemd(ServiceManager):
 
     def forget_failed_install(self):
         path = unit_path()
+        # Once it is enabled, it starts at the next login.
         if not os.path.lexists(path.parent / "default.target.wants" / path.name):
             path.unlink(missing_ok=True)
 
