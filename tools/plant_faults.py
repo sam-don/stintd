@@ -545,7 +545,9 @@ def check(args, root, work):
 def main(argv=None, root=ROOT):
     args = parse(argv)
     # Resolved, because the tests compare paths.
-    with tempfile.TemporaryDirectory(prefix="faults-", ignore_cleanup_errors=True) as work:
+    # The usual folder has a long name on macOS, and the tests make sockets below it. Their paths can have 103 bytes there.
+    short = "/tmp" if sys.platform == "darwin" else None
+    with tempfile.TemporaryDirectory(prefix="faults-", dir=short, ignore_cleanup_errors=True) as work:
         try:
             code, text = check(args, Path(root).resolve(), Path(work).resolve())
         except Problem as problem:

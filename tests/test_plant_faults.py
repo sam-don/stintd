@@ -241,6 +241,21 @@ class Run(unittest.TestCase):
 """)
         self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())
 
+    def test_a_socket_fits_in_the_temporary_folder_of_macos(self):
+        """Its name is long there, and the path of a socket has little room."""
+        self.write("tests/test_shop.py", """\
+import os, tempfile, unittest
+
+class Run(unittest.TestCase):
+    def test_run(self):
+        with tempfile.TemporaryDirectory(prefix="stintd-tests-") as temp:
+            self.assertLessEqual(len(os.path.join(os.path.realpath(temp), "stintd.sock")), 103)
+""")
+        usual = self.root.parent / ("x" * 50)
+        usual.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(usual)), mock.patch.object(plant_faults.sys, "platform", "darwin"):
+            self.assertEqual(self.run_tool("--max-faults", "1")[0], 0, self.progress.getvalue())
+
     def test_a_fault_that_only_skips_tests_is_missed(self):
         # Nobody would notice: the tests still pass.
         self.write("src/shop.py", "READY = True\n")
