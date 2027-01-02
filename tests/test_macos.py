@@ -4,6 +4,7 @@ Most of this needs a Mac. There, the answers are compared with those of ps and l
 """
 
 import contextlib
+import io
 import os
 import resource
 import select
@@ -22,7 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import platforms
+from stintd import cli, platforms
 from stintd.platforms import Held, macos
 from test_platforms import SRC, child
 from watching import changes
@@ -118,6 +119,97 @@ class Forms(unittest.TestCase):
             # Reading a database writes to its -shm file too.
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
+
+
+class WhereStintdLives(unittest.TestCase):
+    """See docs/decisions/0023-where-stintd-lives-on-macos.md. None of it needs a Mac."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        patch = mock.patch.dict(os.environ, {"HOME": "/h"}, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_folders(self):
+        usual = Path("/h/Library/Application Support/stintd")
+        for more, config, state, runtime in (
+                ({}, usual, usual / "state", usual / "state/run"),
+                ({"XDG_CONFIG_HOME": "", "XDG_STATE_HOME": "", "XDG_RUNTIME_DIR": ""}, usual, usual / "state", usual / "state/run"),
+                ({"XDG_CONFIG_HOME": "/c"}, Path("/c/stintd"), usual / "state", usual / "state/run"),
+                ({"XDG_STATE_HOME": "/s"}, usual, Path("/s/stintd"), Path("/s/stintd/run")),
+                ({"XDG_STATE_HOME": "/s", "XDG_RUNTIME_DIR": "/r"}, usual, Path("/s/stintd"), Path("/r"))):
+            environ = {"HOME": "/h", **more}
+            with self.subTest(more):
+                self.assertEqual([ask(environ) for ask in (macos.config_dir, macos.state_dir, macos.runtime_dir)],
+                                 [config, state, runtime])
+                with mock.patch.dict(os.environ, environ):
+                    self.assertEqual([macos.config_dir(), macos.state_dir(), macos.runtime_dir()], [config, state, runtime])
+
+    def test_without_home_the_system_knows_it(self):
+        del os.environ["HOME"]
+        self.assertEqual(macos.config_dir(), Path.home() / "Library/Application Support/stintd")
+
+    def test_the_folder_of_the_socket_is_private(self):
+        os.environ["XDG_STATE_HOME"] = str(self.home)
+        folder = self.home / "stintd" / "run"
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        for mode in (None, 0o755, 0o700):
+            if mode:
+                folder.chmod(mode)
+            macos.make_runtime_dir()
+            self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (folder, folder.parent)], [0o700, 0o700])
+
+    def test_something_else_is_in_its_place(self):
+        os.environ["XDG_STATE_HOME"] = str(self.home)
+        folder, other = self.home / "stintd" / "run", self.home / "other"
+        folder.parent.mkdir()
+        other.mkdir(mode=0o755)
+        folder.symlink_to(other)
+        self.assertRaisesRegex(OSError, "not a folder of this user", macos.make_runtime_dir)
+        self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o755)
+        folder.unlink()
+        folder.touch()
+        self.assertRaises(OSError, macos.make_runtime_dir)
+        folder.unlink()
+        with mock.patch.object(macos.os, "getuid", lambda: os.geteuid() + 1):
+            self.assertRaisesRegex(OSError, "not a folder of this user", macos.make_runtime_dir)
+
+    def test_a_folder_that_the_user_names_is_not_made_or_changed(self):
+        os.environ["XDG_RUNTIME_DIR"] = str(self.home / "r")
+        macos.make_runtime_dir()
+        self.assertFalse((self.home / "r").exists())
+        (self.home / "r").mkdir(mode=0o755)
+        macos.make_runtime_dir()
+        self.assertEqual(stat.S_IMODE((self.home / "r").stat().st_mode), 0o755)
+
+    def test_the_path_of_the_socket_is_too_long(self):
+        """In bytes, because a name can have others than ASCII."""
+        for name in ("XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
+            ending = len("/stintd/run/stintd.sock" if name == "XDG_STATE_HOME" else "/stintd.sock")
+            start = f"{self.home}/"
+            for length, letter in ((103, "x"), (104, "x"), (103, "é"), (104, "é")):
+                room = length - ending - len(start.encode())
+                folder = start + letter * (room // len(letter.encode())) + "x" * (room % len(letter.encode()))
+                with self.subTest(name=name, length=length, letter=letter), mock.patch.dict(os.environ, {name: folder}):
+                    if length == 103:
+                        macos.make_runtime_dir()
+                    else:
+                        with self.assertRaisesRegex(OSError, "too long, with 104 bytes where macOS takes 103: .*XDG_RUNTIME_DIR"):
+                            macos.make_runtime_dir()
+                        self.assertFalse(Path(folder).exists())
+
+    def test_it_cannot_run_in_the_background_yet(self):
+        for options in (["service", "install"], ["service", "remove"], ["doctor"], ["doctor", "--json"],
+                        ["init", "--non-interactive", "--mode", "local"]):
+            with self.subTest(options), mock.patch.object(platforms, "service_manager", macos.service_manager), \
+                    mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual((cli.main(options), out.getvalue()), (1, ""))
+                self.assertRegex(err.getvalue(), "^stintd: stintd cannot run in the background on macOS yet, .*Use `stintd run`")
+                self.assertEqual(list(self.home.iterdir()), [])
 
 
 class WhoHasItOpen(unittest.TestCase):

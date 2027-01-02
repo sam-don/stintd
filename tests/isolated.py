@@ -6,6 +6,7 @@ database of whoever runs it. Every test module that uses stintd imports it.
 
 import atexit
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -25,3 +26,10 @@ for _name, _path in FOLDERS.items():
     os.environ[_name] = str(_path)
 for _name in UNSET:
     os.environ.pop(_name, None)
+
+if sys.platform == "darwin":
+    # stintd has no service manager there yet, so `stintd doctor` and `stintd init` stop at once. With a made-up one, the
+    # rest of them is tested. test_macos.py tests what they say without it.
+    import managing
+
+    managing.platforms.service_manager = managing.MadeUp

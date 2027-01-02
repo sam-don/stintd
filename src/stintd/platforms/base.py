@@ -10,8 +10,8 @@ from dataclasses import dataclass
 class Unsupported(OSError):
     """stintd cannot ask this of the system it runs on. It is an OSError, so one agent does not hide the others."""
 
-    def __init__(self):
-        super().__init__(None, f"stintd does not support this on {sys.platform} yet")
+    def __init__(self, message=None):
+        super().__init__(None, message or f"stintd does not support this on {sys.platform} yet")
 
     def __str__(self):
         return self.strerror

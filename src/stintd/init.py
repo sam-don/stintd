@@ -852,7 +852,8 @@ def check():
 
 def prepare(args):
     """Collect the answers and save them. Return the wizard, or None if the user said no."""
-    # Before any question, and before a secret is read.
+    # Before any question, and before a secret is read. A system without a service manager fails here.
+    platforms.service_manager()
     refuse_unused(args, args.mode, args.preset)
     draft = Draft()
     draft.load()

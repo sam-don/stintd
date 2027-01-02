@@ -1,4 +1,4 @@
-"""What macOS says, from libproc, sysctl, F_GETLK, and kqueue.
+"""What macOS says, from libproc, sysctl, F_GETLK, and kqueue, and where stintd keeps its files there.
 
 Apple calls libproc private and can change it. So an answer that fails or has another size means that it is not known.
 canary/macos_probe.py asks a Mac whether what this takes for granted is true. The numbers come from Apple's headers:
@@ -52,6 +52,62 @@ RECENT_NS = 24 * 3600 * 10**9
 # Only these are opened. When a program closes a file, it loses its own locks on that file. So this must never open one
 # that SQLite uses, because stintd reads the databases of agents too.
 LOGS = (".jsonl", ".json")
+
+# How long the path of a socket can be. struct sockaddr_un has 104 bytes for it, and the last one ends it.
+SOCKET_BYTES = 103
+
+
+def _folder(environ, name, *usual):
+    """Where a variable of the XDG Base Directory Specification says, or else below Application Support."""
+    given = environ.get(name)
+    if given:
+        return Path(given, "stintd")
+    return Path(environ.get("HOME") or Path.home(), "Library", "Application Support", "stintd", *usual)
+
+
+def config_dir(environ=os.environ):
+    """Where the settings are."""
+    return _folder(environ, "XDG_CONFIG_HOME")
+
+
+def state_dir(environ=os.environ):
+    """Where stintd keeps what it saves. Not next to the settings, which the service watches."""
+    return _folder(environ, "XDG_STATE_HOME", "state")
+
+
+def runtime_dir(environ=os.environ):
+    """The folder for the socket of the live view, which only this user can open."""
+    return Path(environ.get("XDG_RUNTIME_DIR") or state_dir(environ) / "run")
+
+
+def make_runtime_dir():
+    """Makes the folder that runtime_dir() names, private to this user. One that the user named is not made.
+
+    OSError also when the socket would have a name that is too long for the system.
+    """
+    # The feed needs this module.
+    from stintd.feed import NAME
+
+    folder = runtime_dir()
+    path = folder / NAME
+    if (length := len(os.fsencode(path))) > SOCKET_BYTES:
+        raise OSError(f"the path of the socket is too long, with {length} bytes where macOS takes {SOCKET_BYTES}: {path}. "
+                      "Set XDG_RUNTIME_DIR to a shorter private folder")
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        return
+    folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.mkdir(exist_ok=True, mode=0o700)
+    # It may be from before, with other permissions.
+    about = os.lstat(folder)
+    if not stat.S_ISDIR(about.st_mode) or about.st_uid != os.getuid():
+        raise OSError(f"{folder} is not a folder of this user")
+    if about.st_mode & 0o077:
+        folder.chmod(0o700)
+
+
+def service_manager():
+    raise base.Unsupported("stintd cannot run in the background on macOS yet, so `stintd service`, `stintd init`, and "
+                           "`stintd doctor` do not work there. Use `stintd run`, and `stintd config` for the settings")
 
 
 def uptime_ns():

@@ -6,6 +6,7 @@ the program that it starts.
 
 import os
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -72,6 +73,9 @@ esac
 """
 # The program that each service manager starts, and what it does in a test.
 TOOLS = {"linux": ("systemctl", SYSTEMCTL)}
+# For a test that needs the real one of this system. Pull request 5 of https://github.com/Sam-Don/stintd/issues/20 adds
+# launchd, and then this and the last lines of isolated.py can go.
+needs_a_real_one = unittest.skipIf(sys.platform == "darwin", "stintd has no service manager on macOS yet (issue 20, PR 5)")
 
 
 def fail(folder, *commands):

@@ -25,3 +25,4 @@ old one. Add a new one that replaces it.
 20. [Read Gemini CLI from its files, and its helper calls from its telemetry](0020-gemini-cli-from-its-files.md)
 21. [Read GitHub Copilot CLI from its files, and do not convert its credits](0021-copilot-cli-from-its-files.md)
 22. [One platform layer, and `proc` is opaque](0022-one-platform-layer.md)
+23. [Where stintd lives on macOS](0023-where-stintd-lives-on-macos.md)

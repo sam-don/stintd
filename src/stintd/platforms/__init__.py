@@ -15,7 +15,7 @@ make_runtime_dir()    makes that folder, private to this user, if it belongs to 
 service_manager()     the ServiceManager
 uptime_ns()           the time since the computer started. It goes on during sleep, and ignores changes of the clock.
 
-macOS has no folders and no service manager yet, see https://github.com/Sam-Don/stintd/issues/20.
+macOS has no service manager yet, see https://github.com/Sam-Don/stintd/issues/20.
 """
 
 import os
@@ -37,9 +37,10 @@ if sys.platform == "linux":
         service_manager, state_dir, uptime_ns,
     )
 elif sys.platform == "darwin":
-    from stintd.platforms.macos import PROC, MacExits as exits, MacWatcher as watcher, uptime_ns
-
-    config_dir = state_dir = runtime_dir = make_runtime_dir = service_manager = _unsupported
+    from stintd.platforms.macos import (
+        PROC, MacExits as exits, MacWatcher as watcher, config_dir, make_runtime_dir, runtime_dir,
+        service_manager, state_dir, uptime_ns,
+    )
 else:
     PROC = Processes()
     config_dir = state_dir = runtime_dir = make_runtime_dir = service_manager = uptime_ns = _unsupported
