@@ -15,9 +15,10 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from stintd import cli, doctor, gemini_cli, gemini_telemetry, systemd
+from stintd import cli, doctor, gemini_cli, gemini_telemetry, platforms
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT
 from stintd.otlp import DEFAULT_PROJECT, PROJECT_MODES
+from stintd.platforms import state_dir
 from stintd.sender import check_url
 from stintd.settings import (
     COMPRESSIONS, CREDENTIALS, DEFAULT_RECEIVER_PORT, ENCODINGS, SETTINGS, SIGNALS, Settings, _load, _save, basic,
@@ -25,7 +26,6 @@ from stintd.settings import (
 )
 from stintd.registry import source_ids
 from stintd.sources import folder_problem, open_sources, resolved_directories
-from stintd.sync import state_dir
 
 MODES = ("local", "otlp")
 PRESETS = {
@@ -754,9 +754,10 @@ class Wizard:
         if doctor.is_running(state_dir()):
             say("The service is already running. It notices changed settings by itself.")
             return
-        if systemd.unit_path().exists():
+        manager = platforms.service_manager()
+        if manager.installed():
             say("The service is already installed, but it is not running. "
-                "See why with `journalctl --user -u stintd`.")
+                f"See why with `{manager.log_hint()}`.")
             return
         if not self.args.install_service:
             if not self.asks:
@@ -766,20 +767,13 @@ class Wizard:
                 say("Start it later with `stintd service install`, or use `stintd run`.")
                 return
         try:
-            if shutil.which("systemctl") is None:
-                raise RuntimeError("systemd is not available, so use `stintd run` instead")
-            say(systemd.install())
+            if not manager.available():
+                raise RuntimeError(f"{manager.name} is not available, so use `stintd run` instead")
+            say(manager.install())
         except (OSError, RuntimeError, ValueError) as error:
-            forget_failed_install()
+            manager.forget_failed_install()
             say(f"The service was not started: {error}\nThe settings are saved. "
                 "`stintd run` does the same work in the foreground.")
-
-
-def forget_failed_install():
-    """Remove the unit file of an install that systemd never enabled, or it would look installed."""
-    path = systemd.unit_path()
-    if not os.path.lexists(path.parent / "default.target.wants" / path.name):
-        path.unlink(missing_ok=True)
 
 
 def one_of(names):
@@ -846,7 +840,7 @@ def refuse_unused(args, mode, preset):
 
 def check():
     """Run the checks of `stintd doctor`, and return the names of those that failed."""
-    checks = doctor.examine(None, Settings(), state_dir(), systemd.unit_path().exists(), time.time_ns())
+    checks = doctor.examine(None, Settings(), state_dir(), platforms.service_manager().installed(), time.time_ns())
     say(doctor.to_text(checks))
     # A source with two folders has two checks of the same name.
     return list(dict.fromkeys(found.name for found in checks if found.status == "fail"))

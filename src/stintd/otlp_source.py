@@ -18,8 +18,9 @@ from stintd.claude_transcript import CLIENT, SDK_ENTRYPOINTS
 from stintd.events import DEFAULT_CONTENT, ModelCall, Tokens, ToolCall, Turn, filter_content
 from stintd.inputs import SIGNALS
 from stintd.otlp_rows import MADE
+from stintd.platforms import state_dir
 from stintd.pricing import cost_nano_usd
-from stintd.source import Source, home_dir
+from stintd.source import Source
 from stintd.transcript import Tail, Transcript, as_dict
 
 FOLDER = "otlp"
@@ -45,8 +46,7 @@ class Full(Exception):
 
 
 def spool_dir(environ=os.environ):
-    # The same folder as sync.state_dir(), which cannot be imported from here.
-    return Path(environ.get("XDG_STATE_HOME") or home_dir(environ) / ".local" / "state") / "stintd" / FOLDER
+    return state_dir(environ) / FOLDER
 
 
 class Spool:

@@ -1,17 +1,16 @@
 """Read what is new, save it, and send it."""
 
 import fcntl
-import os
 import socket
 import time
 from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path
 
 from stintd import live, sender
 from stintd.events import DEFAULT_CONTENT
 from stintd.inputs import counts_from
 from stintd.otlp import DEFAULT_PROJECT
+from stintd.platforms import state_dir
 from stintd.source import SourceError
 from stintd.sources import owner_of
 from stintd.store import SECOND, Store, better, ready_at
@@ -25,10 +24,6 @@ RETRY_READ_NS = 300 * SECOND
 TIME_STEP_NS = 2 * SECOND
 # Save this many events at a time, so a long history can be sent before the queue is full.
 GROUP_EVENTS = 1000
-
-
-def state_dir(environ=os.environ):
-    return Path(environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "stintd"
 
 
 @contextmanager

@@ -7,24 +7,22 @@ A system without one fails when something is asked of it, not when stintd starts
 import os
 import sys
 
-from stintd.platforms.base import Exits, Held, Locks, Processes, Unsupported, Watcher
+from stintd.platforms.base import Exits, Held, Locks, Processes, ServiceManager, Unsupported, Watcher
 
-__all__ = ("PROC", "Exits", "Held", "Locks", "Processes", "Unsupported", "Watcher", "exits", "processes", "uptime_ns",
-           "wake_pipe", "watcher")
+__all__ = ("PROC", "Exits", "Held", "Locks", "Processes", "ServiceManager", "Unsupported", "Watcher", "config_dir", "exits",
+           "processes", "runtime_dir", "service_manager", "state_dir", "uptime_ns", "wake_pipe", "watcher")
 
 if sys.platform == "linux":
-    from stintd.platforms.linux import PROC, LinuxExits as exits, LinuxWatcher as watcher, uptime_ns
+    from stintd.platforms.linux import (
+        PROC, LinuxExits as exits, LinuxWatcher as watcher, config_dir, runtime_dir, service_manager, state_dir, uptime_ns,
+    )
 else:
     PROC = Processes()
 
-    def uptime_ns():
+    def _unsupported(*_):
         raise Unsupported()
 
-    def watcher():
-        raise Unsupported()
-
-    def exits():
-        raise Unsupported()
+    config_dir = state_dir = runtime_dir = service_manager = uptime_ns = watcher = exits = _unsupported
 
 
 def processes(proc=PROC):

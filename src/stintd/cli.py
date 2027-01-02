@@ -17,8 +17,9 @@ from pathlib import Path, PurePath
 
 from stintd import __version__
 from stintd.events import CONTENT_MODES, DEFAULT_CONTENT, Tokens, to_json, without_content
-from stintd import doctor, gemini_telemetry, history, hook, live, service, systemd
+from stintd import doctor, gemini_telemetry, history, hook, live, platforms, service
 from stintd.inputs import DEFAULTS, INPUTS, check_files, current_input, file_agents, had_files, load as load_periods, readers
+from stintd.platforms import config_dir, state_dir
 from stintd.pricing import check_user, explain, load_user, prices as bundled_prices, unknown_buckets, use as use_prices
 from stintd.sender import check_url
 from stintd.session import ALIASES, STATES
@@ -30,9 +31,9 @@ from stintd.sources import (
 from stintd.store import better
 from stintd.settings import (
     SIGNALS, Settings, _save, basic, check_content, check_header_name, check_host_name, check_project_path,
-    check_source, new_receiver_token, settings_dir, settings_stamp,
+    check_source, new_receiver_token, settings_stamp,
 )
-from stintd.sync import STATE, state_dir, sync
+from stintd.sync import STATE, sync
 from stintd.transcript import read_only
 
 
@@ -111,7 +112,7 @@ def load_config():
 
 def load_prices():
     """Load the user's prices.json into the active table. A broken file raises."""
-    table, warnings = load_user(settings_dir())
+    table, warnings = load_user(config_dir())
     use_prices(table or None)
     return table, warnings
 
@@ -528,7 +529,7 @@ def run_service(args):
 
 
 def run_doctor(args):
-    checks = doctor.examine(None, Settings(), state_dir(), systemd.unit_path().exists(), time.time_ns())
+    checks = doctor.examine(None, Settings(), state_dir(), platforms.service_manager().installed(), time.time_ns())
     print(doctor.to_json(checks) if args.json else "\n".join(map(printable, doctor.to_text(checks).split("\n"))))
     return 0 if doctor.healthy(checks) else 1
 
@@ -935,7 +936,7 @@ def _user_prices():
 
 
 def _write_prices(data):
-    path = settings_dir() / "prices.json"
+    path = config_dir() / "prices.json"
     cleaned = {"version": 1}
     if data.get("models"):
         cleaned["models"] = data["models"]
@@ -952,7 +953,7 @@ def _write_prices(data):
 
 
 def _copy_entry(name):
-    user, _ = load_user(settings_dir())
+    user, _ = load_user(config_dir())
     if name in (user.get("models") or {}):
         return json.loads(json.dumps(user["models"][name]))
     if name in (user.get("aliases") or {}):
@@ -1000,7 +1001,7 @@ def _saved_notice():
 
 def show_prices(args):
     table, warnings = load_prices()
-    path = settings_dir() / "prices.json"
+    path = config_dir() / "prices.json"
     models = dict(table.get("models") or {})
     aliases = dict(table.get("aliases") or {})
     if args.verb == "show":
@@ -1101,13 +1102,14 @@ def show_prices(args):
 
 
 def install_service(args):
-    print(systemd.install())
+    print(platforms.service_manager().install())
     return 0
 
 
 def remove_service(args):
-    with gemini_follows(stops=systemd.unit_path().exists()):
-        print(systemd.remove())
+    manager = platforms.service_manager()
+    with gemini_follows(stops=manager.installed()):
+        print(manager.remove())
     return 0
 
 
@@ -1303,7 +1305,7 @@ def main(argv=None):
         _hide_errors(item, _TOKEN_PARSE_ERROR)
 
     commands.add_parser("run", help="run in the foreground until stopped").set_defaults(run=run_service)
-    unit = commands.add_parser("service", help="run in the background with systemd")
+    unit = commands.add_parser("service", help="run in the background")
     actions = unit.add_subparsers(dest="action", required=True)
     actions.add_parser("install", help="start now and at every login").set_defaults(run=install_service)
     actions.add_parser("remove", help="stop and remove").set_defaults(run=remove_service)

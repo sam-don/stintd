@@ -229,7 +229,8 @@ class Feeding(unittest.TestCase):
         self.feed.nudge()
 
     def test_no_place_for_it(self):
-        self.assertIsNone(feed.socket_path({}))
+        with mock.patch("stintd.platforms.runtime_dir", lambda environ: None):
+            self.assertIsNone(feed.socket_path())
         self.assertTrue(all(f.is_dir() for f in live.folders()))
 
 

@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, init, settings, systemd
+import managing
+from stintd import cli, doctor, init, settings
 from stintd.settings import Settings
 from test_transport import _write_ca
 
@@ -53,13 +54,11 @@ class InitCase(unittest.TestCase):
         }
         self.directory = self.home / "config" / "stintd"
         self.examine = mock.Mock(return_value=OK)
-        self.install = mock.Mock(return_value="stintd is running.")
+        self.manager = managing.made_up(self)
         self.getpass = mock.Mock(side_effect=AssertionError("asked for a secret"))
         for patch in (
             mock.patch.dict(os.environ, environ, clear=True),
             mock.patch.object(doctor, "examine", self.examine),
-            mock.patch.object(systemd, "install", self.install),
-            mock.patch("shutil.which", return_value="/made/up/systemctl"),
             mock.patch("getpass.getpass", self.getpass),
         ):
             patch.start()
@@ -121,7 +120,7 @@ class NonInteractive(InitCase):
         self.assertIsNone(self.saved())
         self.assertIn("not sent", self.out)
         self.examine.assert_called_once()
-        self.install.assert_not_called()
+        self.assertEqual(self.manager.installs, 0)
 
     def test_local_with_the_real_checks(self):
         with mock.patch.object(init.doctor, "examine", REAL_EXAMINE):
@@ -470,38 +469,31 @@ class NonInteractive(InitCase):
 class Service(InitCase):
     def test_only_with_the_flag(self):
         self.assertEqual(self.quiet("--mode", "local", "--install-service"), 0, self.err)
-        self.install.assert_called_once()
+        self.assertEqual(self.manager.installs, 1)
 
     def test_already_there(self):
-        unit = systemd.unit_path()
-        unit.parent.mkdir(parents=True)
-        unit.write_text("made up", encoding="utf-8")
+        self.manager.there = True
         self.assertEqual(self.quiet("--mode", "local", "--install-service"), 0, self.err)
         self.assertIn("already installed", self.out)
+        self.assertIn("See why with `made-up-log stintd`.", self.out)
         with mock.patch.object(doctor, "is_running", return_value=True):
             self.quiet("--mode", "local", "--install-service")
         self.assertIn("already running", self.out)
-        self.install.assert_not_called()
-        self.assertEqual(unit.read_text(encoding="utf-8"), "made up")
+        self.assertEqual(self.manager.installs, 0)
+        self.assertTrue(self.manager.there)
 
-    def test_without_systemd(self):
-        with mock.patch("shutil.which", return_value=None):
-            self.assertEqual(self.quiet("--mode", "local", "--install-service"), 0, self.err)
-        self.assertIn("stintd run", self.out)
-        self.install.assert_not_called()
+    def test_without_a_service_manager(self):
+        self.manager.exists = False
+        self.assertEqual(self.quiet("--mode", "local", "--install-service"), 0, self.err)
+        self.assertIn("made-up manager is not available, so use `stintd run` instead", self.out)
+        self.assertEqual(self.manager.installs, 0)
 
     def test_a_failed_install_does_not_look_installed(self):
-        unit = systemd.unit_path()
-
-        def install():
-            unit.parent.mkdir(parents=True, exist_ok=True)
-            unit.write_text("made up", encoding="utf-8")
-            raise RuntimeError("Failed to connect to bus")
-
-        self.install.side_effect = install
+        self.manager.error = RuntimeError("Failed to connect to bus")
         self.assertEqual(self.quiet("--mode", "local", "--install-service"), 0, self.err)
         self.assertIn("Failed to connect to bus", self.out)
-        self.assertFalse(unit.exists())
+        self.assertEqual(self.manager.installs, 1)
+        self.assertFalse(self.manager.there)
 
 
 class Interactive(InitCase):
@@ -515,12 +507,12 @@ class Interactive(InitCase):
     def test_first_time_local(self):
         self.assertEqual(self.answer("", "", "", "", "", "y"), 0, self.err)
         self.assertEqual(self.files(), {})
-        self.install.assert_called_once()
+        self.assertEqual(self.manager.installs, 1)
 
     def test_first_time_compose(self):
         self.assertEqual(self.answer("", "otlp", "1", "", "", "", "y", "n"), 0, self.err)
         self.assertEqual(self.saved(), {f"{signal}_url": url for signal, url in COMPOSE.items()})
-        self.install.assert_not_called()
+        self.assertEqual(self.manager.installs, 0)
 
     def test_grafana_then_accept_everything(self):
         self.assertEqual(self.answer(

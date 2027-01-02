@@ -1,6 +1,7 @@
 """What stintd asks of an operating system.
 
-Interface asks the system that runs the tests, about real processes and locks, and is the same for every system.
+The classes that say so ask the system that runs the tests, about real processes, locks, files, and folders. They
+are the same for every system.
 """
 
 import contextlib
@@ -21,10 +22,11 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
+import managing
 import test_codex
 import test_copilot
 import test_live
-from stintd import claude_state, live, platforms, processes
+from stintd import claude_state, doctor, feed, hook, live, otlp_source, platforms, processes
 from stintd.platforms import Held, linux
 from watching import changes
 
@@ -426,6 +428,141 @@ class Waking(unittest.TestCase):
         self.assertEqual(len(os.listdir("/dev/fd")), before)
 
 
+class Folders(unittest.TestCase):
+    """Where stintd keeps its own files, asked of the system that runs the tests."""
+
+    HOME = {"HOME": "/home/me"}
+
+    def test_in_the_home_folder(self):
+        config, state = platforms.config_dir(self.HOME), platforms.state_dir(self.HOME)
+        for folder in (config, state):
+            self.assertTrue(folder.is_relative_to("/home/me"), folder)
+            self.assertIn("stintd", folder.parts)
+        # The service watches the settings, and would wake up for its own database.
+        self.assertNotEqual(config, state)
+
+    def test_the_user_can_move_them(self):
+        for ask, name in ((platforms.config_dir, "XDG_CONFIG_HOME"), (platforms.state_dir, "XDG_STATE_HOME")):
+            self.assertEqual(ask({**self.HOME, name: "/data"}), Path("/data/stintd"))
+            # An empty one counts as not set.
+            self.assertEqual(ask({**self.HOME, name: ""}), ask(self.HOME))
+        self.assertEqual(platforms.runtime_dir({**self.HOME, "XDG_RUNTIME_DIR": "/run/me"}), Path("/run/me"))
+
+    def test_the_variables_of_this_process_are_the_default(self):
+        names = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
+        with mock.patch.dict(os.environ, {name: f"/{name}" for name in names}):
+            self.assertEqual([platforms.config_dir(), platforms.state_dir(), platforms.runtime_dir()],
+                             [Path("/XDG_CONFIG_HOME/stintd"), Path("/XDG_STATE_HOME/stintd"), Path("/XDG_RUNTIME_DIR")])
+
+    def test_everything_that_is_saved_is_in_one_folder(self):
+        for environ in (self.HOME, {**self.HOME, "XDG_STATE_HOME": "/data"}):
+            for folder in (hook.live_dir(environ), otlp_source.spool_dir(environ)):
+                self.assertEqual(folder.parent, platforms.state_dir(environ))
+
+    @unittest.skipUnless(sys.platform == "linux", "where they are on Linux")
+    def test_on_linux(self):
+        """Anyone's settings and history are there already, so these never change."""
+        self.assertEqual(platforms.config_dir(self.HOME), Path("/home/me/.config/stintd"))
+        self.assertEqual(platforms.state_dir(self.HOME), Path("/home/me/.local/state/stintd"))
+        for environ in (self.HOME, {**self.HOME, "XDG_RUNTIME_DIR": ""}):
+            self.assertIsNone(platforms.runtime_dir(environ))
+        self.assertEqual(feed.socket_path({"XDG_RUNTIME_DIR": "/run/user/1000"}), Path("/run/user/1000/stintd.sock"))
+        # Without HOME, the system knows where it is.
+        with mock.patch.dict(os.environ):
+            del os.environ["HOME"]
+            home = Path.home()
+            self.assertEqual(platforms.config_dir({}), home / ".config" / "stintd")
+            self.assertEqual(platforms.state_dir({}), home / ".local" / "state" / "stintd")
+
+
+class Service(unittest.TestCase):
+    """The service manager of the system that runs the tests, with a made-up program in place of its tool."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.tools = managing.tool(self, self.home)
+        # What a shell has that matters to stintd. The name of a folder can have anything in it.
+        self.given = {"CODEX_HOME": '/a "b"/50%/$x/\\e', "XDG_STATE_HOME": str(self.home / "state")}
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.home), "PATH": str(self.tools), "OTHER": "x", **self.given}, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.manager = platforms.service_manager()
+
+    def files(self):
+        return {path for path in self.home.rglob("*") if not path.is_dir() and path.parent != self.tools}
+
+    def test_it_is_installed_and_removed(self):
+        self.assertIsInstance(self.manager, platforms.ServiceManager)
+        self.assertTrue(self.manager.available())
+        self.assertFalse(self.manager.installed())
+        self.assertEqual(self.manager.environment(), {})
+        self.assertIn("not installed", self.manager.remove())
+        self.assertFalse((self.tools / "calls").exists())
+        # Twice, as after an update.
+        for _ in range(2):
+            self.assertIn(self.manager.log_hint(), self.manager.install())
+            self.assertTrue(self.manager.installed())
+            self.assertEqual(self.manager.environment(), self.given)
+        # It worked, so there is nothing to forget.
+        self.manager.forget_failed_install()
+        self.assertTrue(platforms.service_manager().installed())
+        self.assertIn("removed", self.manager.remove())
+        self.assertFalse(self.manager.installed())
+        self.assertEqual(self.manager.environment(), {})
+        self.assertEqual(self.files(), set())
+
+    def test_an_install_that_fails(self):
+        (self.tools / "broken").touch()
+        with self.assertRaisesRegex(RuntimeError, "made-up failure"):
+            self.manager.install()
+        self.manager.forget_failed_install()
+        self.assertFalse(self.manager.installed())
+        self.assertEqual(self.files(), set())
+        # Also when there is nothing to forget.
+        self.manager.forget_failed_install()
+
+    def test_a_computer_without_it(self):
+        for path in self.tools.iterdir():
+            if path.name != "stintd":
+                path.unlink()
+        self.assertFalse(self.manager.available())
+        with self.assertRaisesRegex(RuntimeError, f"{self.manager.name} is not available, so use `stintd run` instead"):
+            self.manager.install()
+
+    def test_doctor_says_how_to_see_the_log(self):
+        check = doctor.check_service(self.home / "state", True)
+        self.assertEqual((check.status, check.hint), ("fail", f"See why with `{self.manager.log_hint()}`."))
+
+
+class OnePlace(unittest.TestCase):
+    """What only one system has is used only in its own modules. See docs/decisions/0022-one-platform-layer.md."""
+
+    SYSTEM = {"platforms/linux.py", "systemd.py"}
+    WORDS = ("/proc", "pidfd", "inotify", "epoll", "CLOCK_BOOTTIME", "systemctl", "journalctl", "systemd",
+             "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
+    ALLOWED = {
+        # Says what a path stands for.
+        "platforms/__init__.py": {"/proc"},
+        # What the user can set for the service, by name.
+        "installing.py": {"XDG_CONFIG_HOME", "XDG_STATE_HOME"},
+        # Says why there is no live view. Only Linux can be without a folder for the socket.
+        "service.py": {"XDG_RUNTIME_DIR"},
+        # The folders of other programs.
+        "source.py": {"XDG_CONFIG_HOME"}, "live.py": {"XDG_STATE_HOME"}, "herdr.py": {"XDG_STATE_HOME"},
+    }
+
+    def test_nothing_else_asks_linux(self):
+        top, found = SRC / "stintd", {}
+        for path in top.rglob("*.py"):
+            name, text = path.relative_to(top).as_posix(), path.read_text(encoding="utf-8")
+            words = {word for word in self.WORDS if word in text}
+            if words and name not in self.SYSTEM:
+                found[name] = words
+        self.assertEqual(found, self.ALLOWED, "ask stintd.platforms instead")
+
+
 class WhatProcStandsFor(unittest.TestCase):
     def test_a_path_is_a_folder_like_proc(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -452,12 +589,13 @@ class WhatProcStandsFor(unittest.TestCase):
         """And not before, because most of stintd does not need this."""
         code = ("import sys; sys.platform = 'plan9'; from stintd import cli, live, platforms, processes\n"
                 "for ask in (lambda: processes.process_start(1), platforms.uptime_ns, platforms.processes().locks,\n"
-                "            platforms.watcher, platforms.exits):\n"
+                "            platforms.watcher, platforms.exits, platforms.config_dir, platforms.state_dir,\n"
+                "            platforms.runtime_dir, platforms.service_manager):\n"
                 "    try: ask()\n"
                 "    except OSError as error: print(error)\n")
         done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(SRC)},
                               capture_output=True, text=True, timeout=60)
-        self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 5, ""))
+        self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 9, ""))
 
     def test_a_hook_says_that_it_cannot_save(self):
         code = "import sys; sys.platform = 'plan9'; from stintd import hook; sys.exit(hook.main(sys.argv[1:]))"

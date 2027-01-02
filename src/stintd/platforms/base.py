@@ -151,3 +151,41 @@ class Exits:
 
     def close(self):
         raise Unsupported()
+
+
+class ServiceManager:
+    """Runs stintd in the background, from now on and after every login."""
+
+    # What the user knows it by.
+    name = None
+
+    def install(self):
+        """Install the service and start it, or start it again with this version. Returns what to tell the user.
+
+        OSError, RuntimeError, or ValueError if it cannot.
+        """
+        raise Unsupported()
+
+    def remove(self):
+        """Stop the service and remove it, if it is installed. Returns what to tell the user."""
+        raise Unsupported()
+
+    def available(self):
+        """Whether this computer has this service manager."""
+        raise Unsupported()
+
+    def installed(self):
+        """Whether the service is installed, which does not say that it runs."""
+        raise Unsupported()
+
+    def forget_failed_install(self):
+        """Remove what an install that failed has left, or it would look installed. One that worked stays."""
+        raise Unsupported()
+
+    def environment(self):
+        """The variables that the installed service gets from stintd, or {} if it is not installed."""
+        raise Unsupported()
+
+    def log_hint(self):
+        """The command that shows the log of the service."""
+        raise Unsupported()

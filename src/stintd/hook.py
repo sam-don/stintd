@@ -19,12 +19,10 @@ import sys
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from pathlib import Path
 
 from stintd.events import clean_project
-from stintd.platforms import PROC, processes, uptime_ns
+from stintd.platforms import PROC, processes, state_dir, uptime_ns
 from stintd.session import ALIASES, REASONS, STATES, Session
-from stintd.source import home_dir
 
 SECOND = 1_000_000_000
 FOLDER = "live"
@@ -51,8 +49,7 @@ SESSION_NAMES = ("session_id", "sessionId")
 
 
 def live_dir(environ=os.environ):
-    # Below sync.state_dir(), which would take long to import.
-    return Path(environ.get("XDG_STATE_HOME") or home_dir(environ) / ".local" / "state") / "stintd" / FOLDER
+    return state_dir(environ) / FOLDER
 
 
 @dataclass(frozen=True)

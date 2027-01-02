@@ -74,7 +74,7 @@ python3 tools/plant_faults.py --fault 1a2b3c4d5e              # one fault again,
   them, and the report says how many it did not try.
 - Without file names it covers delivery (`otlp`, `otlp_proto`, `sender`, `store`, `sync`),
   masking (`mask`, `events`), pricing (`pricing`), the parsers, the receiver (`inputs`, `receiver`,
-  `gemini_telemetry`), and hooks (`hook`). Add a new parser to
+  `gemini_telemetry`), hooks (`hook`), and the installed service (`installing`, `systemd`). Add a new parser to
   `TARGETS` in the script.
 - For each missed fault, add a test that fails with the changed line. If the change makes no
   difference that matters, add its id to `tools/harmless_faults.json` with a reason:

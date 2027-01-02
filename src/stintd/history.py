@@ -16,10 +16,10 @@ from urllib.parse import quote
 from stintd import inputs, live
 from stintd.events import DEFAULT_CONTENT, clean_event, clean_project, clean_text
 from stintd.orchestrator import label, remember
-from stintd.platforms import processes
+from stintd.platforms import processes, state_dir
 from stintd.source import SourceError
 from stintd.store import SCHEMA_VERSION, better, ready_at, saved_origins
-from stintd.sync import STATE, state_dir
+from stintd.sync import STATE
 from stintd.transcript import originals_first
 
 SECOND = 1_000_000_000

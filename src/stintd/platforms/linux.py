@@ -1,4 +1,4 @@
-"""What Linux says, from /proc, inotify, and pidfd."""
+"""What Linux says, from /proc, inotify, and pidfd, and where programs keep their files there."""
 
 import os
 import select
@@ -18,6 +18,33 @@ QUEUE_OVERFLOW, IGNORED, IS_DIR = 0x4000, 0x8000, 0x40000000
 ONLY_DIRECTORIES = 0x01000000
 EVENT = struct.Struct("iIII")
 
+
+def _folder(environ, name, *usual):
+    """A folder of the XDG Base Directory Specification."""
+    return Path(environ.get(name) or Path(environ.get("HOME") or Path.home(), *usual))
+
+
+def config_dir(environ=os.environ):
+    """Where the settings are."""
+    return _folder(environ, "XDG_CONFIG_HOME", ".config") / "stintd"
+
+
+def state_dir(environ=os.environ):
+    """Where stintd keeps what it saves."""
+    return _folder(environ, "XDG_STATE_HOME", ".local", "state") / "stintd"
+
+
+def runtime_dir(environ=os.environ):
+    """The folder for the socket of the live view, which only this user can open, or None if there is none."""
+    folder = environ.get("XDG_RUNTIME_DIR")
+    return Path(folder) if folder else None
+
+
+def service_manager():
+    # It needs the settings, which need this module, and `stintd hook` has no use for it.
+    from stintd.systemd import Systemd
+
+    return Systemd()
 
 
 def uptime_ns():
