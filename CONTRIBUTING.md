@@ -52,8 +52,8 @@ The canary is not required, because it runs only on pull requests that change ce
 
 The `macos` checks are not required until stintd supports macOS ([issue 20](https://github.com/Sam-Don/stintd/issues/20)).
 They are red when [`canary/macos_probe.py`](canary/macos_probe.py) finds that the system does not do what the design takes
-for granted, or when `tests/test_platforms.py` or `tests/test_macos.py` fails there. They also run all the other tests, and
-only warn when those fail.
+for granted, or when a test fails there. A test of something that only Linux has, or that stintd does not have on macOS yet,
+is skipped there by name, with a reason.
 
 The planted faults report is not required either, and a missed fault never fails it. When it is red,
 it planted nothing: see [Planted faults](#planted-faults).

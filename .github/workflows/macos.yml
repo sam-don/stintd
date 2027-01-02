@@ -1,8 +1,8 @@
 # Asks GitHub's Mac whether what the macOS design takes for granted is true. See canary/macos_probe.py and
 # https://github.com/Sam-Don/stintd/issues/20.
-# It also runs the tests of what stintd has for macOS so far.
-# It only informs: the ruleset of main does not require this check. The check is red when an answer is wrong, or when one of
-# those tests fails.
+# It also runs all the tests there.
+# It only informs: the ruleset of main does not require this check. The check is red when an answer is wrong, or when a test
+# fails.
 name: macos
 on:
   push:
@@ -34,21 +34,11 @@ jobs:
       - name: Probe
         timeout-minutes: 5
         run: python canary/macos_probe.py
-      # These must pass. What macOS does not have yet is skipped by name, so a new test counts from the start.
-      - name: Platform tests
+      # What stintd does not have on macOS yet, and what only Linux has, is skipped by name with a reason. See the end of each
+      # line with "skipped" in the log.
+      - name: Tests
         if: ${{ !cancelled() && steps.python.outcome == 'success' }}
-        timeout-minutes: 5
-        env:
-          PYTHONPATH: src:tests
-        run: python -m unittest -v test_platforms test_macos
-      # stintd does not run on macOS yet, so this fails. It shows what is left to do, also when something above fails.
-      - name: Tests (report only)
-        id: tests
-        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
-        continue-on-error: true
         timeout-minutes: 10
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
-      - if: ${{ !cancelled() && steps.tests.outcome == 'failure' }}
-        run: echo "::warning title=Tests on macOS::They fail, as expected until stintd supports macOS. The log of the step has the failures."
