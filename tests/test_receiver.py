@@ -21,12 +21,11 @@ from unittest import mock
 import isolated  # noqa: F401
 import otlp_payloads as made
 from otlp_payloads import NOON, SECOND, agent, chat, histogram, log, logs, metrics, span, to_json, to_protobuf, traces
-from stintd import cli, doctor, history, init, inputs, receiver, service, settings, store, sync
+from stintd import cli, doctor, history, init, inputs, platforms, receiver, service, settings, store, sync
 from stintd.claude_transcript import Claude
 from stintd.events import ModelCall, Tokens, Turn
 from stintd.otlp_source import KEEP_NS, OtlpSource, spool_dir
 from stintd.settings import Settings
-from stintd.watcher import Watcher
 from stintd.wire import fields, message, whole
 
 PROTOBUF, JSON = "application/x-protobuf", "application/json"
@@ -495,7 +494,7 @@ class ServiceCase(HomeCase):
 
     def start(self):
         opened = sync.open_store(self.directory, self.now)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.receiver = receiver.Receiver(self.logged.append, clock=lambda: self.now)
         made_service = service.Service(None, self.settings, opened, watcher, clock=lambda: self.now,
                                        log=self.logged.append, receiver=self.receiver)

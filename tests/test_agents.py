@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, service
+from stintd import cli, platforms, service
 from stintd.antigravity import Antigravity
 from stintd.claude_transcript import Claude
 from stintd.events import Tokens
@@ -24,7 +24,6 @@ from stintd.sources import source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from stintd.transcript import parse_time
-from stintd.watcher import Watcher
 from stintd.wire import fields
 
 DAY = "2026-12-20T10:"
@@ -469,7 +468,7 @@ class Everything(Case):
         GrokCase.session(self)
         (self.agy.source.root / "main/.system_generated/steps/1").mkdir(parents=True)
         now = [BASE + 3600 * SECOND]
-        store, watcher = Store(self.temp / "state.db", "host", 0), Watcher()
+        store, watcher = Store(self.temp / "state.db", "host", 0), platforms.watcher()
         self.addCleanup(store.close)
         self.addCleanup(watcher.close)
         sources = [Claude(self.temp / "not-installed"), self.agy.source, self.grok.source]

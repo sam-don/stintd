@@ -3,5 +3,13 @@
   "c48307644d": {"file": "src/stintd/gemini_outfile.py", "reason": "One byte more to compare. What two runs have in common is far shorter."},
   "7e3eac18bd": {"file": "src/stintd/gemini_outfile.py", "reason": "On a 64-bit system with glibc both names are the same function."},
   "dbe705b93d": {"file": "src/stintd/gemini_outfile.py", "reason": "The next lines set the permissions of the empty file again, also if it was there before."},
-  "e15911fedd": {"file": "src/stintd/gemini_outfile.py", "reason": "Python has no line buffering for binary files, so it only warns."}
+  "e15911fedd": {"file": "src/stintd/gemini_outfile.py", "reason": "Python has no line buffering for binary files, so it only warns."},
+  "9b0e164ef6": {"file": "src/stintd/platforms/linux.py", "reason": "The extra bit means that a file was read, which is never asked for."},
+  "64a5c95a5d": {"file": "src/stintd/platforms/linux.py", "reason": "The extra bit means that a file was read, which is never asked for."},
+  "05274873ae": {"file": "src/stintd/platforms/linux.py", "reason": "The extra bit means that a file was read, which is never asked for."},
+  "b4920cd050": {"file": "src/stintd/platforms/linux.py", "reason": "Only differs for descriptor 0, which a service has open already."},
+  "06b5fdd412": {"file": "src/stintd/platforms/linux.py", "reason": "Only differs for descriptor 0, which a service has open already."},
+  "67fe56afeb": {"file": "src/stintd/platforms/linux.py", "reason": "inotify numbers its folders from 1."},
+  "fb7a8a10ac": {"file": "src/stintd/platforms/linux.py", "reason": "inotify numbers its folders from 1."},
+  "cfe42646db": {"file": "src/stintd/platforms/linux.py", "reason": "Only changes how much is read at once. The rest is read right after."}
 }

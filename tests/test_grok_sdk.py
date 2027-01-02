@@ -16,7 +16,7 @@ from unittest import mock
 import isolated  # noqa: F401
 from make_fixtures import (
     GROK_SDK, NOTES, SIZES, THIRD, SdkAgent, sdk_events, sdk_ms, sdk_time, sdk_usage, make_sdk, proto)
-from stintd import cli, live, t3code
+from stintd import cli, live, platforms, t3code
 from stintd.events import Tokens
 from stintd.grok import Grok
 from stintd.grok_app import GrokApp
@@ -29,7 +29,6 @@ from stintd.sources import default_directory, inner_folder_hint, open_sources, s
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from stintd.transcript import parse_time, read_only
-from stintd.watcher import Watcher
 from test_live import Live
 
 DAY = parse_time(sdk_time(0))
@@ -464,7 +463,7 @@ class Reading(Case):
         facts = lambda: {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in copy.directory.rglob("*") if p.is_file()}
         before = facts()
         self.assertGreater(len([p for p in before if p.name == "index.db-wal" and p.stat().st_size]), 0)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         for folder in copy.live_folders():
             watcher.add(folder)

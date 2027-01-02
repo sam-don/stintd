@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, otlp, sender, service
+from stintd import cli, doctor, otlp, platforms, sender, service
 from stintd.claude_transcript import Claude, read
 from stintd.events import ModelCall, Tokens
 from stintd.pricing import cost_nano_usd, load_user, resolve, use as use_prices
@@ -18,7 +18,6 @@ from stintd.settings import Settings
 from stintd.store import Counter, Store, counts
 from stintd.sync import Collector
 from stintd.transcript import parse_time
-from stintd.watcher import Watcher
 from test_sync import AFTER, BEFORE, HOUR, SyncCase
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,7 +231,7 @@ class Reload(SyncCase):
         self.logged = []
         self.store = Store(self.state / "state.db", "host", AFTER)
         self.addCleanup(self.store.close)
-        self.watcher = Watcher()
+        self.watcher = platforms.watcher()
         self.addCleanup(self.watcher.close)
         self.service = service.Service(
             [Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, self.logged.append

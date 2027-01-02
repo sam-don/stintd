@@ -7,6 +7,8 @@ import contextlib
 import fcntl
 import json
 import os
+import select
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -146,6 +148,236 @@ class Interface(unittest.TestCase):
             self.assertEqual(users, {os.getpid()})
 
 
+class Watching(unittest.TestCase):
+    """Which files change, asked of the system that runs the tests. Some systems need a moment to notice."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.top = Path(temp.name).resolve()
+        self.watcher = platforms.watcher()
+        self.addCleanup(self.watcher.close)
+
+    def until(self, told):
+        """(every changed file, whether to look again) up to the moment when told(changed, look again)."""
+        changed, look_again, deadline = set(), False, time.monotonic() + 10
+        while not told(changed, look_again):
+            if not select.select([self.watcher], [], [], max(0, deadline - time.monotonic()))[0]:
+                self.fail(f"told only {changed}, {look_again}")
+            more, again = self.watcher.read()
+            changed, look_again = changed | more, look_again or again
+        return changed, look_again
+
+    def test_a_file_that_is_made_grows_or_is_replaced(self):
+        path, new = self.top / "log.jsonl", self.top / "log.new"
+        self.assertTrue(self.watcher.add(self.top))
+        self.assertEqual(self.watcher.read(), (set(), False))
+        for change in (lambda: path.write_text("one\n"), lambda: new.write_text("two\n"), lambda: os.replace(new, path)):
+            change()
+            about = new if new.exists() else path
+            changed, look_again = self.until(lambda changed, _: about in changed)
+            self.assertLessEqual(changed, {path, new})
+            self.assertFalse(look_again)
+        with path.open("a") as handle:
+            # It stays open, as in an agent.
+            for line in ("three\n", "four\n"):
+                handle.write(line)
+                handle.flush()
+                self.assertEqual(self.until(lambda changed, _: path in changed), ({path}, False))
+
+    def test_folders_below(self):
+        for name in ("old", "no"):
+            (self.top / name / "deep").mkdir(parents=True)
+        self.assertTrue(self.watcher.add_tree(self.top, lambda path: path.name != "no"))
+        (self.top / "no" / "deep" / "hidden").touch()
+        (self.top / "no" / "hidden").touch()
+        (self.top / "old" / "deep" / "seen").touch()
+        seen = self.top / "old" / "deep" / "seen"
+        self.assertEqual(self.until(lambda changed, _: seen in changed), ({seen}, False))
+
+    def test_a_new_folder_that_is_wanted(self):
+        """A file can be in it before it is watched, so everything must be looked at again."""
+        self.assertTrue(self.watcher.add_tree(self.top, lambda path: path.name != "no"))
+        made = self.top / "new" / "deep"
+        made.mkdir(parents=True)
+        self.until(lambda _, look_again: look_again)
+        (made / "a").touch()
+        self.until(lambda changed, _: made / "a" in changed)
+
+    def test_a_new_folder_that_is_not_wanted(self):
+        self.assertTrue(self.watcher.add_tree(self.top, lambda path: path.name != "no"))
+        (self.top / "no").mkdir()
+        (self.top / "no" / "hidden").touch()
+        (self.top / "seen").touch()
+        self.assertEqual(self.until(lambda changed, _: self.top / "seen" in changed), ({self.top / "seen"}, False))
+
+    def test_a_folder_that_is_watched_alone(self):
+        """Nobody chose what to follow below it, so its new folders are told and not followed."""
+        alone, below = self.top / "alone", self.top / "alone" / "below"
+        alone.mkdir()
+        self.assertTrue(self.watcher.add(alone))
+        below.mkdir()
+        self.assertEqual(self.until(lambda changed, _: below in changed), ({below}, False))
+        (below / "hidden").touch()
+        (alone / "seen").touch()
+        self.assertEqual(self.until(lambda changed, _: alone / "seen" in changed), ({alone / "seen"}, False))
+        shutil.rmtree(alone)
+        self.until(lambda changed, _: alone in changed)
+        # It can come back.
+        alone.mkdir()
+        self.assertTrue(self.watcher.add(alone))
+        (alone / "seen").touch()
+        self.until(lambda changed, _: alone / "seen" in changed)
+
+    def test_a_folder_that_is_removed(self):
+        for name in ("out/kept/deep", "out/gone", "other"):
+            (self.top / name).mkdir(parents=True)
+        self.assertTrue(self.watcher.add_tree(self.top, lambda path: True))
+        self.watcher.remove([self.top / "out"], keep=[self.top / "out" / "kept"])
+        seen = {self.top / name / "seen" for name in ("out/kept", "out/kept/deep", "other")}
+        for path in (self.top / "out" / "hidden", self.top / "out" / "gone" / "hidden", *seen):
+            path.touch()
+        self.assertEqual(self.until(lambda changed, _: seen <= changed), (seen, False))
+
+    def test_what_cannot_be_watched(self):
+        (self.top / "file").touch()
+        for name in ("missing", "file"):
+            self.assertFalse(self.watcher.add(self.top / name))
+            self.assertFalse(self.watcher.add_tree(self.top / name, lambda path: True))
+
+    @unittest.skipUnless(sys.platform == "linux", "the queue of inotify")
+    def test_too_many_changes_at_once(self):
+        most = int(Path("/proc/sys/fs/inotify/max_queued_events").read_text())
+        if most > 200_000:
+            self.skipTest("its queue is very long here")
+        self.assertTrue(self.watcher.add(self.top))
+        with (self.top / "a").open("wb", 0) as one, (self.top / "b").open("wb", 0) as two:
+            # The same change twice in a row is told once, so take turns.
+            for _ in range(most // 2 + 1):
+                one.write(b"x"), two.write(b"x")
+        self.assertEqual(self.watcher.read(), ({self.top / "a", self.top / "b"}, True))
+
+
+class Ending(unittest.TestCase):
+    """When a process ends, asked of the system that runs the tests."""
+
+    def setUp(self):
+        self.exits = platforms.exits()
+        self.addCleanup(self.exits.close)
+
+    def ready(self, seconds=10):
+        return bool(select.select([self.exits], [], [], seconds)[0])
+
+    def ended(self):
+        """The processes that are told next."""
+        deadline = time.monotonic() + 10
+        while self.ready(max(0, deadline - time.monotonic())):
+            if found := self.exits.read():
+                return found
+        self.fail("no process has ended")
+
+    def end(self, program):
+        program.stdin.close()
+        program.wait(10)
+
+    def test_each_is_told_once(self):
+        one, two = child(self), child(self)
+        self.assertTrue(self.exits.follow({one.pid, two.pid}))
+        began = time.monotonic()
+        self.assertEqual(self.exits.read(), set())
+        self.assertLess(time.monotonic() - began, 0.5, "it does not wait")
+        self.end(one)
+        self.assertEqual(self.ended(), {one.pid})
+        self.assertEqual(self.exits.read(), set())
+        self.assertFalse(self.ready(0.05))
+        self.end(two)
+        self.assertEqual(self.ended(), {two.pid})
+
+    def test_only_those_that_were_named_last(self):
+        one, two, three = child(self), child(self), child(self)
+        self.assertTrue(self.exits.follow({one.pid, two.pid}))
+        self.assertTrue(self.exits.follow({two.pid, three.pid}))
+        for program in (one, two, three):
+            self.end(program)
+        found = self.ended()
+        while found != {two.pid, three.pid}:
+            self.assertLess(found, {two.pid, three.pid})
+            found |= self.ended()
+
+    def test_a_process_that_is_no_child(self):
+        """No agent is a child of stintd."""
+        program = child(self, "import subprocess, sys; "
+                              "other = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], "
+                              "stdin=subprocess.PIPE); "
+                              "print(other.pid, flush=True); input(); other.communicate(); input()")
+        other = int(program.stdout.readline())
+        self.assertTrue(self.exits.follow({other}))
+        self.assertEqual(self.exits.read(), set())
+        program.stdin.write(b"\n")
+        program.stdin.flush()
+        self.assertEqual(self.ended(), {other})
+        program.stdin.write(b"\n")
+
+    def test_one_that_is_gone_already(self):
+        program = child(self)
+        # Many, so that the one that runs is not the first.
+        pids = {program.pid, *range(GONE, GONE + 64)}
+        for _ in range(2):
+            self.assertFalse(self.exits.follow(pids))
+        self.end(program)
+        self.assertEqual(self.ended(), {program.pid})
+
+    def test_one_whose_parent_has_not_asked_for_it(self):
+        program = subprocess.Popen([sys.executable, "-c", ""], stdout=subprocess.PIPE)
+        with program:
+            program.stdout.read()
+            # A system can say so at once, or as for one that ends later.
+            if self.exits.follow({program.pid}):
+                self.assertEqual(self.ended(), {program.pid})
+
+
+class Waking(unittest.TestCase):
+    def test_neither_end_blocks_or_is_passed_on(self):
+        wake, waker = platforms.wake_pipe()
+        try:
+            self.assertRaises(BlockingIOError, os.read, wake, 1)
+            os.write(waker, b"!")
+            self.assertTrue(select.select([wake], [], [], 5)[0])
+            self.assertEqual(os.read(wake, 9), b"!")
+            with self.assertRaises(BlockingIOError):
+                while True:
+                    os.write(waker, b"!" * 4096)
+            self.assertEqual([os.get_inheritable(end) for end in (wake, waker)], [False, False])
+        finally:
+            os.close(wake), os.close(waker)
+
+    def test_no_descriptor_is_left(self):
+        """The log says why, so that someone can raise the limit."""
+        code = ("import errno, resource; from stintd import platforms\n"
+                "for make in (platforms.watcher, platforms.exits): make().close()\n"
+                "resource.setrlimit(resource.RLIMIT_NOFILE, (3, 3))\n"
+                "for make in (platforms.watcher, platforms.exits):\n"
+                "    try: make()\n"
+                "    except OSError as error: print(errno.errorcode.get(error.errno))\n")
+        done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(SRC)},
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.stdout, done.stderr), ("EMFILE\n" * 2, ""))
+
+    def test_closing_gives_every_descriptor_back(self):
+        """The service runs for weeks, and a bar can come and go."""
+        program = child(self)
+        before = len(os.listdir("/dev/fd"))
+        with tempfile.TemporaryDirectory() as temp:
+            watcher, exits = platforms.watcher(), platforms.exits()
+            self.assertTrue(watcher.add(temp))
+            self.assertTrue(exits.follow({os.getpid(), program.pid}))
+            self.assertTrue(exits.follow({os.getpid()}))
+            for waited in (watcher, exits):
+                self.assertFalse(os.get_inheritable(waited.fileno()))
+                waited.close()
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+
 class WhatProcStandsFor(unittest.TestCase):
     def test_a_path_is_a_folder_like_proc(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -171,12 +403,13 @@ class WhatProcStandsFor(unittest.TestCase):
     def test_another_system_fails_when_it_is_asked(self):
         """And not before, because most of stintd does not need this."""
         code = ("import sys; sys.platform = 'plan9'; from stintd import cli, live, platforms, processes\n"
-                "for ask in (lambda: processes.process_start(1), platforms.uptime_ns, platforms.processes().locks):\n"
+                "for ask in (lambda: processes.process_start(1), platforms.uptime_ns, platforms.processes().locks,\n"
+                "            platforms.watcher, platforms.exits):\n"
                 "    try: ask()\n"
                 "    except OSError as error: print(error)\n")
         done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(SRC)},
                               capture_output=True, text=True, timeout=60)
-        self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 3, ""))
+        self.assertEqual((done.stdout, done.stderr), ("stintd does not support this on plan9 yet\n" * 5, ""))
 
     def test_a_hook_says_that_it_cannot_save(self):
         code = "import sys; sys.platform = 'plan9'; from stintd import hook; sys.exit(hook.main(sys.argv[1:]))"

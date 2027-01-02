@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import history, service, store
+from stintd import history, platforms, service, store
 from stintd.claude_transcript import Claude, Cowork, parse_time
 from stintd.events import Tokens
 from stintd.opencode import OpenCode
@@ -19,7 +19,6 @@ from stintd.settings import Settings
 from stintd.sources import source_for
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
-from stintd.watcher import Watcher
 from test_agents import BASE, MS, Case, files_under
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude"
@@ -273,7 +272,7 @@ class OpenCodeCase(Case):
     def test_the_service_notices_a_new_reply(self):
         self.session("a")
         now = [BASE + 60 * SECOND]
-        saved, watcher = Store(self.temp / "state.db", "h", 0), Watcher()
+        saved, watcher = Store(self.temp / "state.db", "h", 0), platforms.watcher()
         self.addCleanup(saved.close)
         self.addCleanup(watcher.close)
         running = service.Service([self.source], Settings(self.temp / "settings"), saved, watcher, lambda: now[0], [].append)
@@ -303,7 +302,7 @@ class ClaudeDesktop(Case):
         self.assertEqual([source.source_of(p) for p in found], found)
         calls = [c for p in found for c in source.read(p).model_calls]
         self.assertEqual({(c.agent, c.client) for c in calls}, {("claude", "cowork")})
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         self.assertTrue(watcher.add_tree(source.root, lambda p: source.watches(p.relative_to(source.root).parts)))
         watched = {folder for folder, _ in watcher.folders.values()}

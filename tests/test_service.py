@@ -16,12 +16,11 @@ from unittest import mock
 
 import test_sync
 import isolated  # noqa: F401
-from stintd import claude_transcript, cli, service, store, systemd
+from stintd import claude_transcript, cli, platforms, service, store, systemd
 from stintd.claude_transcript import Claude, Follower, find, parse, read
 from stintd.events import without_content
 from stintd.settings import Settings
 from stintd.sync import Collector, open_store
-from stintd.watcher import Watcher
 from test_sync import AFTER, HOUR, SyncCase, attributes
 
 SECOND = 1_000_000_000
@@ -134,7 +133,7 @@ class Following(SyncCase):
 
 class Watching(SyncCase):
     def test_changes_and_new_folders(self):
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         self.assertTrue(watcher.add_tree(self.config, lambda path: True))
         self.assertEqual(watcher.read(), (set(), False))
@@ -162,7 +161,7 @@ class Loop(SyncCase):
         self.logged = []
         self.store = open_store(self.state, AFTER)
         self.addCleanup(self.store.close)
-        self.watcher = Watcher()
+        self.watcher = platforms.watcher()
         self.addCleanup(self.watcher.close)
         self.service = service.Service(
             [Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, self.logged.append

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, live, otlp, service
+from stintd import cli, doctor, live, otlp, platforms, service
 from stintd.claude_transcript import Claude, Cowork
 from stintd.events import ModelCall, Tokens, Turn
 from stintd.grok import Grok
@@ -21,7 +21,6 @@ from stintd.settings import Settings
 from stintd.sources import _realpath, open_sources, source_for
 from stintd.store import SCHEMA_VERSION, Store
 from stintd.sync import Collector, sync
-from stintd.watcher import Watcher
 from stintd import settings as settings_mod
 from stintd import systemd
 from test_sync import AFTER, BEFORE, HOUR, SyncCase, attributes
@@ -602,7 +601,7 @@ class Reload(SyncCase):
         self.logged = []
         self.store = Store(self.state / "state.db", "host", AFTER)
         self.addCleanup(self.store.close)
-        self.watcher = Watcher()
+        self.watcher = platforms.watcher()
         self.addCleanup(self.watcher.close)
         self.service = service.Service(
             [Claude(self.config)], self.settings, self.store, self.watcher, lambda: self.now, self.logged.append
@@ -732,7 +731,7 @@ class Reload(SyncCase):
         })
         store = Store(self.state / "state.db", "old-host", AFTER)
         self.addCleanup(store.close)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         started = service.Service([Claude(self.config)], self.settings, store, watcher, lambda: self.now, [].append)
         self.assertEqual(started.config.host, "new-host")
@@ -771,7 +770,7 @@ class Reload(SyncCase):
 
     def test_unpinned_startup_collects(self):
         self.only_claude(True)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         env = {"XDG_CONFIG_HOME": str(self.settings.directory.parent), "HOME": str(self.state / "home"),
                "CLAUDE_CONFIG_DIR": str(self.config)}
@@ -951,7 +950,7 @@ class LiveAndDoctor(SyncCase):
         settings = Settings(self.state / "stintd")
         store = Store(self.state / "unread.db", "host", BEFORE)
         self.addCleanup(store.close)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         logged = []
         with mock.patch.dict(os.environ, env):
@@ -998,7 +997,7 @@ class LiveAndDoctor(SyncCase):
             self.assertEqual(any(c.name == "T3CODE_HOME" for c in checks), warned)
 
     def test_watcher_can_remove_a_folder(self):
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         folder = self.config / "projects"
         self.assertTrue(watcher.add(folder))

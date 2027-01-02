@@ -25,7 +25,7 @@ from unittest import mock
 import isolated  # noqa: F401
 import otlp_payloads as made
 from stintd import (
-    cli, doctor, feed, guard, history, init, live, receiver, registry, service, sync, systemd, watch,
+    cli, doctor, feed, guard, history, init, live, platforms, receiver, registry, service, sync, systemd, watch,
 )
 from stintd.antigravity import AntigravityAcp, AntigravityApp
 from stintd.claude_transcript import Claude, Cowork
@@ -40,7 +40,6 @@ from stintd.sources import default_directory, inner_folder_hint, known_sources, 
 from stintd.store import SECOND, Store
 from stintd.sync import Collector
 from stintd.transcript import parse_time
-from stintd.watcher import Watcher
 import test_agents
 import test_apps
 import test_codex
@@ -346,7 +345,7 @@ class Discovery(PluginCase):
     def test_the_service_reads_it(self):
         self.install()
         self.sessions()
-        watcher, store, logged = Watcher(), self.store(), []
+        watcher, store, logged = platforms.watcher(), self.store(), []
         self.addCleanup(watcher.close)
         now = [LATER]
         running = service.Service(None, self.settings, store, watcher, lambda: now[0], logged.append)
@@ -442,7 +441,7 @@ class CannotLoad(PluginCase):
         self.assertNotIn("SECRET", found[0].message)
         self.assertIn("another package", found[0].hint)
         self.assertEqual([c.status for c in self.checks("claude")], ["ok", "off"])
-        watcher, logged = Watcher(), []
+        watcher, logged = platforms.watcher(), []
         self.addCleanup(watcher.close)
         running = service.Service(None, self.settings, self.store(), watcher, lambda: LATER, logged.append)
         for _ in range(2):
@@ -551,7 +550,7 @@ class CannotLoad(PluginCase):
         self.install("raise ValueError\n")
         view = feed.Feed(self.temp / "test.sock", lambda: None, lambda _: None)
         self.addCleanup(view.close)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         running = service.Service(None, self.settings, self.store(), watcher, lambda: LATER, lambda _: None, view=view)
         view.look()
@@ -633,7 +632,7 @@ class Fails(PluginCase):
         with history.open_history(sources, now_ns=LATER, directory=self.temp / "none") as report:
             agents = {row["agent"] for row in history.session_rows(report, history.parse_range(None, None))}
         self.assertEqual(agents, {"claude", "fake"} if saved or reported else {"claude"})
-        watcher, logged = Watcher(), []
+        watcher, logged = platforms.watcher(), []
         self.addCleanup(watcher.close)
         store, now = self.store(), [LATER]
         running = service.Service(None, self.settings, store, watcher, lambda: now[0], logged.append)
@@ -967,7 +966,7 @@ class Received(PluginCase):
                                   f"    START = {made.NOON} + int(path.read_text()) * 10**9\n"))
 
     def start(self):
-        opened, watcher = sync.open_store(sync.state_dir(), self.now, known_sources()), Watcher()
+        opened, watcher = sync.open_store(sync.state_dir(), self.now, known_sources()), platforms.watcher()
         self.receiver = receiver.Receiver(self.logged.append, clock=lambda: self.now)
         self.service = service.Service(None, self.settings, opened, watcher, clock=lambda: self.now, log=self.logged.append,
                                        receiver=self.receiver)

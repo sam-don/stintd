@@ -17,8 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from stintd import live
-from stintd.watcher import Watcher
+from stintd import live, platforms
 
 PROTOCOL = 1
 NAME = "stintd.sock"
@@ -107,10 +106,11 @@ class Feed(threading.Thread):
         self.broken = ()
         self.server = listen(path)
         self.inode = os.stat(path).st_ino
-        self.wake, self.waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.wake, self.waker = platforms.wake_pipe()
         self.stopping = False
-        self.clients, self.processes = [], {}
-        self.watcher = None
+        self.clients = []
+        # Only while someone is connected.
+        self.watcher = self.exits = None
         self.shown, self.line, self.number = None, None, 0
         self.looked = self.look_at = 0
         self.replace_watches = False
@@ -160,20 +160,18 @@ class Feed(threading.Thread):
 
     def rest(self):
         """Stop watching, because no one is connected."""
-        if self.watcher:
-            self.watcher.close()
-        for descriptor in self.processes.values():
-            os.close(descriptor)
-        self.watcher, self.processes, self.shown = None, {}, None
+        for waited in (self.watcher, self.exits):
+            if waited:
+                waited.close()
+        self.watcher = self.exits = self.shown = None
 
     def step(self):
         waiting = select.poll()
         waiting.register(self.server, select.POLLIN)
         waiting.register(self.wake, select.POLLIN)
-        if self.watcher:
-            waiting.register(self.watcher, select.POLLIN)
-        for descriptor in self.processes.values():
-            waiting.register(descriptor, select.POLLIN)
+        for waited in (self.watcher, self.exits):
+            if waited:
+                waiting.register(waited, select.POLLIN)
         for client in self.clients:
             waiting.register(client, select.POLLIN | (select.POLLOUT if client.sending else 0))
         pause = max(0, self.look_at - time.monotonic()) * 1000 if self.clients else None
@@ -183,12 +181,11 @@ class Feed(threading.Thread):
             os.read(self.wake, 4096)
             self.soon()
         if self.watcher and self.watcher.fileno() in ready:
-            self.watcher.read()
-            self.soon()
-        for pid, descriptor in list(self.processes.items()):
-            if descriptor in ready:
-                os.close(self.processes.pop(pid))
+            changed, look_again = self.watcher.read()
+            if changed or look_again:
                 self.soon()
+        if self.exits and self.exits.fileno() in ready and self.exits.read():
+            self.soon()
         self.keep([c for c in self.clients if c.fileno() not in ready or (c.listening() and c.send())])
         if self.server.fileno() in ready:
             self.welcome()
@@ -230,7 +227,9 @@ class Feed(threading.Thread):
             self.watcher = None
             self.replace_watches = False
         if self.watcher is None:
-            self.watcher = Watcher()
+            self.watcher = platforms.watcher()
+        if self.exits is None:
+            self.exits = platforms.exits()
         # Before reading, so that no change is missed. Adding one again does nothing.
         for folder in self.folders():
             self.watcher.add(folder)
@@ -238,21 +237,12 @@ class Feed(threading.Thread):
         problems = [*self.broken, *problems]
         self.looked = time.monotonic()
         self.look_at = self.looked + LOOK_ANYWAY_SECONDS
-        self.follow({s.pid for s in sessions if s.pid})
+        if not self.exits.follow({s.pid for s in sessions if s.pid}):
+            # One ended just now.
+            self.soon()
         shown = {"sessions": [s.to_dict() for s in sessions], "today": self.usage(), "problems": problems}
         if shown != self.shown:
             self.shown, self.number = shown, self.number + 1
             message = {"protocol": PROTOCOL, "number": self.number, **shown}
             self.line = json.dumps(message, separators=(",", ":")).encode("ascii") + b"\n"
             self.keep([c for c in self.clients if c.send(self.line)])
-
-    def follow(self, pids):
-        """Have Linux say when one of these processes ends."""
-        for pid in self.processes.keys() - pids:
-            os.close(self.processes.pop(pid))
-        for pid in pids - self.processes.keys():
-            try:
-                self.processes[pid] = os.pidfd_open(pid)
-            except OSError:
-                # It ended just now.
-                self.soon()

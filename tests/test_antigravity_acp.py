@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, live, service
+from stintd import cli, doctor, live, platforms, service
 from stintd.antigravity import LOG, Antigravity, AntigravityAcp, AntigravityApp
 from stintd.events import to_json
 from stintd.orchestrator import Origin
@@ -21,7 +21,6 @@ from stintd.settings import Settings, SourceConfig
 from stintd.sources import default_directory, inner_folder_hint, open_sources, source_for
 from stintd.store import SECOND, Store, _guess_root
 from stintd.sync import Collector, open_store
-from stintd.watcher import Watcher
 from test_agents import BASE, AgyHome
 
 FIXTURES = Path(__file__).parent / "fixtures" / "antigravity-acp"
@@ -299,7 +298,7 @@ class Running(Case):
 
     def start(self):
         self.now = LATER
-        self.state, self.watcher = self.store(), Watcher()
+        self.state, self.watcher = self.store(), platforms.watcher()
         self.addCleanup(self.watcher.close)
         self.service = service.Service([AntigravityAcp()], Settings(self.temp / "settings"), self.state, self.watcher,
                                        lambda: self.now, [].append)

@@ -11,13 +11,12 @@ from pathlib import Path
 from unittest import mock
 
 import isolated  # noqa: F401
-from stintd import cli, doctor, otlp, sender, service
+from stintd import cli, doctor, otlp, platforms, sender, service
 from stintd import store as store_module
 from stintd.claude_transcript import Claude, encode_folder
 from stintd.events import ModelCall, Tokens, ToolCall, Turn
 from stintd.settings import Settings, file_stamp
 from stintd.sync import open_store, sync
-from stintd.watcher import Watcher
 from test_sync import AFTER, HOUR, SyncCase, attributes
 
 MARKER = "synthproj9xq"
@@ -264,7 +263,7 @@ class ProjectQueueAndSend(SyncCase):
                     sync([], None, None, state, lambda: READY, project_path="none")
                     saved = open_store(state, AFTER)
                 else:
-                    watcher = Watcher()
+                    watcher = platforms.watcher()
                     self.addCleanup(watcher.close)
                     service.Service([], settings, saved, watcher, lambda: READY, [].append)
                 self.addCleanup(saved.close)
@@ -284,7 +283,7 @@ class ProjectQueueAndSend(SyncCase):
                 turn(id="t3"), call(id="m3", turn_id="t3"),
             ])], READY, content="metadata_only", project_path="full")
         self.assertGreater(saved.db.execute("SELECT count(*) FROM outbox").fetchone()[0], 1)
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
         original = sender.post
@@ -383,7 +382,7 @@ class ProjectQueueAndSend(SyncCase):
         settings.set_project_path("full")
         saved = self.store()
         self.queue(saved, content="metadata_only", project_path="full")
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
         settings.set_project_path("none")
@@ -403,7 +402,7 @@ class ProjectQueueAndSend(SyncCase):
         settings.set_project_path("full")
         saved = self.store()
         self.queue(saved, content="metadata_only", project_path="full")
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
         original = settings.load
@@ -432,7 +431,7 @@ class ProjectQueueAndSend(SyncCase):
         settings.set_url("metrics", f"{self.backend.url}/v1/metrics")
         saved = self.store()
         self.queue(saved, content="metadata_only", project_path="none")
-        watcher = Watcher()
+        watcher = platforms.watcher()
         self.addCleanup(watcher.close)
         running = service.Service([], settings, saved, watcher, lambda: READY, [].append)
         original = sender.post

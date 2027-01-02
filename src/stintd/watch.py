@@ -17,7 +17,7 @@ import time
 import unicodedata
 from pathlib import Path, PurePath
 
-from stintd import feed, live
+from stintd import feed, live, platforms
 from stintd.session import STATES
 from stintd.store import day_usage, local_day
 from stintd.sync import STATE, state_dir
@@ -794,7 +794,7 @@ def run(compact=False, once_only=False, refresh=1.0, stdin=None, stdout=None, st
         resized.append(True)
 
     try:
-        wake, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        wake, waker = platforms.wake_pipe()
         previous_wakeup = signal.set_wakeup_fd(waker)
         for number in _signals():
             previous[number] = signal.getsignal(number)
